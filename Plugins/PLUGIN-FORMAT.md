@@ -1,0 +1,1076 @@
+# The plugin file: `.awp`
+
+How an Anchor Watch plugin is packed and written. **2026-11-16.** The format is settled: code is WebAssembly or WGSL, a native helper only where a system's or card maker's library is needed, the whole packed as `.awp`, with a manifest in TOML.
+
+The app side is partly built (`crates/aw-plugin`, `apps/desktop/src-tauri/src/plugins.rs`, Settings › System › Plugins). Built: installing and listing plugins, the dependency check, the plugin's own settings and its parts', credits, roles (where the app uses each part), shader effects and helper effects on the Studio canvas, suppressors on the voice microphone and on Studio audio sources, and (2026-11-17) widgets drawn from a plugin's layout, and shares of a program's sound with the plugin's own packets. Still to build is listed at the end.
+
+## Plugins are built around the app
+
+The app offers a few generic places to plug into, and a plugin fits itself to them. The app never learns what a plugin does inside: it knows a shader's passes but not what they compute, and a check program's answer but not how it looked. It also knows a helper's messages but not the library behind them. When a plugin needs something the app does not offer, the answer is a new generic place to plug into, written into this file, never code in the app for one plugin.
+
+Those places are **roles** (below). Each part says which roles it takes, and the app offers it wherever those roles are used. The app knows its places, never the plugins: it has no list of plugins and no rule for any one of them.
+
+## In short
+
+- A plugin is **one file**, `<id>.awp`. Inside, it is a zip with a `plugin.toml` at the top. While it is being written, the app can load its folder instead.
+- Its code is **WGSL** for a video effect, or **WebAssembly** (`.wasm`) for an audio part, a share or an automation. Either can do only what the app hands it: a picture to draw, sound to work on, its own settings, what happens on the stream. Neither can open files, the network or other programs.
+- A **helper** is the exception: a native program the plugin carries for one system, for what only that system or a card maker offers. It runs outside the sandbox, so it needs the `native_code` permission.
+- Each part names its **roles**: the places in the app it is used, such as a filter for the Studio's cameras or the noise suppressor for voice calls. The app offers a part wherever its roles say, and nowhere else.
+- Its **settings** (what the user can set) are declared in `plugin.toml`, and the app draws them in its own theme. There are two kinds, kept apart: the **plugin's own** (one value each for the whole plugin, set in its window) and each **part's** (the plugin's window sets what a new use of the part starts with, and each use has its own: a filter's on its source in the Effects window).
+- It **credits** the code bases it uses whose licenses ask for credit, and only those: a line of linked names at the bottom of its window, above Delete.
+- Whatever it needs and does not carry (a card maker's runtime, a kind of graphics card, a version of the system) is a **dependency**. The app cannot look for these itself, so the plugin carries a small **check** program that looks and names what is missing. The app shows the missing ones, each with the button the plugin chose: a direct download, or the download page.
+
+The plugins planned so far:
+
+| Folder | Plugin id | Parts | What it does |
+|---|---|---|---|
+| `Webcam Image Denoise` | `webcam-denoise` | `effect` (three shaders, two helpers) | A filter for camera sources in the Studio, added to a camera in its Effects window, that takes the grain out. See its [README](Webcam%20Image%20Denoise/README.md) |
+| `Deep Filter Net` | `deepfilternet` | `suppressor` (one WebAssembly module) | DeepFilterNet in place of RNNoise for voice calls and voice memos, and a filter for the Studio's microphones. See its [README](Deep%20Filter%20Net/README.md) |
+| `Ripple` | `ripple` | `widget` (one layout), `share` (one WebAssembly module), `local_app` | Ripple as an audio share in calls and a Studio source, with a widget over the chat (and as a Studio layer) showing the song, its cover and waveform, and controls for the people the host allows. See its [README](Ripple/README.md) |
+| `Chat Bot` | `chat-bot` | `automation` (one WebAssembly module), a list of commands, `stream_events`, `chat_send`, `studio_control` | Commands and key words in the stream's chat on Twitch, YouTube and Kick: each shows or hides a source, turns an effect on or off, switches scene, mutes a sound, or answers in chat as the streamer. See its [README](Chat%20Bot/README.md) |
+| `Studio Elements` | `studio-elements` | `source` (seven, one helper), `stream_events` | Things for the stream's canvas that follow the chat: a sub goal, a goal for bits, Kicks or Super Chats, a hype meter, a chat panel, an emote wall, confetti and hearts. See its [README](Studio%20Elements/README.md) |
+| `Surf` | `surf` | `widget` (two, one layout), `share` (one per browser, WebAssembly), `local_app`, a native bridge that is also its check | A browser tab (Chrome or Firefox) as an audio share in calls and a Studio source: only that tab's sound, through the Surf for Anchor Watch extension (a folder for each browser), with a widget over the chat (and as a Studio layer, showing only what plays) and controls for the people the host allows. See its [README](Surf/README.md) |
+
+## What the user sees
+
+Settings › System › Plugins lists the built-in Stream Studio and every installed plugin, each with its name, its description and a switch. Everything starts off.
+
+- **Add a plugin** installs an `.awp`, replacing an installed one with the same id.
+- Every plugin, built in or installed, has a **settings glyph** to the left of its switch, whether or not it has settings. It is a glyph only, with no button drawn round it.
+- A **red bubble** (the theme's love color) sits on the glyph's top right when the plugin's check found something missing.
+- The glyph opens the **plugin's window**. When something is missing, it starts with "Anchor Watch has detected missing dependencies for this plugin.", then lists what is missing. Each entry has its name, its note and where its link leads, with a button on the right: **Download** for a direct link to an installer, **Download page** for software, **Learn more** for hardware or a system version. The plugin decides which link each button uses (below). Buttons open the default browser; the app never downloads or runs an installer.
+- Then **Where it's used**: each role in words ("A filter in the Studio's Effects window, for cameras"), and what uses it now (the microphone in voice calls, a camera in Scene 1). A plugin that is off says nothing uses it.
+- Under that come **Plugin settings** (the plugin's own), then each kind of part's starting values under its own heading (**Filters**, **Noise suppressors**), with a Reset each. A plugin with neither says it has no settings.
+- At the bottom of the window, its **credits**: the names of the code bases it uses whose licenses ask for credit, separated by dots (`NVIDIA Maxine VFX SDK · windows-rs · serde`). Each name is a link to the code base's repository or the company's site, opened in the default browser. A plugin that credits nothing has no such line.
+- Under the credits, **Delete plugin**, which asks for a second click (**Click again to delete**) before it deletes the plugin's file, its unpacked programs and everything kept for it. A plugin loaded from its folder has no Delete: it is not installed.
+- A **built-in** part of the app (the Stream Studio) has the glyph too. Its window says where its settings are (Settings › Studio) and has no Delete: it is part of Anchor Watch, and can only be turned off.
+- A plugin that cannot work on this PC cannot be turned on: its switch is greyed out and a red line under the description says why.
+- A file that could not be read (made for another version of the format, damaged) is listed with the reason and no switch. An installed one has **Delete** (a second click confirms), so an out-of-date plugin can be removed without its window; one loaded from its folder has none.
+
+## The `.awp` file
+
+An `.awp` is a zip archive with another name. Inside it:
+
+```
+plugin.toml            required, at the top, never inside a folder
+THIRD-PARTY-NOTICES.txt  required when it credits anything: their license texts
+LICENSE                the plugin's own license (not read by the app)
+icon.svg               optional, reserved for Settings
+video/*.wgsl           shaders for video effects
+audio/*.wasm           code for audio parts
+native/<platform>/     programs (helpers, the check), one folder for each system
+ui/                    widget layouts (.toml), their glyphs (.svg) and pictures (.png, .jpg)
+data/                  reserved for files a plugin reads (models, pictures)
+```
+
+`<platform>` is one of `windows-x64`, `windows-arm64`, `macos-arm64`, `macos-x64`, `linux-x64` and `linux-arm64`.
+
+The app checks these rules before it loads anything. A file that breaks one is listed with the rule it broke:
+
+- `plugin.toml` sits at the top of the archive.
+- Every path is relative, uses `/`, and has no `..`, no `.`, no drive letter, no `\` and no leading `/`. Names are matched exactly, so case matters.
+- Entries are stored or deflated. No other compression, no encryption, no archives split into parts, no ZIP64.
+- Up to 64 MB, packed and unpacked.
+- Every file `plugin.toml` names for this system is in the archive, and `THIRD-PARTY-NOTICES.txt` is at its top when it has credits.
+- Programs sit under `native/<platform>/`. For this system, the whole of `native/<platform>/` is unpacked to run (a program cannot run from inside a zip), so a program's libraries can sit beside it. Nothing else under `native/` is read.
+- The file's name doesn't matter to the app; the id inside does. By convention it is `<id>.awp`.
+
+## The plugin's folder
+
+Each plugin's folder under `Plugins/` holds its source and, in `plugin/`, exactly what goes into the `.awp`:
+
+```
+Plugins/Webcam Image Denoise/
+  plugin/                  the .awp's contents, nothing more
+    plugin.toml
+    video/denoise.wgsl
+    native/windows-x64/maxine.exe
+  helpers/                 source of the helper (not packed)
+  webcam-denoise.awp       plugin/ packed
+```
+
+Packing means zipping the contents of `plugin/`, not the folder itself. Use Windows' own `tar`, which writes `/` in names:
+
+```powershell
+tar.exe -a -c -f webcam-denoise.zip -C plugin plugin.toml LICENSE THIRD-PARTY-NOTICES.txt video native; Move-Item -Force webcam-denoise.zip webcam-denoise.awp
+```
+
+Windows PowerShell's `Compress-Archive` can write `\` in entry names, which the app refuses. To see what the app will make of a plugin, and run its check on this PC:
+
+```bash
+cargo run -p aw-plugin --example inspect -- "Plugins/Webcam Image Denoise/webcam-denoise.awp" --check
+```
+
+## `plugin.toml`
+
+A whole example, the DeepFilterNet plugin's ([plugin.toml](Deep%20Filter%20Net/plugin/plugin.toml), shortened):
+
+```toml
+[plugin]
+id = "deepfilternet"
+name = "DeepFilterNet"
+version = "0.1.0"
+api = 1
+author = "Chris"
+description = "Noise suppression that takes out more of the noise than the built-in one and leaves the voice closer to how it sounds, for calls and the Studio. Uses about 3 % of a processor core (the built-in about 1 %), and the sound arrives 20 ms later than with the built-in."
+
+[[suppressor]]
+id = "dfn3"
+name = "DeepFilterNet 3"
+about = "The third version of the model, by Hendrik Schröter: full band at 48 kHz, 30 ms late."
+module = "audio/deepfilternet.wasm"
+
+# Where it is used: in voice calls' and memos' noise suppression, and as a filter on
+# the Studio's microphones.
+[[suppressor.role]]
+name = "voice.noise-suppressor"
+
+[[suppressor.role]]
+name = "studio.audio-filter"
+sources = ["input"]
+
+[[suppressor.setting]]
+key = "strength"
+name = "Strength"
+kind = "slider"
+min = 0.0
+max = 100.0
+step = 1.0
+unit = "%"
+default = 100.0
+
+[[suppressor.setting]]
+key = "post_filter"
+name = "Post filter"
+kind = "switch"
+default = 0
+
+[permissions]
+# None: a suppressor only gets the sound it works on, and nothing needs checking.
+```
+
+The Webcam Image Denoise plugin's [plugin.toml](Webcam%20Image%20Denoise/plugin/plugin.toml) shows every table: effects, a helper, `[check]` and dependencies.
+
+The app refuses a `plugin.toml` with a table or a field it does not know, rather than ignoring it, so a typo does not turn into a part that silently does nothing. The error names what it did not know.
+
+### `[plugin]`
+
+| Field | Required | What it is |
+|---|---|---|
+| `id` | yes | Lowercase `a-z`, `0-9` and `-`, 3 to 32 characters, starting with a letter. The plugin's identity: whether it is on, its values and its check are kept under it. Never change it after release. |
+| `name` | yes | What Settings shows. |
+| `version` | yes | `major.minor.patch`. |
+| `api` | yes | The version of this format the plugin is written for: `1`. The app loads only plugins of its own version; there is no compatibility with older versions. |
+| `author` | yes | Who made it. |
+| `description` | yes | One or two sentences for Settings: what it adds and what it costs. |
+
+and, under it, the plugin's own settings (`[[plugin.setting]]`, below) and its credits (`[[plugin.credit]]`, next).
+
+### Credits
+
+A plugin must credit the code bases it uses whose licenses ask to be credited, and must not credit anything else. One `[[plugin.credit]]` each, under `[plugin]`, in the order they are shown:
+
+```toml
+[[plugin.credit]]
+name = "NVIDIA Maxine VFX SDK"
+url = "https://github.com/NVIDIA-Maxine/Maxine-VFX-SDK"
+license = "MIT"
+
+[[plugin.credit]]
+name = "serde"
+url = "https://github.com/serde-rs/serde"
+license = "MIT OR Apache-2.0"
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `name` | yes | The code base's name, or the company's, as it calls itself: up to 60 characters, no `·`. Shown as a link. |
+| `url` | yes | An `https` link to the code base's repository, or, for a company's code with no public repository, the company's site. |
+| `license` | yes | The license, as an SPDX expression (`MIT`, `MIT OR Apache-2.0`), under which the plugin uses that code. It is why the credit is there; the app does not show it. |
+
+The plugin's window (from its settings glyph in Settings › System › Plugins) shows the credits as one line at its bottom, above Delete: the names alone, separated by ` · `, each a link that opens in the default browser. Nothing else about them is shown.
+
+**What must be credited.** Everything the `.awp` carries or was made from, under a license that asks to be credited: code built into its programs (a helper's or a check's libraries, as well as code copied in), headers and declarations a program follows, a shader's code taken from elsewhere, models and pictures. Credit a code base once, however many of its packages are used (`windows-rs`, not each `windows-*` crate). MIT, BSD, Apache-2.0, ISC, Zlib, MPL and the like all ask for their notice, and so call for a credit.
+
+**What must not be credited.** Code under a license that never asks for credit (0BSD, the Unlicense, CC0, MIT-0, WTFPL, Blue Oak); code that can be taken under such a license as one of its choices (`Unlicense OR MIT`); code that is only used while building and is not in what is shipped (a Rust proc-macro crate and what only it uses); libraries the plugin does not carry, which the user installs and the plugin loads from the PC (a card maker's runtime, a dependency); a method written from a published paper, with no code taken; and the plugin's own author. The app refuses a credit whose `license` asks for nothing (or offers such a choice), so a plugin cannot pad its line.
+
+**The notices file.** A credit is a link, not a license notice, and most of the licenses that ask for credit (MIT, BSD, Apache-2.0) also ask for their text to go with every copy. So a plugin that credits anything carries `THIRD-PARTY-NOTICES.txt` at the top of its `.awp`, and the app refuses one that credits code bases without it. Plain UTF-8 text, one entry for each credit, in the same order:
+
+```text
+================================================================================
+windows-rs
+https://github.com/microsoft/windows-rs
+By: Microsoft Corporation
+Used: Built into the helper: the crates windows 0.62.2, windows-core 0.62.2, ...
+License: MIT OR Apache-2.0, used here under MIT
+================================================================================
+
+<the license text, exactly as the code base ships it>
+```
+
+- The name and link are the credit's. **By** is who the code base names as its authors or copyright holders, as it names them. **Used** says what of it is in the plugin, with versions. **License** is the credit's `license`, and which license is used when there is a choice.
+- The license text is copied exactly as the code base ships it (its `LICENSE`, `LICENSE-MIT` or `license-mit` file, as in the crate's own download), copyright line included; nothing is written in for one it leaves out. Apache-2.0 also asks for a code base's `NOTICE` file, when it has one, to be copied in the same way.
+- A short opening says what the plugin's own license is and what is left out and why, as the credits' rules say.
+
+The Webcam Image Denoise plugin's [THIRD-PARTY-NOTICES.txt](Webcam%20Image%20Denoise/plugin/THIRD-PARTY-NOTICES.txt) is a whole example.
+
+### Parts
+
+A part is something the plugin adds to the app, written as an array of tables named after its kind (`[[effect]]`, `[[suppressor]]`). A plugin may have several, of one kind or of several. Every part has:
+
+| Field | What it is |
+|---|---|
+| `id` | Unique within the plugin, same characters as the plugin's id. The app knows the part as `<plugin id>/<part id>`. |
+| `name` | What the app shows where the part can be chosen (the Effects window's Add list) and in the plugin's window. |
+| `about` | Optional: one sentence, shown in the Effects window when the part is picked. |
+
+its roles (`[[<kind>.role]]`, at least one, below) and its settings (`[[<kind>.setting]]`, below). The kinds:
+
+| Kind | Status | What it adds |
+|---|---|---|
+| `effect` with a `shader` | runs | A video effect in the Studio's Effects window |
+| `effect` with a `helper` | runs (Windows) | The same, done by a native program of the plugin's own |
+| `suppressor` | runs | A WebAssembly module that works on sound: a noise suppressor, or another filter on one channel |
+| `widget` | runs | A dashboard: a layout the plugin describes and the app draws in its theme, over the chat or as a Studio layer |
+| `share` | runs (Windows) | A program's sound shared as the app shares any program's, with details and controls a WebAssembly module makes, sent as the plugin's own packets |
+| `controller` | runs (Windows) | A native program of the plugin's own that makes game controllers on this PC, for the people playing in a game share |
+
+A part the app cannot run yet is shown in the plugin's window (with its settings and a note) and not offered anywhere.
+
+### Roles: where a part is used
+
+A part does not say what it is for in words the app has to understand; it names the **roles** it takes. A role is a place the app offers, with the kind of part that fits it, much as an API is. The app knows its roles and offers a part wherever one of its roles is used; it never has a rule for one plugin. A part with no role is refused, and so is a role the app does not know, or one whose kind does not match the part.
+
+| Role | Kind | Where the app uses it | `sources` |
+|---|---|---|---|
+| `studio.video-filter` | `effect` | A filter on a Studio video source: in its Effects window's Add list, under **Plugins** | `camera`, `display`, `window`, `external` |
+| `studio.audio-filter` | `suppressor` | A filter on a Studio audio source: in its Effects window's Add list, under **Plugins** | `input`, `app`, `desktop` |
+| `voice.noise-suppressor` | `suppressor` | The noise suppression on the microphone in voice calls and voice memos, in the built-in RNNoise's place, chosen under Settings › Voice and Video › Voice (**Noise suppressor**) | none |
+| `chat.widget` | `widget` | Floats over the top of the chat panel or the call's stage, whichever shows, while a share that fills it is on in your call (the sharer's own too), beside the call's other widgets, the user's own first | none |
+| `studio.video-source` | `widget` | Add Source › Video › Other: the widget as a picture layer of a scene. A share with role `studio.audio-source` that fills the widget is added with it, and the widget with the share | none |
+| `voice.shared-audio` | `share` | The call's share picker, Audio tab: a card of its own, first, in place of its program's card, sharing the program's sound as the call's shared audio track, with the share's details and controls beside it | none |
+| `studio.audio-source` | `share` | Add Source › Audio: the program's sound, under the part's name, in place of the program's own entry | none |
+| `game.controller` | `controller` | A game share that asks for Xbox or PlayStation controllers: each person the host switches on is a controller the part's program makes on the host's PC. The first such part that is on and can work here is the one used | none |
+| `studio.video-source` | `source` | Add Source › Elements: a picture the part's helper draws, as a layer of a scene, drawn anew for whatever size the layer is given. It can be added more than once | none |
+| `studio.automation` | `automation` | Beside the Studio, while it is open or a stream is sent: the part's module is told what happens on the stream and may ask for what the plugin's permissions allow | none |
+
+Roles are written after the part's own keys and before its settings, one table each (TOML puts any key written after a `[[effect.role]]` into the role):
+
+```toml
+[[effect]]
+id = "temporal"
+name = "Temporal"
+shader = "video/denoise.wgsl"
+history = true
+
+[[effect.role]]
+name = "studio.video-filter"
+sources = ["camera"]       # optional: only these kinds of source are offered it
+```
+
+- `sources` keeps a role to some kinds of source, from the role's list. Without it the part is offered for every kind the role has. An empty list is refused.
+- A part may take several roles: the DeepFilterNet suppressor is the voice noise suppressor and a Studio audio filter. Each use keeps its own values, wherever it is (below).
+- Roles are about places, not about what the code does: a part with the role `studio.video-filter` is offered on cameras whether it denoises, sharpens or draws a hat.
+- A new place in the app is a new role, added to this table and to `aw_plugin::manifest::ROLES`. Planned: `voice.camera-filter` (`effect`), a filter on a call's camera, which does not go through the Studio's canvas.
+- Ripple is the first plugin for the widget and share roles ([README](Ripple/README.md)), but none of them is made for it: a scoreboard during a game, a timer or another player fits them the same way.
+
+## Settings: the plugin's own, and its parts'
+
+Everything the user can change is a **setting** declared in `plugin.toml`. The plugin never draws its settings: the app draws them with its own sliders, switches and buttons, in the user's theme, keeps their values, and hands them to the plugin's code as numbers. Changes reach running code at once.
+
+There are two kinds, and every plugin, every kind of part and every kind of code keeps them apart the same way:
+
+- **The plugin's own settings** are about the plugin as a whole: one value each, wherever its parts are used (a quality level, which model to load).
+- **A part's settings** are about one use of one part. A part is *used* somewhere: an effect on a Studio source (a filter), a suppressor on a microphone or an audio source, a widget over a chat. Each use has its own values (one camera's filter at 90 % strength, another's at 60 %), and the plugin's window sets what a new use starts with.
+
+| | The plugin's own settings | A part's settings |
+|---|---|---|
+| Declared as | `[[plugin.setting]]`, under `[plugin]` | `[[<kind>.setting]]` under its part: `[[effect.setting]]`, `[[suppressor.setting]]`, `[[widget.setting]]` |
+| How many | up to 8 | up to 12 for each part |
+| Values | one for the whole plugin | one for each use, and the starting values a new use copies |
+| Set in | the plugin's window, under **Plugin settings** | starting values: the plugin's window, under the part's kind; each use's own: where the use is (below) |
+| Stored as | `plugins.settings` | `plugins.parts` (starting values); each use's own with the use |
+| Reach code | by key, or in declared order where code needs fixed places | in declared order, the first at position 0 |
+
+Where each kind of part is used, and where a use's own values are set and kept:
+
+| Kind | A use is | Its own values are set in | And kept |
+|---|---|---|---|
+| `effect` | the effect on a Studio source: a **filter** | the Studio's Effects window | in the Studio's scene, in the effect |
+| `suppressor` | the suppressor on a call's microphone, or on a Studio audio source | the microphone's settings (Settings › Voice and Video › Voice), or the audio source's Effects window | with the microphone's settings, or in the audio source's effect |
+| `widget` | the widget, wherever it shows | over the chat, the widget's own buttons (`toggle:<switch>`); in the Studio, the layer's Widget entry | this PC's storage, by part (`aw.widgets`; the Studio's own in `aw.studioWidgets`) |
+| `share` | a share | nowhere yet: its settings are only declared | |
+
+The plugin's window heads each kind's starting values as the user knows them: **Filters** for effects, **Noise suppressors** for suppressors, **Widgets** for widgets, **Shares** for shares.
+
+### Declaring them
+
+Both kinds are written the same way; only the table says which kind a setting is.
+
+```toml
+[plugin]
+id = "webcam-denoise"
+# ...
+
+[[plugin.setting]]          # the plugin's own: one value for the whole plugin
+key = "quality"
+name = "High quality model"
+kind = "switch"
+default = 1                 # 0 off, 1 on
+
+[[effect]]
+id = "temporal"
+# ...
+
+[[effect.setting]]          # this part's: each use has its own value
+key = "strength"            # a-z, 0-9 and _
+name = "Strength"
+kind = "slider"             # slider, switch or choice
+min = 0.0                   # slider: required
+max = 100.0                 # slider: required
+step = 1.0                  # slider: optional
+unit = "%"                  # slider: optional, shown after the number
+about = "How much last frame counts where nothing moved."   # optional, shown under it
+default = 75.0
+
+[[effect.setting]]
+key = "reach"
+name = "Motion search"
+kind = "choice"
+choices = ["Near", "Far"]   # two or more; up to four are buttons side by side, more a list
+default = 0                 # the position in choices
+```
+
+| Field | Kinds | What it is |
+|---|---|---|
+| `key` | all | `a-z`, `0-9` and `_`, up to 32 characters. Unique among the plugin's own settings, and within each part; the kinds are apart, so a part and the plugin may each have a `quality`. The key names the value where it is stored: never change it after release. |
+| `name` | all | What the app shows beside it. |
+| `kind` | all | `slider`, `switch`, `choice` or `color`. |
+| `default` | all | A slider's starting value, within `min` and `max`; a switch's 0 or 1; a choice's position in `choices`; a color as the number `0xRRGGBB`. |
+| `min`, `max` | slider | Its ends, required, `min` below `max`. |
+| `step` | slider | Optional: how far one step goes. |
+| `unit` | slider | Optional: shown after the number. |
+| `choices` | choice | Two or more names. A value is a position, so new choices go at the end: reordering them changes what stored values mean. |
+| `about` | all | Optional: one sentence shown under it. |
+| `place` | all, a widget's only | Optional: `chat` or `studio`, for a setting about one place the widget is drawn. It is offered only there: the Studio's Widget entry lists a widget's settings without a place and those with `studio`, never those with `chat`. Its layout can read where it is drawn as `{place.chat}` and `{place.studio}`. |
+
+A field that does not belong to the kind is refused (a `min` on a switch, `choices` on a slider), and so is a default outside the setting's range. The old top-level `[[setting]]` table is refused: a setting is either the plugin's or a part's.
+
+### Values
+
+Every value is a number (a 32-bit float where code gets it): a slider's value, 0 or 1 for a switch, a choice's position. The app keeps each within what its setting allows before storing it or handing it over: a slider within its ends, a switch at 0 or 1, a choice at a position it has. A value the user never set is the setting's `default`.
+
+### How they are stored
+
+In the settings database, as JSON, each by plugin id. Only what the user set is stored; anything missing is the default.
+
+`plugins.settings`, the plugins' own settings, by plugin id, then key:
+
+```json
+{ "webcam-denoise": { "quality": 1 } }
+```
+
+`plugins.parts`, what a new use of each part starts with, by plugin id, then part id, then key:
+
+```json
+{ "webcam-denoise": { "temporal": { "strength": 60, "grain": 35 }, "motion-compensated": { "reach": 1 } } }
+```
+
+Each use's own values are not in that database: they are kept with the use, by key, the part named as `<plugin id>/<part id>`. A filter's are in the Studio's scene, in the effect itself:
+
+```json
+{ "id": 3, "on": true, "kind": "plugin", "part": "webcam-denoise/temporal", "settings": { "strength": 90, "grain": 35 } }
+```
+
+A suppressor's are kept the same way: on a Studio audio source in its effect (`{ "kind": "plugin", "part": "deepfilternet/dfn3", "settings": { ... } }`), and for the voice microphone with its settings (`suppressorValues`, by part, beside `suppressor`, the part chosen). A widget's are this user's for that widget, wherever it shows: kept in the page's storage (`aw.widgets`, by part), starting from what the plugin's window set.
+
+The same rules for every kind:
+
+- A new use starts with a copy of its part's starting values. After that the two are apart: changing the starting values does not change uses that exist, and Reset on a use goes back to the current starting values.
+- When an update adds a setting, values stored without it take the starting value (for a part) or the default. A stored value for a setting that no longer exists is ignored.
+- Removing a plugin removes its `plugins.settings` and `plugins.parts` entries. Uses of its parts that still exist keep their values, doing nothing, until removed.
+
+### How the code gets them
+
+The plugin's own settings travel by key wherever they can, and in declared order where code needs fixed places. A part's travel in declared order, the first at position 0, for the use the code is working on.
+
+| Code | The plugin's own settings | A part's settings |
+|---|---|---|
+| Shader | `plugin.v0` and `plugin.v1` (a uniform the prelude declares), in declared order: `plugin.v0.x` is the first, `plugin.v1.w` the eighth. The same for every use. | `d.p0`, `d.p1`, `d.p2`, in declared order: `d.p0.x` is the first, `d.p2.w` the twelfth. This use's values. |
+| Helper | `settings` in `hello`, every one by key: `{"quality": 1}`. When one changes, `configure` with every one by key. A plugin with none is never sent `configure`. | `settings` in `open` (a session is one use), every one in declared order; `set` with a position and a value when one changes. |
+| Check | `settings` in `hello`, every one by key. A change does not run a check that passed again. | None: a check is for the whole plugin. |
+| WebAssembly | `aw_plugin_set(position: u32, value: f32)`, an export of the module, once for each after it loads, then when one changes. | The part's own `set` export, with the use's handle: `aw_suppressor_set(h, position, value)`, once for each after `new`, then when one changes. |
+| Widget layout | Not read. | `{setting.<key>}` in its bindings; a mode's `when` can read one. |
+| Share module | Not given yet. | Not given yet. |
+
+What is built (2026-11-17): both kinds declared and stored; the plugin's window for both; filters' own values in the Effects window; shaders, helpers and WebAssembly suppressors as above; widgets' settings in their bindings.
+
+## Dependencies and the check
+
+### Declaring them
+
+Everything a plugin needs that it does not carry is declared, one `[[dependency]]` each. A plugin that needs nothing beyond the app declares none and has no check. A dependency left out is a plugin that fails with no way for the user to fix it, so this is required, not a courtesy.
+
+```toml
+[[dependency]]
+id = "maker-runtime"
+name = "Maker's Video Runtime"
+kind = "software"
+parts = ["native-part"]                    # the parts that need it; the whole plugin if left out
+platforms = ["windows-x64"]                # where it is needed; everywhere if left out
+page = "https://example.com/runtime"       # the download page (software) or the requirements
+note = "Pick the installer for your graphics card."
+
+[[dependency.download]]                    # direct links to installers, when there are some
+label = "For Series 20 cards"
+url = "https://download.example.com/runtime-series20.exe"
+
+[[dependency.download]]
+label = "For Series 30 cards"
+url = "https://download.example.com/runtime-series30.exe"
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id` | yes | Same characters as a part's id, unique within the plugin. The check names dependencies by it. |
+| `name` | yes | What the app shows. |
+| `kind` | yes | `software` (something to install), `hardware` (a kind of card or device) or `system` (a version of Windows, macOS or Linux). |
+| `parts` | no | The part ids that need it. Left out: the whole plugin. |
+| `platforms` | no | The `<platform>`s it is needed on. Left out: every one. |
+| `page` | software: this or a download | An `https` page: the maker's download page, or its requirements for hardware and a system. |
+| `download` | no | Direct `https` links to installers, each with a `label` that says who it is for. |
+| `note` | no | One sentence the app shows with it. |
+
+### The check program
+
+```toml
+[check]
+windows-x64 = "native/windows-x64/maxine.exe"
+macos-arm64 = "native/macos-arm64/videotoolbox"
+
+[permissions]
+native_code = true
+```
+
+A plugin with dependencies on a platform must name a check program for it, or it is refused. The check is a native program, so it needs `native_code`. It can be one of the plugin's helpers, since a helper speaks the same messages: the denoiser's Maxine helper is its own check.
+
+The app starts the program with no arguments, no console window, and the folder it was unpacked to as its working folder. Messages go over its standard input and output, each a 4-byte little-endian length then that many bytes of UTF-8 JSON. Its standard error is its log, which goes to the app's log. The exchange is short:
+
+1. The app sends `{"type":"hello","api":1,"adapter":"0x...","platform":"windows-x64","settings":{...}}`. `settings` are the plugin's own, by key. `adapter` is the graphics card the Studio draws on: on Windows its LUID as `0x` and 16 hex digits, high part first.
+2. The program answers within 5 seconds, with either:
+   - `{"type":"ready","api":1}`: nothing is missing.
+   - `{"type":"unavailable","reason":"...","needs":[{"dependency":"<id>","download":"<label>"}],"parts":["<part id>"]}`. `reason` is shown to the user as it is. `needs` lists what is missing, by dependency id. `download` is optional: the label of the one download that fits this PC (an installer for this card's generation, say). `parts` is optional: the parts that cannot work. Left out, it is the parts the missing dependencies are for.
+3. The app sends `{"type":"quit"}`, waits 2 seconds, then ends the program.
+
+A program that does not start, does not answer in time, or answers something else counts as a failed check, with the reason shown. A `needs` entry naming a dependency `plugin.toml` does not declare is ignored and logged. A starting point to copy: `crates/aw-plugin/examples/check_template.rs`.
+
+### When it runs
+
+Only from Settings › System › Plugins, never at start: a long list of plugins costs nothing until the page is opened.
+
+- A check is a program of the plugin's, so none runs for a plugin the user has never turned on. Adding a plugin runs nothing; its row says it will run a program of its own to check what it needs when it is turned on.
+- Turning such a plugin on runs its check. If it passes, the plugin is on. If nothing of it can work here, it goes back to off and says why.
+- Opening the page runs the checks that are due, all at once, each in its own thread: plugins that have dependencies here, have not passed as they are now, and are on or have been checked before as they are now.
+- A check that **passed** is remembered with the plugin's fingerprint (a hash of its files), and is not run again until the plugin changes (an update, or an edit to a plugin loaded from its folder).
+- A check that **failed** is remembered too, so a part that cannot work stays off after a restart. It runs again each time the page opens, so installing what was missing and coming back clears it.
+- A plugin that has dependencies and has not been checked as it is now does nothing until its check has run and passed. One that was on and is updated is checked the next time the page opens.
+
+### What a missing dependency stops
+
+| What is missing | Effect |
+|---|---|
+| A dependency the whole plugin needs (no `parts`), or every part's | The plugin cannot be turned on. One that was on stops working until the check passes. |
+| A dependency only some parts need | Those parts are not offered and do nothing where they were added; the rest of the plugin works. The window says why. |
+
+The button each missing dependency gets:
+
+1. The download the check named, if any: **Download**.
+2. Otherwise the dependency's `page`: **Download page** (software) or **Learn more** (hardware, system).
+3. Otherwise, a dependency with exactly one download: that download.
+
+Links show the host they lead to. Only links declared in `plugin.toml` can be opened. The app never downloads or installs anything, and neither may a check or a helper: installing is the user's to do, with the maker's installer and the maker's terms. A check may point other programs at the plugin's own files, under `HKCU` only (Surf's tells Chrome and Firefox where its bridge is); it changes nothing else. A plugin does not bundle a library its maker gives out separately: it loads the copy on the PC. That keeps plugins small, and keeps their authors out of the maker's terms for passing its files on.
+
+### `[permissions]`
+
+Empty unless the plugin needs something beyond its parts. An unknown name is refused.
+
+| Permission | Status | What it allows |
+|---|---|---|
+| `native_code = true` | defined | Running the plugin's own programs: helpers and the check. Required when there is either. They run with the same rights as Anchor Watch. Until plugins can be signed, the app runs them only from plugins its user installed on this PC. |
+| `local_app = { pipe = "<name>" }` | defined (Windows) | A link to a program on the same PC for the plugin's share modules: the app opens `\\.\pipe\<name>` (1 to 64 of `A-Z a-z 0-9 . _ -`) and passes lines of up to 64 KB to and from the module. Never the network. Only for a plugin with a `share` part. |
+| `stream_events = true` | defined | Its automations and its helper are told the stream's chat and events, and its running totals, from the services the user is signed in to: who wrote what, who subscribed, who gave what. |
+| `chat_send = true` | defined | Its automations may ask for chat messages to be sent as the user, on those services. The app sends them, within its own limits. |
+| `studio_control = true` | defined | Its automations may ask for sources to be shown or hidden, effects switched, scenes switched and sounds muted in the Studio. |
+
+`chat_send` and `studio_control` are only for a plugin with an `automation` part; `stream_events` for one with an `automation` or a `source` part. The plugin's window lists what a plugin is allowed, in words, under **What it is allowed**.
+
+Messages to the same plugin on other members' PCs are not a permission: a `share` part's packets, declared in `plugin.toml`, are what the plugin may send, and the app carries nothing else.
+
+## The `effect` part (video)
+
+A video effect is either a fragment shader that the Studio's canvas draws like its own effects, or a helper (below). It is not WebAssembly: a picture is on the graphics card, and copying it to the processor every frame would cost more than the effect.
+
+```toml
+[[effect]]
+id = "denoise"
+name = "Denoise"
+about = "Takes the grain out."
+shader = "video/denoise.wgsl"
+passes = ["fs_spatial", "fs_temporal"]   # drawn in order, each reading the one before
+history = true                           # the last frame this effect drew, as `prev`
+
+[[effect.role]]
+name = "studio.video-filter"
+```
+
+The app puts its own prelude before the plugin's shader, so the shader declares no bindings and no vertex stage of its own. The prelude is the start of the canvas's [shaders.wgsl](../crates/aw-canvas/src/shaders.wgsl), up to its first effect, and `prev`. `aw_canvas::plugin_prelude()` gives it. It provides:
+
+- `d: Draw`. `d.p0`, `d.p1` and `d.p2` hold this use's settings: the filter's on this source (above). `d.texel.xy` is one pixel of the picture; `d.texel.w` is a time in seconds, for moving effects.
+- `smp`, the sampler, and `tex`, the picture as the effect before left it.
+- `struct V`, with `i.uv`, the place in the picture.
+- `take(uv) -> vec4f`, which reads `tex` within the picture's edges; and `luma(rgb) -> f32`.
+- `plugin: PluginSettings` (`@group(1) @binding(3)`), the plugin's own settings: `plugin.v0` and `plugin.v1`.
+- `prev: texture_2d<f32>` (`@group(1) @binding(2)`): with `history = true`, what this effect drew last frame, the same size and laid out as `tex` in every pass (read it at the same `uv`, within `d.uv_clamp`). Black at first and after the source changes size. Without `history` it is one black pixel.
+
+Each pass is one function:
+
+```wgsl
+@fragment
+fn fs_spatial(i: V) -> @location(0) vec4f {
+    let c = take(i.uv);
+    // ...
+    return c;
+}
+```
+
+How the canvas draws it:
+
+- Each pass draws into a working picture, reading the one before. The first reads the picture as the effects before left it; the last's is the picture from then on.
+- What the effect drew becomes `prev` only when the program is drawn. The Effects window's preview reads `prev` without changing it.
+- An effect from a plugin keeps the picture its size. Effects that draw outside the edges (a shadow, a glow) stay built in. A plugin effect can be kept to an area of the picture (Crop effect) like a built-in one.
+- The shader is compiled the first time it is drawn, and again when the plugin changes. One that does not compile does nothing, and the error goes to the app's log once (its line numbers count the prelude's lines first); the canvas goes on drawing.
+- An effect whose plugin is off, removed, or missing a dependency the part needs does nothing; the Effects window says why.
+
+Video effects run where the Studio's canvas does: on Studio sources, the role `studio.video-filter`. A call's camera does not go through the canvas today, so a filter on a call's camera needs a role of its own (planned: `voice.camera-filter`).
+
+## Helpers: native code in a process of its own
+
+Some things a plugin wants exist only as a system's or a graphics card maker's own library: a card maker's video effects that run on its own compute platform, a system's media framework. A shader cannot call them and WebAssembly cannot either. A helper is a small native program, built by the plugin's author for one system, that calls such a library. The app knows nothing about what it calls: it starts the program, shares pictures with it on the graphics card, and stops it. A helper that crashes or hangs takes down only itself.
+
+**Status:** helper effects run on the Studio canvas on Windows (2026-11-16, tested with the Webcam Image Denoise plugin's NVIDIA Maxine helper). macOS and Linux picture sharing are still to be built. A helper can also serve as its plugin's check.
+
+An effect part has either a shader or a helper, never both:
+
+```toml
+[[effect]]
+id = "sharpen-native"
+name = "Native Sharpen"
+
+[[effect.role]]
+name = "studio.video-filter"
+
+[effect.helper]
+windows-x64 = "native/windows-x64/sharpen.exe"
+macos-arm64 = "native/macos-arm64/sharpen"
+
+[permissions]
+native_code = true
+```
+
+- `helper` names the program for each `<platform>` it is built for. On any other system the part is not listed at all, so a part built only for macOS never shows on Windows. Shader parts are listed everywhere.
+- `passes`, `shader` and `history` are not allowed beside `helper`: a helper keeps its own past frames.
+- A program's libraries sit beside it in `native/<platform>/`, which is unpacked whole.
+
+### One plugin, every system
+
+A plugin is one id, one `plugin.toml` and one set of values on every system. What differs from one system to another is only which programs it carries. So there are two ways to give it out, and both are the same plugin:
+
+- **Whole**: every platform's programs in one `.awp`. Simplest to pass to a friend, whatever they use.
+- **For one system**: `<id>-<platform>.awp`, holding `plugin.toml`, the shaders and only that platform's `native/` folder. Smaller.
+
+A file `plugin.toml` names for another system need not be in the archive.
+
+### How it runs
+
+1. **Unpacking.** This system's `native/<platform>/` is unpacked to `%LOCALAPPDATA%\Anchor Watch\plugins\<id>\<fingerprint>\` the first time a program of it is needed. Another version's folder is removed. A plugin loaded from its folder runs its programs where they are.
+2. **Starting.** The app starts the helper the first time the program draws one of its parts, on a thread of its own, so the picture never waits for it: the part does nothing until the helper has answered `ready`. One process serves every source the plugin's parts are on. A part missing from `ready`'s `parts` does nothing and says why.
+3. **Talking.** The check's framing, over standard input and output only: no network, no named pipes. Standard error goes to the app's log.
+4. **Stopping.** Five seconds after its last session closed, the app sends `quit`, waits 2 seconds, then ends the process. It also ends it with the app, and when the plugin is turned off. A helper that stops by itself is not started again until the plugin is turned off and on.
+
+| From the app | Fields | Meaning |
+|---|---|---|
+| `hello` | `api`, `adapter`, `platform`, `settings` (the plugin's own, by key) | As for the check. Expects `ready` or `unavailable` within 5 seconds. |
+| `configure` | `settings` (the plugin's own, every one, by key) | One of the plugin's own settings changed. Sent only to a plugin that has some. |
+| `open` | `session`, `part`, `width`, `height`, `pictures`, `fence`, `settings` (the part's, for this use, every one in declared order) | A source turned the part on: a session is one use. `pictures` and `fence` are shared as below. |
+| `set` | `session`, `setting`, `value` | One of the use's values changed, by its position. |
+| `frame` | `session`, `n`, `slot` | The picture in `slot` is ready once `fence` reaches `2n - 1`; write the result into the slot's output and signal `fence` to `2n`. Frames count up from 1 and use the slots in turn (frame `n` uses slot `(n - 1) % 3`). |
+| `close` | `session` | The source closed or the part was turned off. |
+| `quit` | | Finish and exit. |
+
+| From the helper | Fields | Meaning |
+|---|---|---|
+| `ready` | `api`, `parts` (the ids it can run here) | It can work. |
+| `unavailable` | `reason`, `parts`, `needs` | As for the check. |
+| `opened` / `failed` | `session`, `reason` for `failed` | Whether `open` worked. |
+| `animating` | `on` | Whether what it draws is changing by itself ("The source part"). A filter never needs to say. |
+
+### Sharing pictures
+
+Pictures stay on the graphics card. For each session the app makes three pairs of pictures (input and output, the session's size, BGRA, 8 bits a channel, as the canvas's own) and one fence, and lends them to the helper:
+
+- **Windows**: the pictures are Direct3D 11 textures made shareable by NT handle (`D3D11_RESOURCE_MISC_SHARED_NTHANDLE`), the same kind as the canvas's own layers, and the fence is an `ID3D12Fence` made with `D3D12_FENCE_FLAG_SHARED`, all on the canvas's card. The app duplicates their NT handles into the helper's process and sends the numbers. The helper opens them with Direct3D 11, 12 or CUDA (`cuImportExternalMemory`, `cuImportExternalSemaphore`) as its library needs, and closes its copies when it has.
+- **macOS**: `IOSurface`s and an `MTLSharedEvent`. These travel as Mach ports, which a pipe cannot carry, so the app also hands the helper a Mach port at start for them. *Still to be worked out with the macOS build.*
+- **Linux**: DMA-BUF file descriptors and a Vulkan external semaphore, passed over a Unix socket the app opens at start. *No helper needs this yet.*
+
+### Keeping time
+
+The canvas never waits for a helper:
+
+- Each program frame, the canvas copies the picture as the effects before left it into the next slot's input, and its own work sets the fence to `2n - 1`; then it sends `frame`. It draws the newest output the helper has finished, so a helper effect is **one frame late**. Until the first output is ready, and on a layer whose helper stopped, the picture goes on as if the effect were not there.
+- The fence **only goes up**: CUDA (like Vulkan) refuses a signal lower than its value. So the canvas sends frame `n + 1` only once the helper has signalled `2n`. A helper slower than the frame rate skips frames rather than falling behind.
+- A helper that has not finished a frame for about two seconds (120 program frames), one that answers `failed`, and one that stops, are stopped on that layer: the Effects window and the plugin's window say why. Turning the plugin off and on starts it afresh.
+- The Effects window's preview shows the newest output too, without sending frames.
+
+On macOS a helper must be signed and notarized, or Gatekeeper refuses to start it.
+
+To try a helper on the real canvas without the rest of the app: `cargo run -p anchor-watch --example helper_canvas -- <helper.exe> [part] [frames] [setting] [WxH]` runs a grainy made-up picture through the Direct3D 11 compositor with the part on it, and prints what comes back.
+
+## WebAssembly rules
+
+The same `.wasm` runs in two places: in the page's audio thread (a call's microphone, a voice memo) and in the back end (the Studio's audio sources). So it has to fit both:
+
+- Built for `wasm32-unknown-unknown`. Not WASI: there is no file system, clock or environment to call.
+- It imports nothing except what the app offers in the `aw` module. For now that is only `aw.log(ptr: u32, len: u32)`, which writes a UTF-8 line to the app's log.
+- SIMD (`simd128`) is allowed and worth turning on (`-C target-feature=+simd128`). Threads and shared memory are not.
+- At most 256 MB of memory, declared or grown. A model is best embedded in the `.wasm` (`include_bytes!`) until `data/` is defined.
+- Build with `panic = "abort"`. A panic, a trap or running out of memory never takes the app down: the sound goes on as it came (on the voice microphone, the built-in suppressor takes over when the module cannot start), and the reason goes to the log and, for the microphone, a message.
+- Functions are exported plain (`#[unsafe(no_mangle)] pub extern "C"`), as in `crates/aw-denoise/wasm`. Pointers are `u32` offsets into the module's own memory. Handles are pointers the module gave out.
+- `aw_api() -> u32` is exported by every module and returns the same number as `api` in `plugin.toml`.
+
+On the audio thread a late answer is a gap in someone's voice: allocate in `new`, never in `process`, and finish well inside the time the samples last (128 samples are 2.7 ms). The app will time it (not built yet): a module that runs late several times in a row will be stopped with a message, and the built-in suppressor will come back.
+
+## The `suppressor` part
+
+Sound is 48 kHz, one channel, 32-bit floats from -1 to 1. A stereo Studio source gets one suppressor per channel, as the built-in one does in `aw-mixer`'s effects. The app gives blocks of any size up to the one `new` was given (128 in the page; in the back end, the size of the mixer's packets). The suppressor gathers them into frames itself, as `aw_denoise::Stream` does.
+
+| Export | What it does |
+|---|---|
+| `aw_suppressor_new(block: u32) -> u32` | A suppressor for one microphone or source, with room for `block` samples. 0 if it could not start. |
+| `aw_suppressor_buffer(h: u32) -> u32` | Where the app writes a block and reads it back. |
+| `aw_suppressor_process(h: u32, samples: u32)` | Suppresses the noise in the buffer's first `samples` samples, in place. |
+| `aw_suppressor_delay(h: u32) -> u32` | How many samples late the sound comes back. |
+| `aw_suppressor_set(h: u32, setting: u32, value: f32)` | One of the use's values changed, by its position. Called once for each after `new`, then whenever one changes. |
+| `aw_plugin_set(setting: u32, value: f32)` | One of the plugin's own settings changed, by its position. Called once for each after the module loads, then whenever one changes. |
+| `aw_suppressor_free(h: u32)` | Called once, when the microphone or source closes. |
+
+How the app runs it, by role:
+
+- **`voice.noise-suppressor`**: in the page, on the microphone's audio thread (an `AudioWorklet`, `public/plugins/suppressor.js`). The page asks the back end for the module's bytes (only for a part with this role, of a plugin that is on and can work here), compiles them once for each version of the plugin, and starts one suppressor for each microphone (a call's, a voice memo's, the microphone test), with blocks of 128 samples. A value changed in Settings › Voice reaches every running one at once. A module that cannot start within 5 seconds leaves the built-in suppressor in its place, with a message.
+- **`studio.audio-filter`**: in the back end, on the Studio's audio thread, with wasmtime (`crates/aw-wasm`). The module is compiled ahead by Cranelift once for each version of the plugin, and the compiled form is kept beside its programs (`%LOCALAPPDATA%\Anchor Watch\plugins\<id>\<fingerprint>\compiled\`), so later starts take no compiling. Each source's filter is an instance of its own, made on a thread of its own, with one suppressor for each of its two channels and blocks of up to 480 samples (10 ms). Until it is ready, and when its plugin is off or it has failed, the sound goes through as it came.
+
+## The `widget` part
+
+A widget is a small dashboard. **The widget is the app's**: its box (the theme's surface, border and middle radius), the line at its top with the button that makes it smaller, and the tab it is while smaller, the same for every plugin's widget and for the app's own (the game share's). A plugin asks for one and gives what goes in it: a **layout**, with its own glyphs and pictures. It has no button to fold itself, no setting for being small and no say in where it sits. The plugin never draws: it says which elements there are, where each sits and a few style choices from fixed sets, and the app draws them with its own controls. Colors, fonts, sizes and spacing are the theme's, so a widget looks like the rest of the app in every theme, and the same layout is drawn as real controls over the chat and as a picture on a Studio layer. What changes (a song, a score) is **state**, which the plugin's module sets and the layout's bindings read.
+
+```toml
+[[widget]]
+id = "now-playing"
+name = "Now playing"
+layout = "ui/now-playing.toml"   # a .toml file under ui/
+
+[[widget.role]]
+name = "chat.widget"
+
+[[widget.setting]]
+key = "queue"                    # read as {setting.queue}, flipped by toggle:queue
+name = "Show the queue"
+kind = "switch"
+default = 0
+```
+
+A widget gets its state from the share part that names it (`widget = "<id>"`, below): it shows over the chat or the call's stage while that share is on in the call, and as a Studio layer while a scene has it (the share then runs for the Studio too, with no call).
+
+**Several at once.** The call's widgets (Ripple shared by one person, Surf by another, the sharer's own among them) sit side by side, each as wide as the room allows and at least about 220 pixels, and go to a new row when the panel is too narrow. A widget's layout is drawn at whatever width it gets, so its rows should `grow` rather than count on a width. The user's own widgets come first, then others' in the order they came. A widget the user made smaller (the app's button at the right of its top line) is a tab, one thin line, and goes to the top instead, beside the other tabs: they share one line, each at most about 260 pixels and narrower when there are many, and never stack; the whole widgets sit under them. Among the tabs, and among the whole widgets, the user drags a box by any spot of it that is not one of its controls (a button, a timeline that seeks, a list's songs), or focuses it and moves it with the arrow keys. The order lasts while the widgets do and is not kept.
+
+### The layout file
+
+`[head]` says what the app shows on the widget's top line, `[[mode]]`s say which element to draw under it, and `[[element]]`s are the elements, flat, each naming the one it sits in (`in`). An element sits in one that comes before it.
+
+```toml
+[head]                           # over the chat and the call; a Studio layer has no top line
+picture = "{cover}"              # a binding, or a PNG or JPEG under ui/; or glyph = "ui/icon.svg" (with a tone), not both
+title = "{title}"                # text with bindings
+note = "{artist}"                # optional: under the title, and after it in the tab
+empty = "Nothing is playing."    # optional: in the title's place while it reads as nothing
+tab = "tab-controls"             # optional: a row (in nothing) drawn in the tab, after the text
+
+[[mode]]
+id = "studio"
+root = "show"                    # a row, column or stack with no `in`
+when = "{place.studio}"          # used while this holds; the last mode has no when
+
+[[mode]]
+id = "full"
+root = "main"
+
+[[element]]
+id = "main"
+kind = "column"
+gap = 1
+
+[[element]]
+id = "title"
+kind = "text"
+in = "main"
+text = "{title}"
+weight = "bold"
+lines = 1
+
+[[element]]
+id = "time"
+kind = "timeline"
+in = "main"
+at = "{position}"
+length = "{length}"
+moving = "{playing}"
+wave = "{peaks}"
+action = "seek"
+enabled = "{grant.seek}"
+```
+
+Every element has `id` (a-z, 0-9, `_`, `-`), `kind`, and may have `in`, `when` (shown only while a binding holds), `grow` (0 to 9: its share of the room left in its row or column) and `label` (what a screen reader says). The rest depends on its kind; anything else is refused.
+
+| Kind | Fields | What the app draws |
+|---|---|---|
+| `row`, `column`, `stack` | `gap`, `pad` (theme steps 0 to 3), `align` (start, center, end, stretch), `justify` (start, center, end, between), `border` | What it holds side by side, one above the other, or on top of each other |
+| `text` | `text` (with bindings), `size` (small, normal, large), `tone`, `weight` (normal, bold), `lines` (1 to 4) | The text, cut with an ellipsis after its lines |
+| `picture` | `source` (`{binding}` naming a picture the module sent, or `ui/<file>.png/.jpg`), `size`, `shape` (square, wide), `round` (none, small, middle, full), `border` | The picture covering its box; an empty box until there is one |
+| `glyph` | `glyph` (`ui/<file>.svg`), `size`, `tone` | The glyph in the tone |
+| `button` | `glyph` and/or `text`, `look` (button: the theme's button; glyph: just the glyph), `border`, `tone`, `size`, `action`, `value`, `enabled` | A button; one with only a glyph needs a `label` |
+| `timeline` | `at`, `length` (ms), `moving`, `wave`, `track`, `elapsed`, `total`, `action`, `enabled` | The time, a track (or the waveform, played part in foam) and the length. While `moving` holds it moves on by itself from the last `at`. Dragging it or the arrow keys (5 s) send `action` with the time in ms. `track`, `elapsed` and `total` are bindings that show the track, the time where it is and the length only while they hold (each always shows without its field); with no track, the two times sit side by side (`1:02 / 3:45`), and a timeline that shows nothing takes no room |
+| `list` | `items` (a state list), `value`, `pick`, `reorder`, `enabled`, `gap` | One row each: its one child is the row, which reads the row's own values as `{item.<name>}`. A click sends `pick` with the row's `value`; dragging rows sends `reorder` with every row's `value` in the new order. The app shows 20 rows and, when there are more, an arrow under them that shows them all; a widget is never taller than the panel it floats over, so a long list scrolls inside it |
+| `draw` | `name`, `height` (theme steps 1 to 40) | A custom element the module draws (below) |
+| `spacer` | | Room, with `grow` |
+
+- **Tones** are the theme's colors by name: `text`, `subtle`, `muted`, `love`, `gold`, `rose`, `foam`, `iris`.
+- **Bindings**: `{name}` is state (`{title}`, `{next.title}`, parts joined by dots); `{setting.<key>}` one of the widget's settings; `{grant.<id>}` whether this PC may do what a grant of the share allows (always on the sharer's PC); `{place.chat}` and `{place.studio}` where the widget is drawn (over the chat or the call's stage, or on a Studio layer: a mode with `when = "{place.studio}"` gives the Studio its own look); `{item.<name>}` a list row's value. `{!name}` is the opposite. Text can mix words and bindings (`Next: {next.title}`); `{{` and `}}` are braces.
+- **Actions** go to the module (`aw_widget_action`), with the element's `value` where it has one. `toggle:<key>` flips one of the widget's own switches instead, which the app keeps. `open:<name>` opens the link a name reads (`open:url`, `open:item.url`) in the user's browser: only a plain `https` link (at most 2048 characters, no user name in it), and the button's tooltip names the host it leads to.
+- **Glyphs** are SVGs of shapes and paths only. The app rewrites each from what it read, refuses one with a script, a link, a style, a picture or text in it, and colors it with the element's tone: a plugin's own colors are dropped. At most 16 KB each.
+- **Pictures** the plugin carries are PNG or JPEG, at most 512 KB each. At most 200 elements.
+- **Custom elements**: the app calls `aw_widget_draw(name, w, h)` with the box's size in pixels, and the module answers with a draw list (target 4): a JSON array of `{"rect": [x, y, w, h], "tone": "foam", "round": 4}`, `{"line": [x1, y1, x2, y2], "tone": ..., "width": 2}`, `{"path": "M0 0L10 10Z", "tone": ..., "stroke": true}` and `{"text": "3 - 1", "at": [x, y], "tone": ..., "size": "large", "weight": "bold", "align": "center"}`. Colors are tones here too. It is asked again whenever the state changes.
+
+How the app draws it: over the chat or the call's stage, as real controls (`components/widget/`), at the top of the panel with what is under it going on underneath (the chat leaves room above its oldest message); for the Studio, laid out 480 pixels wide unless the user sets another width (the "Widget" entry of the layer's effects, which also has its background, its border and the widget's own settings) and painted as many pixels wide as the layer is on the canvas, so it is sharp at any size (`lib/widget/paint.ts`, `studio-feed.ts`), again when the state changes and five times a second while a timeline moves, and handed to the back end, which every layer showing it draws from.
+
+## The `share` part
+
+A share is a program's sound, shared the way the app shares any program's (the call's shared audio track, a Studio audio source), with details and controls beside it that a WebAssembly module makes and reads. The app carries the module's packets between the sharer (the **host**) and everyone listening, checks them, and never reads them.
+
+```toml
+[permissions]
+local_app = { pipe = "ripple" }   # the program's link on this PC, if the module talks to it
+
+[[share]]
+id = "music"
+name = "Music from Ripple"        # what the share picker and Add Source call it
+module = "audio/ripple.wasm"
+program = "Ripple.exe"            # whose sound is shared
+widget = "now-playing"            # the widget part its state fills
+audio = { pipe = "ripple-audio" } # optional: the program sends its own sound here
+
+[[share.role]]
+name = "voice.shared-audio"
+
+[[share.grant]]                   # what the host can let others do, in the plugin's words
+id = "seek"
+name = "Seek, play and pause"
+
+[[share.packet]]
+name = "position"
+from = "host"                     # host: to everyone listening; listener: to the host
+size = 64                         # bytes at most, up to 65536
+
+[[share.packet]]
+name = "seek"
+from = "listener"
+needs = "seek"                    # the grant a listener needs to send it
+size = 64
+```
+
+- **Sharing**: in a call's share picker (Audio tab) the share has a card of its own, first, for as long as the plugin is on and can work here, in place of its program's card. It can be picked once its program has sound, as an app can, or at once while the program sends its own sound (its `audio` pipe is open: Surf's, while the browser extension is linked), before anything plays. Otherwise it is greyed, saying why: "Ripple isn't running", or that the plugin isn't linked in the program yet. Sharing it shares the program's sound as any app's is, and tells everyone which share part goes with it.
+- **Listening**: someone in the call whose app has the same plugin on runs the module as a listener, and gets the widget over their chat. Someone without it hears the sound, with no widget and no controls. Volume is each listener's own, as with any shared audio.
+- **Grants**: the host right-clicks a person in the call and ticks what they may do (kept on the host's PC, by share part and person). The app tells that person, whose widget's `{grant.*}` bindings follow.
+- **What the app checks**, before the module sees a packet: that it is declared, from the right side, no larger than its `size`; on a listener's PC, that it comes from the person sharing, and at most 60 a second. A module's own packet that is undeclared or too large is not sent.
+- **Presses cannot be spammed**, and both sides hold to it:
+  - **The listener's app** lets a few presses through at once (5), then 2 a second. Past that, the widget says "Too many presses. Wait a moment." and nothing is sent. It sends nothing at all while the sharer has restricted or paused it, and greys out the buttons.
+  - **The sharer's app** counts again what arrives, since a changed app may not hold back. It drops a listener's packet without the grant it `needs`, and anything past the same 5-then-2-a-second. Someone turned away 15 times within 10 seconds is paused for a minute: nothing of theirs is taken, and their buttons grey out until it is over.
+- **The restriction list**: at the bottom of the plugin's window, under its settings, for a plugin whose shares take presses. The sharer adds people (friends and members of their groups) who may never use that plugin's widget controls, whatever grants they have. Their app is told and greys out the buttons; the sharer's app drops everything they send. It is kept on the sharer's PC by plugin (`aw.restricted`). A restricted person's right-click menu in the call says so, with **Lift the restriction**.
+- **How packets travel**: on a data channel of each voice connection (the one the call already has, peer to peer), never through a server.
+- **The link** (`local_app`): on the host's PC, the app opens the program's pipe for the module and passes it the lines the program sends, and writes the lines the module makes.
+- **The program's own sound** (`audio = { pipe = "<name>" }`, which needs `local_app`): a program of the plugin maker's own can hand over its sound itself, on `\\.\pipe\<name>`. The pipe carries interleaved stereo 32-bit floats, little-endian, at 48 kHz, and nothing else, all the time the program runs (silence included). While the plugin is on, the app reads the program's sound there instead of capturing it, wherever it is used: the call's shared audio, a Studio audio source on that program, a voice share's app track. So:
+  - only what the program sends is shared, not every sound its process makes;
+  - the program can send its sound before its own volume, so the host turning it down does not turn it down for listeners;
+  - Windows' limit of one capture of a program at a time does not apply.
+
+  Without `audio`, the program's sound is captured as any app's is. Windows lets only one capture take a program's sound, so the app captures each program once and shares that between the call and the Studio.
+
+### The module's interface
+
+Plain `extern "C"` exports; every number is a `u32`, a pointer an offset into the module's memory, and the module imports nothing. The app writes what it hands in into the module's buffer (`aw_share_buffer`), makes the call, and reads the outputs it returns before the next call. `module/src/exports.rs` in Ripple's plugin is a complete example.
+
+| Export | The buffer holds | Called |
+|---|---|---|
+| `aw_api() -> u32` | | Once: 1 |
+| `aw_share_buffer(len) -> ptr` | | Before each call that hands bytes in |
+| `aw_share_start(is_host) -> n` | | A session starts: 1 on the host's PC, 0 on a listener's |
+| `aw_share_from_link(len) -> n` | one line from the program | Host only, for each line the link reads |
+| `aw_share_joined() -> n` | | Host only, when someone's connection opens or their listener's session starts and asks (at most every 10 s each): its packets go to that person alone |
+| `aw_share_packet(name, data, by, from_host) -> n` | the packet's name, its data, the sender's name (lengths as the arguments) | A packet arrived, already checked |
+| `aw_widget_action(len) -> n` | JSON `{"action": "...", "value": ...}` | A press in this PC's widget |
+| `aw_widget_draw(element, w, h) -> n` | the custom element's name | A `draw` element needs drawing |
+| `aw_share_output(i) -> ptr`, `aw_share_output_len(i) -> len` | | Output `i` of the last call |
+
+Each output is a target byte, then a name and data, each a little-endian `u32` length and its bytes:
+
+| Target | Name | Data | The app |
+|---|---|---|---|
+| 0: packet | the packet's name | the packet | Sends it: from the host to everyone (or to the one who joined), from a listener to the host |
+| 1: link | | one line | Writes it to the program (host only) |
+| 2: state | | a JSON merge patch (RFC 7386) | Applies it to this PC's widget state |
+| 3: resource | its name | PNG or JPEG bytes | Keeps it for a `picture` binding naming it |
+| 4: draw | the element's name | a draw list (JSON) | Paints it (`aw_widget_draw` only) |
+
+The module runs in the page, a session for each share that is used: one as host while the share is on in a call or a Studio layer shows its widget, and one as listener for each person sharing with a part this PC has.
+
+## The `automation` part
+
+An automation is a WebAssembly module that is **told what happens on the stream** and may **ask the app to act**. It runs in the back end (`crates/aw-wasm`, `automation.rs`), the same on every system, beside the Studio: from the first event after its plugin is on, while the Studio is open or a stream is sent. It never runs at launch.
+
+```toml
+[permissions]
+stream_events = true     # it is told chat and events
+chat_send = true         # it may ask for chat messages to be sent
+studio_control = true    # it may ask for changes in the Studio
+
+[[automation]]
+id = "bot"
+name = "Chat bot"
+module = "automation/chat-bot.wasm"
+
+[[automation.role]]
+name = "studio.automation"
+```
+
+The module follows the WebAssembly rules above: it imports nothing but `aw.log`, has at most 32 MB of memory, 5 seconds to start and 1 second for any call after. What it exports:
+
+| Export | What it is |
+|---|---|
+| `aw_api() -> i32` | The format's version, 1 |
+| `aw_automation_buffer(len: i32) -> i32` | Where the app may write `len` bytes (up to 256 KB) for the next call; 0 if it has no room |
+| `aw_automation_configure(len: i32)` | Its settings and lists, as JSON in the buffer: `{"settings": {"<key>": <number>}, "lists": {"<key>": [<row>, ...]}}`. Called when it starts; a change to either starts the module afresh |
+| `aw_automation_event(len: i32, now_ms: f64)` | One stream event, as JSON (below). Only with `stream_events` |
+| `aw_automation_wake(now_ms: f64)` | The time it asked to be woken at has come |
+| `aw_automation_output(i: i32) -> i32`, `aw_automation_output_len(i: i32) -> i32` | After any of the three calls: what it asks for. Output `i`'s place in its memory and its length, 0 for no such output. Up to 16, each one JSON object of up to 4 KB |
+
+`now_ms` is milliseconds since 1970: a module has no clock of its own.
+
+**A stream event** is the same shape for every service:
+
+```json
+{"service": "twitch", "own": false, "time": 1700000000000,
+ "event": {"kind": "chat", "id": "...", "text": "!hype now",
+           "author": {"id": "7", "name": "Ada", "color": "#ff7f50",
+                      "roles": {"broadcaster": false, "moderator": true, "vip": false, "subscriber": true},
+                      "badges": [{"url": "https://...", "animated": false}]},
+           "fragments": [{"kind": "text", "text": "!hype now"}]}}
+```
+
+| `kind` | Fields | What it is |
+|---|---|---|
+| `chat` | `id`, `author`, `fragments`, `text` | A chat message. A fragment is `text`, or an `emote` with its `name` and `image` |
+| `sub` | `author`, `tier`, `months`, `gifted_by`, `text` | A new or renewed subscription or membership |
+| `gift-subs` | `author`, `count`, `tier` | Someone gave subscriptions away |
+| `money` | `author`, `unit`, `micros`, `text` | Bits, a Super Chat or Sticker, Kicks. `unit` is `BITS`, `KICKS` or a currency (`USD`); `micros` is millionths of it. Amounts in different units are never added together |
+| `follow` | `author` | |
+| `raid` | `from`, `viewers` | |
+
+`service` is `twitch`, `youtube` or `kick`. A module is never told a message the app sent itself (`own`), so it cannot answer its own answers.
+
+**What a module may ask for**, one JSON object an output:
+
+| Output | Needs | What the app does |
+|---|---|---|
+| `{"chat": {"service": "twitch", "text": "..."}}` | `chat_send` | Sends it as the signed-in account, through the same limits as the chat box (a burst, a repeat within 30 seconds and YouTube's daily allowance are held back). A message a chat would take for a command of its own (starting with `/` or `.`) is never sent for a plugin |
+| `{"studio": {"kind": "layer", "scene": 1, "layer": 4, "set": "show"}}` | `studio_control` | Shows, hides or toggles (`show`, `hide`, `toggle`) a source of a scene |
+| `{"studio": {"kind": "effect", "scene": 1, "layer": 4, "effect": 2, "set": "on"}}` | `studio_control` | Turns one of a source's effects `on` or `off`, or toggles it |
+| `{"studio": {"kind": "scene", "scene": 3}}` | `studio_control` | Puts a scene on the program |
+| `{"studio": {"kind": "audio", "source": 5, "set": "mute"}}` | `studio_control` | Mutes, unmutes or toggles a Studio audio source |
+| `{"wake": 1700000000000}` | nothing | Calls `aw_automation_wake` at that time (at most a day ahead). The latest one asked for stands |
+
+The numbers are the Studio's own ids, which a module gets from a `studio` field of its plugin's list (below): it never has to know what is in the Studio. All automations together get ten Studio changes a second. An ask the plugin has no permission for, one the app does not know, and a change to something that is no longer there are not carried out, and the plugin's window says why under **Where it's used**. A module that fails a call is stopped until its plugin changes.
+
+### Lists: rows the user fills in
+
+A plugin that needs more than single values declares a **list** (`[[plugin.list]]`, up to 2): rows the user adds and removes in the plugin's window, each with the same fields. The plugin says what a row is made of; the app draws the rows, keeps them (`plugins.lists`) and hands them to the plugin's automations when they are configured. A list needs an automation part to read it.
+
+```toml
+[[plugin.list]]
+key = "commands"
+name = "Commands"
+about = "What viewers can type, and what happens."
+row = "command"          # "Add a command"
+max = 64                 # up to 64
+
+[[plugin.list.field]]
+key = "trigger"
+name = "Command"
+kind = "text"
+most = 40
+hint = "hype"
+
+[[plugin.list.field]]
+key = "action"
+name = "What it does"
+kind = "choice"
+choices = ["Only answers in chat", "Shows a source"]
+
+[[plugin.list.field]]
+key = "layer"
+name = "Source"
+kind = "studio"
+pick = "layer"
+when = { field = "action", is = [1] }
+```
+
+| Field `kind` | Its value in a row | Also takes |
+|---|---|---|
+| `text` | text, one line | `most` (characters, 120 unless said, 200 at most), `hint`, `default_text` |
+| `choice` | the choice's place, from 0 | `choices`, `default` |
+| `slider` | a number | `min`, `max`, `step`, `unit`, `default` |
+| `switch` | 0 or 1 | `default` |
+| `studio` | what was picked, or `null` | `pick`: `layer`, `effect`, `scene` or `audio-source` |
+
+- A list has up to 14 fields. `about` puts a sentence under any of them.
+- `when` shows a field only while a choice field **before it** in the row is at one of the values listed, so a row asks only for what its other answers use. A hidden field keeps its value.
+- A `studio` field is a pick from what is in the Studio now. Its value is `{"scene": 1, "layer": 4, "name": "Camera in Scene 1"}` (with `"effect"` for an effect; `{"source": 5, "name": ...}` for an audio source): the Studio's own ids, and the name as it was when picked. Hand the ids back in a `studio` ask.
+- A row is one line in the plugin's window until it is opened: its first text, then what its last shown choice says. A list with a switch whose key is `on` shows a row that is off dimmed.
+- Whatever the page sends is made to fit before it is kept: no more rows than `max`, each value one its field can hold, nothing a field did not declare.
+
+## The `source` part
+
+A source is **a picture of the plugin's own in the Studio**: a layer of a scene like a screen or a camera, moved, sized, turned and given effects like any other. The plugin's helper draws it (a native program, as for a helper effect: "Helpers" above), with see-through parts wherever it likes, so it sits over the sources under it. It is in Add Source › Elements (the third kind of source, beside Video and Audio), and can be added to a scene more than once: each layer is one of its own, with its own values.
+
+```toml
+[permissions]
+native_code = true
+stream_events = true      # only if what it draws follows the stream
+
+[[source]]
+id = "sub-goal"
+name = "Sub goal"
+about = "A bar that fills as people subscribe."
+helper = { windows-x64 = "native/windows-x64/studio-elements.exe" }
+size = [800, 140]          # what a new layer starts at, in canvas pixels; left out: the canvas
+
+[[source.role]]
+name = "studio.video-source"
+
+[[source.setting]]
+key = "fill"
+name = "Bar"
+kind = "color"
+default = 0x9ccfd8
+
+[[source.text]]
+key = "title"
+name = "Title"
+most = 40
+default = "Sub goal"
+```
+
+- `helper` names the program for each system; the part exists only where it has one. A plugin has one helper program a system, whichever of its parts (effects and sources) it serves.
+- `size` is 16 to 3840 a side: the size a new layer of it has on the canvas. Without it a new layer is as large as the canvas, which suits things that cross the whole of it. It is only where a layer starts: **the picture is always as large as the layer is on the canvas**, whatever shape the user gives it, so nothing a helper draws is ever stretched. A helper lays out for the `width` and `height` its `open` names, not for the manifest's size.
+- **Settings** (`[[source.setting]]`, up to 12) are each layer's own, set in the layer's Effects window under an entry named after the source; the plugin's window sets what a new layer starts with.
+- **Texts** (`[[source.text]]`, up to 4) are lines of text the user sets: `key`, `name`, `most` (characters, 60 unless said, 200 at most), `about`, `default`. A text is one value for the part, the same on every layer of it, set in the plugin's window (`plugins.texts`).
+
+**How it is drawn.** To the helper a source is a session like a filter's: `open` (with the part's id, the picture's size, three pairs of pictures and the fence, and the layer's values in order), then `frame` for each picture the program draws, `set` when one of the layer's values changes, `close` when the layer goes. When the layer is given another size (once it has kept it for a quarter of a second, so not at every step of a drag), the session is closed and another opened with the new size and new pictures: what an element shows should not depend on what its session remembers (a goal shows its count at once, it does not fill from nothing again). The pictures and the fence are shared and kept in time exactly as "Sharing pictures" and "Keeping time" say. Two things differ from a filter:
+
+- **There is nothing to read.** The input of each pair is a see-through picture; the helper draws into the output and need not open the inputs (it closes the handles all the same). It still waits for the fence to reach `2n - 1` before it signals `2n`: the fence only goes up.
+- **The colors come multiplied by their alpha** (premultiplied BGRA, what Direct2D and Core Graphics draw). The canvas divides them again as it reads the picture. A pixel the helper leaves clear shows what is under the layer.
+
+**Standing still.** A helper says `animating` with `on = false` when nothing it draws is changing, and `on = true` when something is again. While it says no, the canvas is not drawn again for its sake and it is sent no frames; one that never says is taken to be animating always. Say no only after the frame that shows the final state has been followed by one more that looks the same: what a helper draws is shown a frame late.
+
+**What it is told of the stream** (with `stream_events`), besides the messages every helper gets:
+
+| To the helper | Fields | Meaning |
+|---|---|---|
+| `texts` | `part`, `texts` (by key) | A part's texts, all of them: after `hello`, and when the user changes one |
+| `totals` | `totals` | The stream's running totals: after `hello`, and when they change |
+| `event` | `event` | Something happened on the stream: the same shape an automation is told ("The automation part") |
+| `resource` | `url`, `path` | A picture an event named (an emote) is on this PC now: a PNG, GIF, JPEG or WebP file the helper may read. Sent once the app has fetched it, a moment after the event; an event's emote whose picture never comes is not drawn |
+
+`totals` is `{"subscribers": {"twitch": 40, "kick": 5}, "new_subscribers": 7, "follows": 12, "money": {"BITS": 350000000, "EUR": 5000000}}`: how many subscribers (members) each service's channel has now; then, since the user last reset the counts (Settings › Studio › Connections), new subscribers, follows, and money in millionths **by its unit**. Money in different units is never added together or turned into another: a goal counts one unit.
+
+A plugin has no network, so it never fetches a picture itself: the app does, from the services' own picture servers only, and keeps them (`%LOCALAPPDATA%\Anchor Watch\cache\stream-images`). A helper that does not know a message leaves it alone: later versions of the app may say more.
+
+## The `controller` part
+
+A controller maker: a native program that makes game controllers on this PC as the app asks for them. The app knows what a controller is and how it stands; what makes one appear to games (a driver, a bus) is the program's business. It exists for the same reason a helper does: such things are a system's or a maker's own, and the app carries none of them.
+
+```toml
+[[controller]]
+id = "vigem"
+name = "ViGEm controllers"
+
+[[controller.role]]
+name = "game.controller"
+
+[controller.program]
+windows-x64 = "native/windows-x64/vigem-pads.exe"
+
+[permissions]
+native_code = true
+```
+
+The part exists on the systems it has a program for. The program is started as a check is (no arguments, no console, in the folder it was unpacked to, its standard error to the app's log), and greeted the same way: `hello`, answered with `ready` or `unavailable` within 5 seconds, so one program can be both the part and the plugin's check. It is started when a game share that asks for controllers starts, and told `quit` (then given 2 seconds) when the share ends; it is also ended when its plugin is turned off. A program that stops by itself takes its controllers with it, and the host is told.
+
+After `hello`, the app says (the check's framing, on the program's standard input), for controllers numbered from 0, at most four:
+
+| Message | Fields | What it means |
+|---|---|---|
+| `plug` | `pad`, `kind` (`xbox` or `playstation`) | A controller of that kind appears. Answered with `plugged` (`pad`) or `failed` (`pad`, `reason`) |
+| `state` | `pad`, `buttons`, `lt`, `rt`, `lx`, `ly`, `rx`, `ry` | The whole controller as it is now. Sent whenever it changes, up to a few hundred times a second, and never answered |
+| `unplug` | `pad` | It goes |
+| `quit` | | Every controller goes and the program ends |
+
+A controller's state is in the layout web browsers call standard, the same for every make. `buttons` is a number, bit by bit: 0 A or cross, 1 B or circle, 2 X or square, 3 Y or triangle, 4 and 5 the left and right bumpers, 6 and 7 the triggers as buttons, 8 back or share, 9 start or options, 10 and 11 the sticks pressed, 12 to 15 the pad's up, down, left and right, 16 the guide or PS button, 17 the touchpad pressed. `lt` and `rt` are how far the triggers are pulled (0 to 255). The sticks are -32767 to 32767, right and down being more. Turning that into what its kind of controller sends is the program's work (`Plugins/Virtual Controllers/helper`).
+
+The app decides everything else: who plays, which kind each controller is (the kind the host chose, or with pass-through the kind the person holds), whether everyone is one controller, and that a controller is at rest while the game is not in front.
+
+## Where plugins live
+
+- **Installed**: `%APPDATA%\Anchor Watch\plugins\<id>.awp`, through Add a plugin. Removing one deletes the file, its unpacked programs, and what was kept for it.
+- **Developing**: in a debug build, `AW_PLUGIN_DEV` names one or more plugin folders (`plugin/` with its files), separated by `;`. They are read when the app starts and win over an installed copy with the same id; a change to one shows after a restart, and its check runs again because its fingerprint changed. They cannot be removed from the app.
+- **Programs**: unpacked to `%LOCALAPPDATA%\Anchor Watch\plugins\<id>\<fingerprint>\`, with compiled WebAssembly modules in its `compiled\`.
+- **What is kept**, in the settings database, all by id so it survives an update: whether each is on (`plugins.on`), its own settings (`plugins.settings`), its parts' starting values (`plugins.parts`) and texts (`plugins.texts`), the rows of its lists (`plugins.lists`) and its last check (`plugins.checks`). Each use's own values are kept with the use: a filter's in the Studio's scenes (see `How they are stored`).
+
+## Later
+
+- **Signing**: an `.awp` signed with the author's Anchor Watch identity, so a plugin passed between friends shows who made it and that it wasn't changed. This matters as soon as plugins are shared rather than installed by their user.
+- **`icon.svg`** shown in Settings.
+- **`data/`**: files a module reads through the app (a model too large to embed).
+- **More roles**: a filter on a call's camera (`voice.camera-filter`), which does not go through the canvas; a widget of its own, with no share (a scoreboard fed by its module alone).
+- **A share's settings** handed to its module.
+- **`local_app` on macOS and Linux** (a Unix socket).
+- **A pack command** that checks `plugin.toml`, builds and zips in one step, whole and for each platform.
+- **Helpers in a sandbox of the system's own** (an AppContainer on Windows, the App Sandbox on macOS), so a helper can reach the graphics card and its library but not the user's files or the network.
+
+## What the app still needs
+
+Built (2026-11-16): reading `.awp` files and folders and checking the rules (`crates/aw-plugin`); Settings › System › Plugins with the glyph, the bubble, the plugin's window, Add and Remove; dependency checks and what they stop; the plugin's own settings and its parts', stored apart; credits at the bottom of the plugin's window; roles, and where each plugin is used; shader effects on the Studio canvas with `prev`; helper effects on the Studio canvas on Windows (`aw-plugin`'s `helper`, `aw-canvas`'s `canvas/helper.rs` and `d3d11.rs`, `plugins.rs`); WebAssembly suppressors on the voice microphone (`public/plugins/suppressor.js`, `microphone.ts`) and on Studio audio sources (`crates/aw-wasm`, `aw-mixer`'s `plugin.rs`). Since 2026-11-17: widgets (`aw-plugin`'s `layout.rs`, `components/widget/`, `lib/widget/`), shares with their packets, grants and link (`lib/plugin-share.svelte.ts`, the plugin channel in `rtc.ts`, `plugins.rs`), and widgets as Studio layers (`SourceRef::Widget`, `pipeline/scene.rs`).
+ Since 2026-11-19: sources drawn by a helper (`SourceRef::Helper`, `pipeline/scene.rs`, the canvas's `premultiplied` and `set_see_through`), the `color` setting and a part's texts, the stream's events and totals told to helpers (`services.rs`, `aw-services`' `totals.rs`); automations (`aw-plugin`'s `list.rs`, `aw-wasm`'s `automation.rs`, the app's `automation.rs`), their three permissions, declared lists and their rows in the plugin's window (`components/settings/PluginRows.svelte`), and Studio changes asked for by a module (`studioState.svelte.ts`, `act`).
+
+Not built yet:
+
+1. Sharing pictures with helpers on macOS (Metal, IOSurface) and Linux (Vulkan, DMA-BUF).
+2. Timing WebAssembly modules on the audio thread, and stopping one that keeps running late.
+3. A plugin's icon in Settings.

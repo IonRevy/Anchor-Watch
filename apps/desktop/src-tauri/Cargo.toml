@@ -1,0 +1,68 @@
+[package]
+name = "anchor-watch"
+description = "Anchor Watch desktop app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow.workspace = true
+aw-db = { path = "../../../crates/aw-db" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The asset protocol lets the clip library play clip files, and only those (clips.rs).
+tauri = { version = "2", features = ["protocol-asset"] }
+
+[target.'cfg(windows)'.dependencies]
+aw-cache = { path = "../../../crates/aw-cache" }
+aw-canvas = { path = "../../../crates/aw-canvas" }
+aw-clip = { path = "../../../crates/aw-clip" }
+aw-capture = { path = "../../../crates/aw-capture" }
+aw-decode = { path = "../../../crates/aw-decode" }
+aw-encode = { path = "../../../crates/aw-encode" }
+aw-file = { path = "../../../crates/aw-file" }
+aw-mixer = { path = "../../../crates/aw-mixer" }
+aw-plugin = { path = "../../../crates/aw-plugin" }
+aw-wasm = { path = "../../../crates/aw-wasm" }
+aw-proto = { path = "../../../crates/aw-proto" }
+aw-services = { path = "../../../crates/aw-services" }
+aw-social = { path = "../../../crates/aw-social" }
+aw-dht = { path = "../../../crates/aw-dht" }
+aw-sound = { path = "../../../crates/aw-sound" }
+aw-transport = { path = "../../../crates/aw-transport" }
+aw-turn = { path = "../../../crates/aw-turn" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Media",
+    "Win32_Media_MediaFoundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Credentials",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+# Embeds the built front end (../dist) in the binary. `npm run tauri build` turns this on;
+# `cargo build --features custom-protocol` does the same without the Tauri CLI.
+custom-protocol = ["tauri/custom-protocol"]

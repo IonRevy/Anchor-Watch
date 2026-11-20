@@ -1,0 +1,13 @@
+{
+  "identifier": "default",
+  "description": "The app's windows may use the core IPC (its own commands, events and channels). The main window draws its own title bar, so it may move, minimize, maximize and close itself. POP windows (pop-<n>) are the same page.",
+  "windows": ["main", "pop-*"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-close"
+  ]
+}

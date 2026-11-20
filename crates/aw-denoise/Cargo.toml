@@ -1,0 +1,11 @@
+[package]
+name = "aw-denoise"
+description = "Noise suppression for a microphone: what is not a voice is turned down"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The Rust port of Xiph's RNNoise. Its default features are a command line tool.
+nnnoiseless = { version = "0.5.2", default-features = false }

@@ -1,0 +1,14 @@
+[package]
+name = "aw-dht"
+description = "Finding friends through the BitTorrent Mainline DHT: a node's signed address record under its discovery key, and a mailbox for punching"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# The Mainline DHT client (pubky/mainline): no server of ours, no tokio. Its API is
+# async (the blocking one is deprecated); each call is waited for where it is made.
+mainline = { version = "8", default-features = false, features = ["async"] }
+futures-executor = "0.3"

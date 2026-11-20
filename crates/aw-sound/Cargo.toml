@@ -1,0 +1,16 @@
+[package]
+name = "aw-sound"
+description = "Sound board bites: Ogg Opus files with their name, ID and age in the tags"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+getrandom = "0.3"
+opus = "0.4"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

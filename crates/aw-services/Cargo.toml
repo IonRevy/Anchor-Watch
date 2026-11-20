@@ -1,0 +1,20 @@
+[package]
+name = "aw-services"
+description = "The streaming services' accounts: sign-in, chat, events and stream keys for Twitch, YouTube and Kick"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aw-transport = { path = "../aw-transport" }
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# The stand-in sign-in and API servers in the tests.
+tiny_http = "0.12"
+# SHA-1 and base64 for the stand-in event socket's handshake.
+aw-turn = { path = "../aw-turn" }

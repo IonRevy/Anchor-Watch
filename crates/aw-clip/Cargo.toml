@@ -1,0 +1,25 @@
+[package]
+name = "aw-clip"
+description = "Clip export with per-track audio remix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aw-cache = { path = "../aw-cache" }
+aw-proto = { path = "../aw-proto" }
+opus = "0.4"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+aw-encode = { path = "../aw-encode" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+] }
+
+[dev-dependencies]
+serde_json = "1"

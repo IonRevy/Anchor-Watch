@@ -1,0 +1,259 @@
+/*
+ * Design tokens: Rosé Pine (main) unless a theme says otherwise. Every color in the app
+ * comes from here: `--c-…` are the colors, and `--border` is one of them by name.
+ * Three corner radii, which share one centre where boxes nest (Layout/Radius guide.png):
+ *   --r-lg  panels, windows, dialogs
+ *   --r-md  sub panels: the text box, group icons, polls, sound buttons, menus
+ *   --r-sm  buttons, fields, list rows
+ * Each level sits --step inside the one around it, so a button straight in a panel sits
+ * two steps in (Layout/spacing guide.png). A box's 1px border counts: --pad-1 and --pad-2
+ * are the paddings that put a bordered box's children one and two steps from its edge.
+ * Buttons side by side are --btn-gap apart, and a divider has a step above and below it
+ * and ends where the buttons beside it end.
+ *   --fs-lg names and titles; --fs-sm everything else
+ * Dividers (<hr>) are solid Highlight Med bars with no border.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Rosé Pine */
+  --c-base: #191724;
+  --c-surface: #1f1d2e;
+  --c-overlay: #26233a;
+  --c-muted: #6e6a86;
+  --c-subtle: #908caa;
+  --c-text: #e0def4;
+  --c-love: #eb6f92;
+  --c-gold: #f6c177;
+  --c-rose: #ebbcba;
+  --c-foam: #9ccfd8;
+  --c-iris: #c4a7e7;
+  --c-hl-low: #21202e;
+  --c-hl-med: #403d52;
+  --c-hl-high: #524f67;
+
+  /* Every box's border: its color and how thick it is. */
+  --border: var(--c-hl-med);
+  --border-w: 1px;
+
+  --r-lg: 24px;
+  --r-md: 15px;
+  --r-sm: 6px;
+  --step: 9px;
+  --pad-1: calc(var(--step) - var(--border-w));
+  --pad-2: calc(2 * var(--step) - var(--border-w));
+  --btn-gap: 6px;
+  /* The space between panels, everywhere. */
+  --gap: 8px;
+  --fs-lg: 20px;
+  --fs-group: 24px;
+  --fs-sm: 14px;
+
+  /* Status bubbles */
+  --st-online: var(--c-foam);
+  --st-away: var(--c-gold);
+  --st-offline: var(--c-muted);
+  --st-voice: var(--c-iris);
+  --st-live: var(--c-love);
+
+  --font: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--c-surface);
+  color: var(--c-text);
+  font: var(--fs-sm) / 1.45 var(--font);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+#app {
+  height: 100%;
+}
+
+/* A POP window: nothing behind the picture, so its rounded corners show the desktop. */
+html.pop-view,
+html.pop-view body {
+  background: transparent;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  user-select: text;
+}
+
+/* A dropdown's list is the app's own, not Windows': the look of a menu (Menu.svelte).
+   `base-select` is what lets the web view draw the list from these styles. */
+select,
+::picker(select) {
+  appearance: base-select;
+}
+select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+select::picker-icon {
+  color: var(--c-subtle);
+  transition: rotate 120ms;
+}
+select:open::picker-icon {
+  rotate: 180deg;
+}
+::picker(select) {
+  margin-top: 4px;
+  padding: var(--pad-1);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--c-base);
+  color: var(--c-text);
+  box-shadow: 0 10px 30px #0008;
+  max-height: 320px;
+  overflow-y: auto;
+}
+select option {
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+select option:hover,
+select option:focus-visible {
+  background: var(--c-overlay);
+  outline: none;
+}
+select option:checked {
+  color: var(--c-foam);
+}
+select option::checkmark {
+  display: none;
+}
+select optgroup {
+  color: var(--c-muted);
+}
+
+:focus-visible {
+  outline: 2px solid var(--c-foam);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--c-hl-high);
+}
+
+/* Thin scrollbars that match the panels. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--c-hl-med);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Shared pieces */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--c-overlay);
+  color: var(--c-text);
+}
+.btn:hover:not(:disabled) {
+  background: var(--c-hl-med);
+}
+.btn.primary {
+  background: var(--c-iris);
+  border-color: var(--c-iris);
+  color: var(--c-base);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--c-rose);
+  border-color: var(--c-rose);
+}
+.btn.danger {
+  color: var(--c-love);
+}
+
+.field {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--c-surface);
+}
+.field:focus {
+  outline: none;
+  border-color: var(--c-foam);
+}
+
+.muted {
+  color: var(--c-subtle);
+}
+
+/* A /claude or /gpt command, in a foam box. The box is drawn with a shadow, not padding,
+   so the text keeps its width (the text box lays a copy of the text over what is typed). */
+.llm-cmd {
+  border-radius: 4px;
+  background: var(--c-foam);
+  box-shadow: 0 0 0 2px var(--c-foam);
+  color: var(--c-base);
+}
+
+hr {
+  flex: none;
+  width: 100%;
+  height: 4px;
+  margin: var(--step) 0;
+  border: none;
+  border-radius: 4px;
+  background: var(--c-hl-med);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

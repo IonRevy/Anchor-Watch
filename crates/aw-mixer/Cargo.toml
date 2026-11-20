@@ -1,0 +1,15 @@
+[package]
+name = "aw-mixer"
+description = "The host's audio tracks mixed into the one track an output to a server sends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aw-denoise = { path = "../aw-denoise" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+

@@ -1,0 +1,22 @@
+[package]
+name = "aw-social"
+description = "Friends, groups and chat: keys, sealed messages between friends, and the stores"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aw-proto = { path = "../aw-proto" }
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Windows' own crypto (CNG) for keys, signatures, ECDH and AES-GCM; DPAPI for the key file.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+] }

@@ -1,0 +1,13 @@
+[package]
+name = "aw-wasm"
+description = "Plugins' WebAssembly modules in the back end: a suppressor part run on a Studio audio source"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# Cranelift compiles a module ahead, once (and its compiled form is kept on disk), so a
+# filter runs at native speed on the audio thread.
+wasmtime = { version = "50.0.2", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "parallel-compilation"] }

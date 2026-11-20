@@ -1,0 +1,25 @@
+[package]
+name = "aw-denoise-wasm"
+description = "aw-denoise for the web page's audio thread, where the call's microphone is"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aw-denoise = { path = ".." }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# A workspace of its own: this is built for the page (wasm32-unknown-unknown), not with
+# the app, and keeps its own target folder.
+#   rustup target add wasm32-unknown-unknown
+#   cargo build --release --target wasm32-unknown-unknown
+[workspace]

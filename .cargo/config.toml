@@ -1,0 +1,3 @@
+[env]
+# CMake ships with Visual Studio but is not on PATH; libopus is built with it.
+CMAKE = "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"

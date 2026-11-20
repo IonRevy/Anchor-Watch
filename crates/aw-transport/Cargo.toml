@@ -1,0 +1,65 @@
+[package]
+name = "aw-transport"
+description = "WebRTC sessions, signaling, reconnect, and WHIP/RTMP/SRT outputs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# The WHIP, RTMP and SRT receivers the outputs are tested against (`whip_sink`,
+# `rtmp_sink`, `srt_sink`, and what only they use). Off by default, so the app is built
+# without them; this crate's own tests and examples turn it on through the
+# dev-dependency on itself below.
+test-sinks = ["dep:tiny_http"]
+
+[dependencies]
+anyhow.workspace = true
+aw-proto = { path = "../aw-proto" }
+aw-turn = { path = "../aw-turn" }
+getrandom = "0.3"
+mdns-sd = { version = "0.21", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = { version = "0.12", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# Native Windows crypto for DTLS/SRTP, so there is no OpenSSL to ship.
+str0m = { version = "0.25", default-features = false, features = ["wincrypto"] }
+# The default gateway for NAT-PMP, WinHTTP for the rendezvous server, Schannel for
+# RTMPS and CNG's AES for SRT.
+windows = { workspace = true, features = [
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# macOS' own crypto for DTLS/SRTP, as `wincrypto` is Windows'.
+str0m = { version = "0.25", default-features = false, features = ["apple-crypto"] }
+
+[dev-dependencies]
+aw-rendezvous = { path = "../aw-rendezvous" }
+# Turns `test-sinks` on wherever tests and examples are built, and nowhere else.
+aw-transport = { path = ".", features = ["test-sinks"] }
+# The stand-in servers in the tests of nat/upnp.rs and web.rs.
+tiny_http = "0.12"
+
+[target.'cfg(windows)'.dev-dependencies]
+# The RTMP test server's recordings are written as MP4 (examples/rtmp-sink.rs).
+aw-clip = { path = "../aw-clip" }
+
+[[example]]
+name = "whip-sink"
+required-features = ["test-sinks"]
+
+[[example]]
+name = "rtmp-sink"
+required-features = ["test-sinks"]
+
+[[example]]
+name = "srt-sink"
+required-features = ["test-sinks"]

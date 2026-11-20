@@ -1,0 +1,49 @@
+# Anchor Watch only. The plugins and Ripple are projects of their own.
+
+# ---- Other projects in this folder
+/Plugins/*
+# The plugin format is the app's: its description stays with it.
+!/Plugins/PLUGIN-FORMAT.md
+/Ripple Music App/
+# Someone else's source, kept here to read.
+/MonaServer2-master/
+
+# ---- Built by cargo
+target/
+
+# ---- Built by npm and Vite
+node_modules/
+/apps/desktop/dist/
+# Written by Tauri's build.
+/apps/desktop/src-tauri/gen/
+
+# ---- Not needed to build the app: design references, research, the UI editor, tool settings
+/Layout/
+/layout.blend
+/reports/
+/research_notes/
+/UI edit app/
+/.claude/
+
+# ---- Left by tools
+*.blend1
+*.log
+*.pdb
+*.tmp
+*.bak
+/await
+
+# ---- Never in the repository: keys and local settings
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+.claude/settings.local.json
+
+# ---- Windows, macOS and editors
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

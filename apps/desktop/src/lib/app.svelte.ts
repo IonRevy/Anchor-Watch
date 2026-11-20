@@ -1,0 +1,270 @@
+// What the main window shows, shared by its parts: the social snapshot, which group and
+// channel are open, the voice channel joined, and the popups.
+import { setPresence, socialState, type GroupView, type Person, type SocialState } from './social';
+import { voice } from './rtc';
+import { shares } from './plugin-share.svelte';
+import { sharedSources, stopSharing } from './share';
+import { player, playIntro } from './sounds';
+import type { SourceRef } from './studio';
+
+export type Popup =
+  | null
+  | { kind: 'profile' }
+  | { kind: 'settings'; tab?: string }
+  | { kind: 'soundboard' }
+  | { kind: 'groupOptions' }
+  | { kind: 'groupIcon'; group: string }
+  | { kind: 'groupLog'; group: string }
+  | { kind: 'tunnel' }
+  | { kind: 'addGroup' }
+  | { kind: 'invite'; group: string | null }
+  | { kind: 'member'; id: string; group: string; top: number }
+  | { kind: 'clips'; group: string | null }
+  /** Clipping what the Studio records. */
+  | { kind: 'studioClip' };
+
+class AppState {
+  social = $state<SocialState | null>(null);
+  /** The open group, or null for the chats list (direct messages). */
+  group = $state<string | null>(null);
+  /** The open room: a text channel's or a chat's (`<group>/<channel>` or `dm/...`), or a voice channel. */
+  room = $state<string | null>(null);
+  /** Showing the chats list in the channel panel instead of a group's channels. */
+  chats = $state(false);
+  popup = $state<Popup>(null);
+  /** The friend whose card is open next to the profile menu. */
+  card = $state<string | null>(null);
+  speaking = $state<string[]>([]);
+  /** Who in the voice channel shares an app's audio, and whether it sounds now. */
+  music = $state<Record<string, boolean>>({});
+  /** The app whose audio this PC shares in the voice channel (its exe), or null. */
+  sharedAudio = $state<string | null>(null);
+  /** Which running copy of it (its process), when one was chosen. */
+  sharedAudioPid = $state<number | null>(null);
+  /** The plugin share part that goes with it (`voice.shared-audio`), if it was shared through one. */
+  sharedPlugin = $state<string | null>(null);
+  /** What this PC shares in the call now, each on its own channel. */
+  sharing = $state<SourceRef[]>([]);
+  /** Counts calls left: the voice stage stops what it watches when this moves. */
+  callsEnded = $state(0);
+  /**
+   * The Studio is open: its preview and panels in place of the chat, the live chat in
+   * place of the members, and the groups put away (the channel panel takes their room).
+   */
+  studio = $state(false);
+  toast = $state('');
+  private toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  get me() {
+    return this.social?.me ?? null;
+  }
+
+  get currentGroup(): GroupView | null {
+    return this.social?.groups.find((g) => g.id === this.group) ?? null;
+  }
+
+  /** Someone by ID, from wherever they are known. */
+  person(id: string): Person | null {
+    const s = this.social;
+    if (!s) return null;
+    if (id === s.me.id) return { id, name: s.me.name, state: s.me.status, avatar: s.me.avatar, header: s.me.header, me: true };
+    for (const g of s.groups) {
+      const m = g.members.find((x) => x.id === id);
+      if (m) return m;
+    }
+    return s.friends.find((f) => f.id === id) ?? null;
+  }
+
+  async refresh() {
+    this.social = await socialState();
+    const s = this.social;
+    if (this.group && !s.groups.some((g) => g.id === this.group)) {
+      this.group = null;
+      this.room = null;
+    }
+    if (!this.group && !this.chats && s.groups.length) this.openGroup(s.groups[0].id);
+    this.syncVoice();
+  }
+
+  openGroup(id: string) {
+    this.chats = false;
+    this.group = id;
+    const g = this.social?.groups.find((x) => x.id === id);
+    const keep = g?.channels.find((c) => c.room === this.room);
+    if (!keep) this.room = g?.channels.find((c) => c.kind === 'text')?.room ?? null;
+  }
+
+  openChats() {
+    this.chats = true;
+    this.group = null;
+    this.room = this.social?.dms[0]?.room ?? null;
+  }
+
+  /** Leaves the chats list for the first group (or nothing, with no groups), so the view does not jump later. */
+  closeChats() {
+    if (!this.chats) return;
+    const first = this.social?.groups[0];
+    if (first) this.openGroup(first.id);
+    else {
+      this.chats = false;
+      this.room = null;
+    }
+  }
+
+  openDm(room: string) {
+    this.chats = true;
+    this.group = null;
+    this.room = room;
+  }
+
+  /** Joins a voice channel (leaving any other). */
+  async joinVoice(room: string) {
+    try {
+      // From another channel: what was shared and watched there ends with that call.
+      if (this.me?.voice && this.me.voice !== room) await this.endCall();
+      const warning = await voice.join(room);
+      // What the others are shown is what is so: muted without a microphone (and told
+      // so), and otherwise as the call's mute and deafen are, not as they were shown
+      // before (the page may have started again since, with the microphone live).
+      await setPresence({ voice: room, muted: voice.isMuted, deafened: voice.isDeafened });
+      this.room = room;
+      if (warning) this.say(warning);
+      // The intro: the button chosen in Settings, for everyone as any button is.
+      void playIntro();
+    } catch (e) {
+      // Not in the channel as far as anyone can see: then not with the microphone
+      // open either (there would be no call panel to leave with).
+      voice.leave();
+      this.say(e instanceof Error ? e.message : String(e));
+    }
+    await this.refresh();
+  }
+
+  /** Shares one app's audio with the voice channel (in place of any other app's). With
+   *  `plugin`, a share part (`voice.shared-audio`) whose details and controls go with it. */
+  async shareAudio(exe: string, pid: number | null = null, plugin: string | null = null) {
+    const before = voice.sharedPlugin;
+    await voice.shareAudio(exe, pid, plugin);
+    if (before && before !== plugin) shares.release(before, 'call');
+    if (plugin) shares.use(plugin, 'call');
+    this.sharedAudio = voice.sharedApp;
+    this.sharedAudioPid = voice.sharedPid;
+    this.sharedPlugin = voice.sharedPlugin;
+  }
+
+  async stopAudio() {
+    const plugin = voice.sharedPlugin;
+    await voice.stopAudio();
+    if (plugin) shares.release(plugin, 'call');
+    this.sharedAudio = null;
+    this.sharedAudioPid = null;
+    this.sharedPlugin = null;
+  }
+
+  /** Reads what is shared again (after the share picker or the camera button). */
+  async updateSharing() {
+    this.sharing = await sharedSources().catch(() => []);
+  }
+
+  async leaveVoice() {
+    await this.endCall();
+    await setPresence({ voice: null, live: false });
+    await this.refresh();
+  }
+
+  /** What ends with a call: our shares, the streams watched, the voices and the shared audio. */
+  private async endCall() {
+    // Always, not only when the page thinks something is shared: a capture started
+    // elsewhere (or one the page lost track of) must not go on after the call.
+    await stopSharing().catch(() => {});
+    this.sharing = [];
+    // The voice stage stops watching, which also closes pop-out players.
+    this.callsEnded += 1;
+    const plugin = voice.sharedPlugin;
+    voice.leave();
+    if (plugin) shares.release(plugin, 'call');
+    // Sound buttons belong to the call: none plays on after it.
+    player.stopAll();
+    this.sharedAudio = null;
+    this.sharedAudioPid = null;
+    this.sharedPlugin = null;
+  }
+
+  /** Mutes or unmutes our microphone in the call. */
+  async toggleMute() {
+    const me = this.me;
+    if (!me?.voice) return;
+    const kept = voice.setMuted(!me.muted);
+    if (kept) {
+      // No microphone: the mute stays, and the reason is said again.
+      this.say(kept);
+      if (!me.muted) await setPresence({ muted: true });
+    } else {
+      await setPresence({ muted: !me.muted });
+    }
+    await this.refresh();
+  }
+
+  async toggleDeafen() {
+    const me = this.me;
+    if (!me?.voice) return;
+    voice.setDeafened(!me.deafened);
+    await setPresence({ deafened: !me.deafened });
+    await this.refresh();
+  }
+
+  /** Counts the call's connections coming and going: who is in a call is read again with each. */
+  private links = $state(0);
+
+  /** Who is in a voice room now: members whose presence says so and who are online, or,
+   *  in our own call, whom the call is still connected to. Being online is asked every two
+   *  seconds over the internet and misses answers on a busy line (a stream going out);
+   *  someone we still hear has not left. */
+  inVoice(room: string): Person[] {
+    void this.links;
+    const there = (p: Person) => p.voice === room && (p.state !== 'offline' || (voice.room === room && voice.linked(p.id)));
+    if (room.startsWith('dm/') && this.social) {
+      const me = this.person(this.social.me.id)!;
+      const here = this.social.me.voice === room ? [{ ...me, voice: room, muted: this.social.me.muted, deafened: this.social.me.deafened }] : [];
+      return [...here, ...this.social.friends.filter(there)];
+    }
+    const g = this.social?.groups.find((x) => room.startsWith(`${x.id}/`));
+    if (!g) return [];
+    return g.members.filter((m) => (m.me ? m.voice === room : there(m)));
+  }
+
+  /** A connection of the call came or went: the list is read again, and the connections brought in line with it. */
+  linksChanged() {
+    this.links += 1;
+    this.syncVoice();
+  }
+
+  /**
+   * Whether `peer` belongs in `room`, for voice and tunnel connections: a member of the
+   * room's group, the friend of a two-person call, or (for our own tunnel) a member of
+   * the group it was offered to.
+   */
+  mayConnect(peer: string, room: string): boolean {
+    const s = this.social;
+    if (!s || peer === s.me.id) return false;
+    const inGroup = (group: string) => !!s.groups.find((g) => g.id === group)?.members.some((m) => m.id === peer);
+    if (room === `tunnel:${s.me.id}`) return !!s.me.tunnel && inGroup(s.me.tunnel.group);
+    if (room.startsWith('dm/')) return s.friends.some((f) => f.id === peer && f.room === room);
+    return inGroup(room.split('/')[0]);
+  }
+
+  /** Keeps the WebRTC mesh in step with who is in our voice room. */
+  syncVoice() {
+    const room = this.me?.voice;
+    if (!room || voice.room !== room) return;
+    voice.reconcile(this.inVoice(room).map((p) => p.id));
+  }
+
+  say(text: string) {
+    this.toast = text;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => (this.toast = ''), 5000);
+  }
+}
+
+export const app = new AppState();

@@ -1,0 +1,15 @@
+[package]
+name = "aw-rendezvous"
+description = "Rendezvous server: viewers reach hosts by join code over the internet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aw-proto = { path = "../aw-proto" }
+aw-turn = { path = "../aw-turn" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"

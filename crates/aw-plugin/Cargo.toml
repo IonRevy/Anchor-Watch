@@ -1,0 +1,18 @@
+[package]
+name = "aw-plugin"
+description = "Plugins: .awp files and folders, their plugin.toml, and the dependency check a plugin carries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+miniz_oxide = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+
+# Lending shared pictures to a helper (DuplicateHandle into its process).
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }

@@ -1,0 +1,10 @@
+[package]
+name = "aw-turn"
+description = "TURN relay: STUN/TURN messages, a relay server and a client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = "0.3"

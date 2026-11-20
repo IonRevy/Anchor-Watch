@@ -1,0 +1,798 @@
+<script lang="ts">
+  /**
+   * The Studio, in place of the chat: the preview (what streams and records) and, under
+   * it, three panels that rise as the Studio opens and sink as it closes.
+   *
+   * - The preview is also the canvas: the scene's sources are moved, sized and turned on
+   *   it (CanvasEditor). With "preview scene before transition" on, a scene clicked in
+   *   Scenes comes in beside the program's picture (which makes room), with an arrow
+   *   between them and Switch under them; Sources and the canvas then work on that
+   *   scene. Switch sends the program's picture off to the left while the next one takes
+   *   its place, and the bar in Scenes flashes until it is there. Clicking the picked
+   *   scene again, or the one on the program, lets it go the way it came.
+   * - The bar between the preview and the panels is dragged to give either more room.
+   * - Scenes: their names. The one on the program has a bar at the panel's left edge.
+   *   Click one to put it on the program, double-click to rename it.
+   * - Sources: the scene's video sources, layered with the first on top, then, under a
+   *   divider, the Studio's audio sources. + adds either kind. The eye switches a video
+   *   source off without removing it; a row's effect button opens its effects.
+   * - Audio: each audio source's bar is its loudness and its volume in one, with the
+   *   speaker (heard or muted) to its left. A source hidden in Settings › Studio › Audio
+   *   has no bar here.
+   *
+   * Scenes and sources are put in order by dragging a row's grip onto another row.
+   * Record and Go Live are in the Studio's panel under the live chat (StudioLauncher).
+   */
+  import { onDestroy, onMount } from 'svelte';
+  import { cubicOut } from 'svelte/easing';
+  import { slide } from 'svelte/transition';
+  import { contextMenu } from '../../lib/menu.svelte';
+  import { grip } from '../../lib/reorder';
+  import { sourceName, type SourceRef } from '../../lib/studio';
+  import type { StudioAudioSource } from '../../lib/studioAudio';
+  import { nextSceneSnapshot } from '../../lib/studioScene';
+  import { MAX_NAME, studio, type Layer, type Scene } from '../../lib/studioState.svelte';
+  import Icon from '../Icon.svelte';
+  import AddSource from './AddSource.svelte';
+  import CanvasEditor from './CanvasEditor.svelte';
+  import EffectsWindow from './EffectsWindow.svelte';
+  import Fader from './Fader.svelte';
+
+  /** How long the panels take to rise; the window's other parts move with them (App). */
+  const RISE = { duration: 260, easing: cubicOut };
+
+  /** How long a switch takes; the styles' `--switch-ms` is the same. */
+  const SWITCH_MS = 380;
+  const DECK_KEY = 'aw.studio.deck';
+
+  let canvas: HTMLCanvasElement | undefined = $state();
+  /** The program's picture as it was when a switch began, shown while it leaves. */
+  let frozen: HTMLCanvasElement | undefined = $state();
+  let root: HTMLElement | undefined = $state();
+  let adding = $state(false);
+
+  // ---- The next scene beside the program
+
+  /** A switch is under way: the scene that was on the program, whose bar flashes. */
+  let leavingFrom = $state<number | null>(null);
+  /** The scene on the right while a switch is under way (it is on the program already). */
+  let arriving = $state<number | null>(null);
+  /** The switch is over: one picture again, without the way back being animated. */
+  let still = $state(false);
+  let nextPicture = $state<string | null>(null);
+
+  const leaving = $derived(leavingFrom !== null);
+  const two = $derived(studio.next !== null && !leaving);
+  /** The scene on the right: the next one, or the one arriving. */
+  const side = $derived(studio.saved.scenes.find((s) => s.id === (studio.next ?? arriving)) ?? null);
+  /** The scene whose name is on the left picture, and whose row has the bar. */
+  const shownLive = $derived(studio.saved.scenes.find((s) => s.id === leavingFrom) ?? studio.active);
+  const ratio = $derived(studio.canvas.width / studio.canvas.height);
+
+  // The right picture: taken again as soon as the last one came, while a scene is there.
+  $effect(() => {
+    const id = side?.id;
+    if (id === undefined) return;
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      try {
+        const blob = await nextSceneSnapshot();
+        if (over) return;
+        if (nextPicture) URL.revokeObjectURL(nextPicture);
+        nextPicture = URL.createObjectURL(blob);
+      } catch {
+        // No picture yet: tried again.
+      }
+      if (!over) timer = setTimeout(look, 150);
+    };
+    void look();
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  });
+
+  function switchScene() {
+    if (studio.next === null || leaving) return;
+    // What the program shows now stays on the left picture while it leaves.
+    if (frozen && canvas && canvas.width) {
+      frozen.width = canvas.width;
+      frozen.height = canvas.height;
+      frozen.getContext('2d')?.drawImage(canvas, 0, 0);
+    }
+    arriving = studio.next;
+    leavingFrom = studio.saved.active;
+    studio.switchToNext();
+    setTimeout(() => {
+      still = true;
+      leavingFrom = null;
+      arriving = null;
+      // A moment on, the styles have settled and changes animate again.
+      setTimeout(() => (still = false), 60);
+    }, SWITCH_MS);
+  }
+
+  // ---- The bar between the preview and the panels
+
+  let deck = $state(Number(localStorage.getItem(DECK_KEY)) || 250);
+
+  function dragDeck(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const start = e.clientY;
+    const from = deck;
+    // The preview keeps at least this much.
+    const most = Math.max(140, (root?.clientHeight ?? 600) - 150);
+    const move = (ev: PointerEvent) => (deck = Math.min(most, Math.max(140, from - (ev.clientY - start))));
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      try {
+        localStorage.setItem(DECK_KEY, String(Math.round(deck)));
+      } catch {
+        // Not kept between runs.
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+
+  let effects = $state<{ kind: 'video'; layer: number } | { kind: 'audio'; source: number } | null>(null);
+  let renaming = $state<number | null>(null);
+  let renameText = $state('');
+
+  const streaming = $derived(studio.streaming);
+  const recording = $derived(studio.recording);
+  const output = $derived(studio.output);
+
+  const meter = (db: number | undefined) => (db === undefined ? 0 : Math.max(0, Math.min(1, (db + 60) / 60)));
+  const elapsed = (ms: number) => {
+    const s = Math.max(0, Math.floor((studio.now - ms) / 1000));
+    return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const sourceIcon = (s: SourceRef) => (s.kind === 'display' ? 'monitor' : s.kind === 'window' ? 'gamepad' : s.kind === 'camera' ? 'video' : s.kind === 'helper' ? 'sticker' : 'rss');
+  const audioIcon = (s: StudioAudioSource) => (s.kind === 'input' ? 'mic' : s.kind === 'desktop' ? 'monitor' : 'music');
+
+  /** What a video source's row says about its source, when it is not simply showing. */
+  function trouble(l: Layer): string {
+    const s = studio.status[l.id];
+    if (s?.state === 'failed') return s.error ? `Could not be opened: ${s.error}. It is tried again every few seconds.` : 'Could not be opened. It is tried again every few seconds.';
+    if (s?.state === 'lost') return 'It went away (a closed window, an unplugged camera). Its last picture stays until it is back.';
+    return '';
+  }
+
+  function startRename(s: Scene) {
+    renaming = s.id;
+    renameText = s.name;
+  }
+
+  function endRename(keep: boolean) {
+    if (keep && renaming !== null) studio.renameScene(renaming, renameText);
+    renaming = null;
+  }
+
+  function sceneMenu(e: MouseEvent, s: Scene) {
+    contextMenu.open(e, [
+      { label: 'Rename', action: () => startRename(s) },
+      ...(studio.saved.scenes.length > 1 ? [{ label: `Delete ${s.name}`, danger: true, action: () => studio.removeScene(s.id) }] : []),
+    ]);
+  }
+
+  function layerMenu(e: MouseEvent, l: Layer) {
+    const i = studio.edited.layers.findIndex((x) => x.id === l.id);
+    const last = studio.edited.layers.length - 1;
+    const place = studio.placeOf(l);
+    const placed = place
+      ? [
+          { label: 'Fit the canvas', action: () => studio.place(l.id, null) },
+          { label: 'Stretch over the canvas', action: () => studio.place(l.id, { ...place, x: 0.5, y: 0.5, w: 1, h: 1, rotation: 0 }) },
+          { label: 'Put in the middle', action: () => studio.place(l.id, { ...place, x: 0.5, y: 0.5 }) },
+          { label: 'Mirror left to right', checked: place.flipH, action: () => studio.place(l.id, { ...place, flipH: !place.flipH }) },
+          { label: 'Mirror top to bottom', checked: place.flipV, action: () => studio.place(l.id, { ...place, flipV: !place.flipV }) },
+          ...(place.rotation ? [{ label: 'Turn upright', action: () => studio.place(l.id, { ...place, rotation: 0 }) }] : []),
+        ]
+      : [];
+    contextMenu.open(e, [
+      { label: l.on ? 'Switch off' : 'Switch on', action: () => studio.toggleLayer(l.id) },
+      { label: 'Effects…', action: () => (effects = { kind: 'video', layer: l.id }) },
+      ...placed,
+      ...(i > 0 ? [{ label: 'Move up', action: () => studio.moveLayer(l.id, { by: -1 }) }] : []),
+      ...(i < last ? [{ label: 'Move down', action: () => studio.moveLayer(l.id, { by: 1 }) }] : []),
+      { label: `Remove ${sourceName(l.source)}`, danger: true, action: () => studio.removeLayer(l.id) },
+    ]);
+  }
+
+  function audioMenu(e: MouseEvent, s: StudioAudioSource) {
+    contextMenu.open(e, [
+      { label: s.muted ? 'Unmute' : 'Mute', action: () => studio.changeAudio(s.id, { muted: !s.muted }) },
+      { label: 'Effects…', action: () => (effects = { kind: 'audio', source: s.id }) },
+      { label: 'Show in the Audio panel', checked: !s.hidden, action: () => studio.changeAudio(s.id, { hidden: !s.hidden }) },
+      { label: `Remove ${s.name}`, danger: true, action: () => void studio.removeAudio(s.id) },
+    ]);
+  }
+
+  onMount(() => {
+    if (canvas) void studio.open(canvas);
+  });
+  onDestroy(() => {
+    studio.close();
+    if (nextPicture) URL.revokeObjectURL(nextPicture);
+  });
+</script>
+
+<div class="studio" bind:this={root}>
+  <div class="program" class:two class:leaving class:still>
+    <div class="views">
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="view live" onpointerdown={() => (studio.selected = null)}>
+        <div class="fit" style:--ratio={ratio}>
+          <div class="screen">
+            <canvas bind:this={canvas} class:shown={studio.picture && !studio.preview.hidden}></canvas>
+            <canvas bind:this={frozen} class="frozen" class:shown={leaving}></canvas>
+            {#if studio.preview.hidden && !studio.note}<p class="note">The preview is hidden. What is streamed and recorded is not changed by that.</p>{:else if studio.note || !studio.picture}<p class="note">{studio.note || 'Waiting for the picture…'}</p>{/if}
+          </div>
+          {#if !two && !leaving}<CanvasEditor layers={studio.active.layers} onmenu={layerMenu} />{/if}
+        </div>
+      </div>
+      <div class="mid"><Icon name="chevron-right" size={28} /></div>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="view next" inert={!two && !leaving} onpointerdown={() => (studio.selected = null)}>
+        <div class="fit" style:--ratio={ratio}>
+          <div class="screen">
+            {#if nextPicture}<img src={nextPicture} alt="" draggable="false" />{/if}
+          </div>
+          {#if side && (two || leaving)}<CanvasEditor layers={side.layers} onmenu={layerMenu} />{/if}
+        </div>
+      </div>
+    </div>
+    <!-- The names belong to the panel, not to the pictures: when the scenes switch, the
+         pictures slide and the name is simply the new one. -->
+    <div class="badges">
+      <span class="badge name">{studio.active.name}</span>
+      {#if streaming}<span class="badge live">LIVE{output?.state === 'sending' ? ` · ${(output.kbps / 1000).toFixed(1)} Mbit/s` : output ? ` · ${output.state}` : ''}</span>{/if}
+      {#if recording}<span class="badge rec">{recording.mode === 'cached' ? 'REPLAY' : 'REC'} {elapsed(recording.startedMs)}</span>{/if}
+    </div>
+    {#if two}<div class="badges second"><span class="badge name">{side?.name ?? ''}</span></div>{/if}
+    <!-- The preview's own options: it is a smaller, slower picture than the program,
+         made apart from it, so the Studio open and idle costs little. -->
+    <div class="pv" role="group" aria-label="Preview">
+      <button class:on={studio.preview.hidden} aria-pressed={studio.preview.hidden} aria-label={studio.preview.hidden ? 'Show the preview' : 'Hide the preview'} onclick={() => studio.setPreview({ hidden: !studio.preview.hidden })}><Icon name={studio.preview.hidden ? 'eye-off' : 'eye'} size={14} /></button>
+      <span class="gap"></span>
+      {#each [[1, 'Full'], [2, '1/2'], [4, '1/4']] as const as [divide, label] (divide)}
+        <button class:on={studio.preview.divide === divide} disabled={studio.preview.hidden} aria-pressed={studio.preview.divide === divide} aria-label="Preview size: {label === 'Full' ? 'the full canvas' : `${label} of the canvas`}" onclick={() => studio.setPreview({ divide })}>{label}</button>
+      {/each}
+      <span class="gap"></span>
+      {#each [60, 30, 15] as const as fps (fps)}
+        <button class:on={studio.preview.fps === fps} disabled={studio.preview.hidden} aria-pressed={studio.preview.fps === fps} aria-label="Preview at {fps} pictures a second" onclick={() => studio.setPreview({ fps })}>{fps}</button>
+      {/each}
+    </div>
+    <button class="btn primary switch" tabindex={two ? 0 : -1} onclick={switchScene}>Switch</button>
+  </div>
+
+  <div class="deck" style:height="{deck}px" transition:slide|global={RISE}>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="split" onpointerdown={dragDeck}></div>
+    <section class="scenes">
+      <header><span>Scenes</span><button class="icon" aria-label="Add a scene" onclick={() => studio.addScene()}><Icon name="circle-plus" size={18} /></button></header>
+      <div class="list" role="listbox" aria-label="Scenes">
+        {#each studio.saved.scenes as s (s.id)}
+          {@const active = s.id === shownLive.id}
+          <div class="scene" class:active class:flash={active && leaving} class:picked={s.id === studio.next} data-reorder="scene" data-id={s.id}>
+            <span class="grip" use:grip={{ list: 'scene', id: s.id, onmove: (onto) => studio.moveScene(s.id, onto) }}><Icon name="grip-vertical" size={16} /></span>
+            {#if renaming === s.id}
+              <!-- svelte-ignore a11y_autofocus -->
+              <input class="field" bind:value={renameText} autofocus maxlength={MAX_NAME} aria-label="Scene name" onblur={() => endRename(true)} onkeydown={(e) => (e.key === 'Enter' ? endRename(true) : e.key === 'Escape' && (e.stopPropagation(), endRename(false)))} />
+            {:else}
+              <button class="name" role="option" aria-selected={active} aria-label="Double-click to rename" onclick={() => studio.pick(s.id)} ondblclick={() => startRename(s)} oncontextmenu={(e) => sceneMenu(e, s)}>{s.name}</button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </section>
+
+    <section class="sources">
+      <header><span>Sources{studio.next !== null ? ` · ${studio.edited.name}` : ''}</span><button class="icon" aria-label="Add a source" onclick={() => (adding = true)}><Icon name="circle-plus" size={18} /></button></header>
+      <div class="list">
+        {#each studio.edited.layers as l (l.id)}
+          {@const wrong = trouble(l)}
+          <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+          <div class="src" class:off={!l.on} class:picked={studio.selected === l.id} class:wrong={!!wrong} data-reorder="layer" data-id={l.id} onclick={() => (studio.selected = l.id)} oncontextmenu={(e) => layerMenu(e, l)}>
+            <span class="grip" use:grip={{ list: 'layer', id: l.id, onmove: (onto) => studio.moveLayer(l.id, { onto }) }}><Icon name="grip-vertical" size={16} /></span>
+            <button class="icon" aria-label={l.on ? `Switch ${sourceName(l.source)} off` : `Switch ${sourceName(l.source)} on`} onclick={(e) => (e.stopPropagation(), studio.toggleLayer(l.id))}><Icon name={l.on ? 'eye' : 'eye-off'} size={16} /></button>
+            <Icon name={sourceIcon(l.source)} size={16} />
+            <span class="grow">{sourceName(l.source)}</span>
+            <span class="acts">
+              <button class="icon" aria-label="Effects of {sourceName(l.source)}" onclick={(e) => (e.stopPropagation(), (effects = { kind: 'video', layer: l.id }))}><Icon name="effect" size={14} /></button>
+              <button class="icon" aria-label="Remove {sourceName(l.source)}" onclick={(e) => (e.stopPropagation(), studio.removeLayer(l.id))}><Icon name="trash" size={14} /></button>
+            </span>
+          </div>
+        {:else}
+          <p class="hint">No video source in this scene.</p>
+        {/each}
+        <hr />
+        {#each studio.editedSounds as s (s.id)}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="src" class:off={s.muted} class:wrong={!!s.note} data-reorder="audio" data-id={s.id} oncontextmenu={(e) => audioMenu(e, s)}>
+            <span class="grip" use:grip={{ list: 'audio', id: s.id, onmove: (onto) => void studio.moveAudio(s.id, onto) }}><Icon name="grip-vertical" size={16} /></span>
+            <Icon name={audioIcon(s)} size={16} />
+            <span class="grow">{s.name}</span>
+            <span class="acts">
+              <button class="icon" aria-label="Effects of {s.name}" onclick={() => (effects = { kind: 'audio', source: s.id })}><Icon name="effect" size={14} /></button>
+              <button class="icon" aria-label="Remove {s.name}" onclick={() => studio.removeAudio(s.id)}><Icon name="trash" size={14} /></button>
+            </span>
+          </div>
+        {:else}
+          <p class="hint">No audio source.</p>
+        {/each}
+      </div>
+    </section>
+
+    <section class="mixer">
+      <header><span>Audio</span></header>
+      <div class="list">
+        {#each studio.liveSounds.filter((s) => !s.hidden) as s (s.id)}
+          <div class="strip" class:out={s.muted}>
+            <span class="tname">{s.name}</span>
+            <button class="icon" class:off={s.muted} aria-label={s.muted ? `Unmute ${s.name}` : `Mute ${s.name}`} onclick={() => studio.changeAudio(s.id, { muted: !s.muted })}><Icon name={s.muted ? 'muted' : 'volume-max'} size={18} /></button>
+            <Fader level={s.muted ? 0 : meter(studio.levels[s.id])} value={Math.round(s.gain * 100)} label="{s.name} volume" onchange={(v) => studio.changeAudio(s.id, { gain: v / 100 })} />
+          </div>
+        {:else}
+          <p class="hint">{studio.liveSounds.length ? 'Every audio source is hidden here (Settings › Studio › Audio).' : 'No audio source yet. Add one with + in Sources.'}</p>
+        {/each}
+      </div>
+    </section>
+  </div>
+</div>
+
+{#if adding}<AddSource onclose={() => (adding = false)} />{/if}
+{#if effects}<EffectsWindow target={effects} onclose={() => (effects = null)} />{/if}
+
+<style>
+  .studio {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  /* The preview: a panel like the others, with the canvas black in it. With a next
+     scene picked it holds two pictures: the program's, the arrow, the next scene's. */
+  .program {
+    --switch-ms: 380ms;
+    --ease: cubic-bezier(0.33, 1, 0.68, 1);
+    position: relative;
+    flex: 1;
+    min-height: 120px;
+    border: var(--border-w) solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--c-base);
+    overflow: hidden;
+  }
+  .views {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: 1fr 0px 0fr;
+    padding-bottom: 0;
+    transition:
+      grid-template-columns var(--switch-ms) var(--ease),
+      padding-bottom var(--switch-ms) var(--ease);
+  }
+  /* Two pictures: the program's makes room, and the Switch button has room under them. */
+  .two .views {
+    grid-template-columns: 1fr 44px 1fr;
+    padding-bottom: 50px;
+  }
+  /* Switching: the program's picture leaves to the left and the next one takes its place. */
+  .leaving .views {
+    grid-template-columns: 0fr 0px 1fr;
+  }
+  /* Back to one picture at once, when the switch is over. */
+  .still .views,
+  .still .view > .fit,
+  .still .mid,
+  .still .switch {
+    transition: none;
+  }
+  .view {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    /* Room for a source's handles at the canvas's edges, and the one that turns it. */
+    padding: 34px 18px 18px;
+    overflow: hidden;
+  }
+  /* The room the canvas has; it is as large as fits, in the middle. */
+  .fit {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    container-type: size;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition:
+      transform var(--switch-ms) var(--ease),
+      opacity var(--switch-ms) ease;
+  }
+  .next > .fit {
+    transform: translateX(60%);
+    opacity: 0;
+  }
+  .two .next > .fit,
+  .leaving .next > .fit {
+    transform: none;
+    opacity: 1;
+  }
+  .leaving .live > .fit {
+    transform: translateX(-60%);
+    opacity: 0;
+  }
+  .screen {
+    position: relative;
+    flex: none;
+    width: min(100cqw, 100cqh * var(--ratio));
+    aspect-ratio: var(--ratio);
+    background: #000;
+    overflow: hidden;
+  }
+  .screen canvas,
+  .screen img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .screen canvas {
+    opacity: 0;
+  }
+  .screen canvas.shown {
+    opacity: 1;
+  }
+  .mid {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--c-subtle);
+    opacity: 0;
+    transition: opacity var(--switch-ms) ease;
+  }
+  .two .mid {
+    opacity: 1;
+  }
+  /* Under the two pictures, in the middle: it comes up as the next scene comes in. */
+  .switch {
+    position: absolute;
+    left: 50%;
+    bottom: 10px;
+    min-width: 110px;
+    transform: translate(-50%, 250%);
+    transition: transform var(--switch-ms) var(--ease);
+  }
+  .two .switch {
+    transform: translate(-50%, 0);
+  }
+  .note {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    padding: 20px;
+    text-align: center;
+    color: var(--c-subtle);
+    pointer-events: none;
+  }
+  .badges {
+    position: absolute;
+    top: 8px;
+    left: 10px;
+    display: flex;
+    gap: 6px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  /* The preview's options, at the panel's bottom left. */
+  .pv {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--r-sm);
+    background: var(--c-overlay);
+    font-size: var(--fs-sm);
+  }
+  .pv button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 22px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--c-subtle);
+    font: inherit;
+    cursor: pointer;
+  }
+  .pv button:hover:not(:disabled) {
+    color: var(--c-text);
+  }
+  .pv button.on {
+    background: var(--c-hl-med);
+    color: var(--c-text);
+  }
+  .pv button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  /* A line between the eye, the sizes and the rates. */
+  .pv .gap {
+    align-self: stretch;
+    width: var(--border-w);
+    margin: 3px 5px;
+    background: var(--border);
+  }
+  /* Over the second picture's top left corner: the right half, past the arrow. */
+  .badges.second {
+    left: calc(50% + 32px);
+  }
+  .badge {
+    padding: 3px 8px;
+    border-radius: var(--r-sm);
+    background: var(--c-overlay);
+    font-size: var(--fs-sm);
+  }
+  .badge:empty {
+    display: none;
+  }
+  /* A scene's name is just its name: no box round it. */
+  .badge.name {
+    padding: 3px 0;
+    background: none;
+  }
+  .badge.live {
+    background: var(--c-love);
+    color: var(--c-base);
+    font-weight: 600;
+  }
+  .badge.rec {
+    box-shadow: inset 0 0 0 var(--border-w) var(--c-love);
+    color: var(--c-love);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .views,
+    .fit,
+    .mid,
+    .switch {
+      transition: none;
+    }
+  }
+  /* The gap over the panels is theirs (a margin), so it rises and sinks with them. */
+  .deck {
+    position: relative;
+    flex: none;
+    margin-top: var(--gap);
+    display: grid;
+    grid-template-columns: 1fr 1.3fr 1.3fr;
+    gap: var(--gap);
+  }
+  /* The gap over the panels: dragged up or down, with nothing drawn in it. */
+  .split {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(-1 * var(--gap));
+    height: var(--gap);
+    cursor: row-resize;
+    touch-action: none;
+  }
+  section {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    border: var(--border-w) solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--c-base);
+    overflow: hidden;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-height: 34px;
+    padding: var(--pad-1) var(--pad-2) 4px;
+    color: var(--c-subtle);
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0 var(--pad-1) var(--pad-1);
+  }
+  .icon {
+    display: flex;
+    align-items: center;
+    padding: 2px;
+    border: none;
+    background: none;
+    color: var(--c-subtle);
+  }
+  .icon:hover {
+    color: var(--c-text);
+  }
+  .icon.off {
+    color: var(--c-love);
+  }
+  /* What a row is dragged by, to put it somewhere else in its list. */
+  .grip {
+    display: flex;
+    flex: none;
+    padding: 6px 0;
+    color: var(--c-muted);
+    cursor: grab;
+    touch-action: none;
+  }
+  .grip:hover {
+    color: var(--c-text);
+  }
+  :is(.scene, .src):global([data-dragging]) {
+    outline: var(--border-w) dashed var(--c-text);
+    border-radius: var(--r-sm);
+    opacity: 0.6;
+  }
+  /* A scene: a grip and its name as a button. The one on the program has a bar outside
+     them, against the panel's left edge. */
+  .scene {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .scene.active::before {
+    content: '';
+    position: absolute;
+    left: calc(-1 * var(--pad-1));
+    top: 6px;
+    bottom: 6px;
+    width: 4px;
+    border-radius: 0 2px 2px 0;
+    background: var(--c-love);
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+    padding: 0 10px;
+    border: var(--border-w) solid transparent;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--c-subtle);
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .name:hover {
+    background: var(--c-overlay);
+    color: var(--c-text);
+  }
+  .active .name {
+    border-color: var(--border);
+    background: var(--c-overlay);
+    color: var(--c-text);
+  }
+  /* The scene picked to go on next. */
+  .picked .name {
+    border-color: var(--c-iris);
+    color: var(--c-text);
+  }
+  /* A switch is under way: the bar flashes until the next scene is on. */
+  .scene.flash::before {
+    animation: flash 0.19s steps(2, jump-none) infinite;
+  }
+  @keyframes flash {
+    to {
+      opacity: 0;
+    }
+  }
+  .src {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    flex: none;
+    padding: 0 4px 0 0;
+    border-radius: var(--r-sm);
+    color: var(--c-text);
+  }
+  .src:hover,
+  .src.picked {
+    background: var(--c-overlay);
+  }
+  .src.picked {
+    box-shadow: inset 0 0 0 var(--border-w) var(--c-iris);
+  }
+  .src.off .grow,
+  .src.off > :global(.icon) {
+    opacity: 0.45;
+  }
+  .src.wrong .grow {
+    color: var(--c-love);
+  }
+  /* Effects and the bin: over the end of the row while it is pointed at, so they take
+     no room from the name the rest of the time. */
+  .acts {
+    position: absolute;
+    right: 4px;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-left: 10px;
+    background: linear-gradient(to right, transparent, var(--c-overlay) 10px);
+    visibility: hidden;
+  }
+  .src:hover .acts,
+  .acts:focus-within {
+    visibility: visible;
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Between the video sources and the audio ones: as wide as the rows. */
+  .list hr {
+    height: 2px;
+    margin: 4px 0;
+  }
+  .hint {
+    margin: 6px 4px;
+    color: var(--c-muted);
+  }
+  .strip {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    grid-template-areas: '. name' 'btn bar';
+    align-items: center;
+    column-gap: 6px;
+    flex: none;
+    padding: 2px 4px 4px;
+  }
+  .tname {
+    grid-area: name;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--c-subtle);
+  }
+  .strip .icon {
+    grid-area: btn;
+    justify-content: center;
+  }
+  .strip :global(.fader) {
+    grid-area: bar;
+  }
+  .strip.out .tname {
+    color: var(--c-muted);
+  }
+</style>
