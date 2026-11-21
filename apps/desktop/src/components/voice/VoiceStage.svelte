@@ -14,7 +14,8 @@
    * What this PC shares is at the bottom, small: last in the strip under watched streams,
    * or in a row of its own under the others' thumbnails. View shows one live in its
    * thumbnail, as it goes out, and Stop viewing puts the still picture back: no focus,
-   * no full screen, no sound. While a stream is in focus they are not there.
+   * no full screen, no sound. Each has a round button in its top right corner that ends
+   * that stream, the others going on. While a stream is in focus they are not there.
    *
    * The stage of the channel one is in stays for the whole call (App.svelte), `shown` or
    * not: streams watched go on playing while another channel is open.
@@ -27,9 +28,9 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
   import { groupMembers, onMembersChanged, Thumbnails, type MemberView } from '../../lib/group';
-  import { groupOf } from '../../lib/share';
+  import { groupOf, sharedSources, shareSources } from '../../lib/share';
   import { displayName } from '../../lib/social';
-  import { studioChannels, studioThumbnail, type ChannelView } from '../../lib/studio';
+  import { sameSource, studioChannels, studioThumbnail, type ChannelView } from '../../lib/studio';
   import { programState } from '../../lib/studioSettings';
   import Icon from '../Icon.svelte';
   import OwnView from './OwnView.svelte';
@@ -249,6 +250,26 @@
     looking = looking.includes(id) ? looking.filter((x) => x !== id) : [...looking, id];
   }
 
+  /** Our own streams being ended now. */
+  let ending = $state<number[]>([]);
+
+  /** Ends one of our own streams; what else is shared goes on (the last one ends the share). */
+  async function end(c: ChannelView) {
+    const room = app.me?.voice;
+    if (!room || ending.includes(c.id)) return;
+    ending = [...ending, c.id];
+    try {
+      await shareSources(room, (await sharedSources()).filter((s) => !sameSource(s, c.source)));
+      await app.refresh();
+      await app.updateSharing();
+      await loadMine();
+    } catch (e) {
+      app.say(e instanceof Error ? e.message : String(e));
+    } finally {
+      ending = ending.filter((id) => id !== c.id);
+    }
+  }
+
   function onkey(e: KeyboardEvent) {
     if (e.key === 'Escape' && shown && focusOn && active.length > 1 && !document.fullscreenElement && !app.popup) focus = null;
   }
@@ -264,18 +285,22 @@
           {#if i === 0}<span class="who">You</span>{/if}
           <span class="cname">{c.name}</span>
           <button class="unlook" aria-label="Stop viewing your stream {c.name}" onclick={() => look(c.id)}><Icon name="eye-off" size={18} /></button>
+          <button class="end" aria-label="End your stream {c.name}" disabled={ending.includes(c.id)} onclick={() => end(c)}><Icon name="screen-share-off" size={18} /></button>
         </div>
       {:else}
-        <button class="thumb" aria-label="View your stream {c.name}" onclick={() => look(c.id)}>
-          {#if mineThumbs[c.id]}
-            <img src={mineThumbs[c.id]} alt="" draggable="false" />
-          {:else}
-            <span class="blank"></span>
-          {/if}
-          {#if i === 0}<span class="who">You</span>{/if}
-          <span class="eye"><Icon name="eye" size={30} /></span>
-          <span class="cname">{c.name}</span>
-        </button>
+        <div class="thumb">
+          <button class="view" aria-label="View your stream {c.name}" onclick={() => look(c.id)}>
+            {#if mineThumbs[c.id]}
+              <img src={mineThumbs[c.id]} alt="" draggable="false" />
+            {:else}
+              <span class="blank"></span>
+            {/if}
+            {#if i === 0}<span class="who">You</span>{/if}
+            <span class="eye"><Icon name="eye" size={30} /></span>
+            <span class="cname">{c.name}</span>
+          </button>
+          <button class="end" aria-label="End your stream {c.name}" disabled={ending.includes(c.id)} onclick={() => end(c)}><Icon name="screen-share-off" size={18} /></button>
+        </div>
       {/if}
     {/each}
   </div>
@@ -486,11 +511,50 @@
   .thumb.live:hover {
     border-color: var(--c-hl-med);
   }
-  /* Stop viewing: in the corner, two steps in where the thumbnail has the room. */
+  /* One of our own as a still picture: the picture is the button that views it. */
+  .view {
+    position: absolute;
+    inset: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+  }
+  /* Ends the stream: a round button in the top right corner, in the color of what ends things. */
+  .end {
+    --in: clamp(4px, calc(var(--w) * 0.07), 18px);
+    --size: clamp(20px, calc(var(--w) * 0.16), 36px);
+    position: absolute;
+    top: var(--in);
+    right: var(--in);
+    display: grid;
+    place-items: center;
+    width: var(--size);
+    aspect-ratio: 1;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: var(--c-love);
+    color: var(--c-base);
+    cursor: pointer;
+  }
+  .end:hover {
+    filter: brightness(1.15);
+  }
+  .end:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .end :global(.icon) {
+    width: 54% !important;
+    height: 54% !important;
+  }
+  /* Stop viewing: beside it, two steps in where the thumbnail has the room. */
   .unlook {
     position: absolute;
     top: clamp(4px, calc(var(--w) * 0.07), 18px);
-    right: clamp(4px, calc(var(--w) * 0.07), 18px);
+    right: calc(clamp(4px, calc(var(--w) * 0.07), 18px) + clamp(20px, calc(var(--w) * 0.16), 36px) + 6px);
     display: grid;
     place-items: center;
     width: clamp(20px, calc(var(--w) * 0.16), 36px);

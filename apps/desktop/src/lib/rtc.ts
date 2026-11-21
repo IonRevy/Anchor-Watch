@@ -274,6 +274,7 @@ export interface VoiceSettings {
 }
 
 const SETTINGS_KEY = 'aw.voice';
+const STUDIO_LINK_KEY = 'aw.studio.linkMute';
 
 export function loadVoiceSettings(): VoiceSettings {
   const fallback: VoiceSettings = { input: null, output: null, inputGain: 1, volumes: {}, musicVolumes: {}, musicMuted: {}, noiseSuppression: true, suppressor: null, suppressorValues: {}, echoCancellation: true, duck: false, duckAmount: 0.6, leveling: true, levels: {} };
@@ -363,6 +364,8 @@ class Voice {
   private remotes = new Map<string, Remote>();
   private muted = false;
   private deafened = false;
+  /** The Studio's microphone is muted with the voice chat's (Settings, Studio, Audio). On unless switched off. */
+  private studioLink = localStorage.getItem(STUDIO_LINK_KEY) !== '0';
   /** Who is talking now (by level), checked a few times a second. */
   speaking = new Set<string>();
   onspeaking: (ids: Set<string>) => void = () => {};
@@ -820,8 +823,6 @@ class Voice {
     this.localAnalyser = null;
     this.room = null;
     this.ducked = false;
-    // Out of the call: a stream that goes on (the Studio's) has its microphone back.
-    this.tellMute();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.speaking.clear();
@@ -908,6 +909,20 @@ class Voice {
     return null;
   }
 
+  get studioLinked(): boolean {
+    return this.studioLink;
+  }
+
+  setStudioLinked(on: boolean) {
+    this.studioLink = on;
+    try {
+      localStorage.setItem(STUDIO_LINK_KEY, on ? '1' : '0');
+    } catch {
+      // Not kept between runs.
+    }
+    this.tellMute();
+  }
+
   setDeafened(d: boolean) {
     this.deafened = d;
     this.applyMute();
@@ -920,11 +935,13 @@ class Voice {
   }
 
   /**
-   * A stream's microphone track follows the call's mute: silent for as long as the
-   * microphone is muted here, so nothing said meanwhile is in a stream or a clip.
+   * A voice share's microphone track follows the mute (deafened is muted too), in a call
+   * or out of one: nothing said meanwhile is in a stream or a clip. The Studio's
+   * microphone does as well while the two are linked, and never while they are not.
    */
   private tellMute() {
-    if (isTauri()) void invoke('set_mic_muted', { muted: this.room !== null && (this.muted || this.deafened) }).catch(() => {});
+    const off = this.muted || this.deafened;
+    if (isTauri()) void invoke('set_mic_muted', { muted: off, studio: this.studioLink && off }).catch(() => {});
   }
 
   /** Sets what is heard of `id`: at once, or (`glide`, in seconds) eased there. */

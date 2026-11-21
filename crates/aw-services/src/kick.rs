@@ -88,6 +88,17 @@ pub(crate) fn subscribers(link: &Link) -> Result<Option<u64>> {
         .and_then(Value::as_u64))
 }
 
+/// How many are watching the channel's stream now; None while it is not live.
+pub(crate) fn viewers(link: &Link, who: &Who) -> Result<Option<u64>> {
+    let url = format!(
+        "{}/public/v1/livestreams?broadcaster_user_id={}",
+        link.hub.hosts.kick_api,
+        encode(&who.id)
+    );
+    let v = link.ask("GET", &url, None, "count the viewers")?;
+    Ok(v.pointer("/data/0/viewer_count").and_then(Value::as_u64))
+}
+
 /// The chat room's number for a channel, from the site's own (undocumented) channel
 /// page data. Kick's guard against scripts often answers 403 here.
 fn room(link: &Link, who: &Who) -> Result<u64> {

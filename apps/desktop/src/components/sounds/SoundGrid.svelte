@@ -4,14 +4,18 @@
    * for every friend in the group. Right-click a button for Edit (its sound, name and
    * icon) and Delete. The last tile makes a new button from an audio file. The buttons
    * are in the order they were given in Settings. It closes on Escape or a press outside.
+   *
+   * Over the grid, the board's volume: how loud every button heard in the voice channel
+   * is on this PC, this user's own and friends'.
    */
   import { onDestroy, onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import Icon from '../Icon.svelte';
+  import Level from '../Level.svelte';
   import Menu, { type MenuItem } from '../Menu.svelte';
   import BiteIcon from './BiteIcon.svelte';
   import type { EditorSource } from './SoundEditor.svelte';
-  import { deleteSound, MAX_IMPORT_BYTES, onSoundsChanged, playOwn, seconds, soundBoard, type BoardView, type DroppedFile, type OwnBite } from '../../lib/sounds';
+  import { boardVolume, deleteSound, MAX_IMPORT_BYTES, setBoardVolume, onSoundsChanged, playOwn, seconds, soundBoard, type BoardView, type DroppedFile, type OwnBite } from '../../lib/sounds';
   import { soundNames } from '../../lib/soundNames.svelte';
   import { soundOrder } from '../../lib/soundOrder.svelte';
   import { stickers } from '../../lib/stickers.svelte';
@@ -23,6 +27,7 @@
   let note = $state('');
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const playing = new SvelteSet<string>();
+  let volume = $state(Math.round(boardVolume() * 100));
   let destroyed = false;
   let off: (() => void) | null = null;
   let noteTimer: ReturnType<typeof setTimeout> | undefined;
@@ -101,6 +106,10 @@
 </script>
 
 <section class="board" aria-label="Sound board">
+  <div class="volume">
+    <Icon name={volume === 0 ? 'muted' : volume < 70 ? 'volume-min' : volume < 140 ? 'volume-mid' : 'volume-max'} size={18} />
+    <Level value={volume} label="Sound board volume: every button you hear in the voice chat" oninput={(v) => ((volume = v), setBoardVolume(v / 100))} />
+  </div>
   {#if board?.error}
     <p class="error" role="alert">{board.error}</p>
   {:else if board}
@@ -137,6 +146,17 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  /* The board's volume: an icon and the slider, as wide as the grid. */
+  .volume {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--c-subtle);
+  }
+  .volume :global(.level) {
+    flex: 1;
+    min-width: 0;
   }
   .grid {
     display: grid;

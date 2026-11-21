@@ -7,19 +7,18 @@
 //! - [`chat`]: signed messages (text, polls, votes, files, voice memos, LLM answers) held
 //!   while the app runs and saved only for chats the user keeps.
 //!
-//! The crypto is the system's own (`crypto`): CNG and DPAPI on Windows, the Security
-//! framework and the Keychain on a Mac.
+//! The crypto is Windows' own (`crypto`, CNG and DPAPI).
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod chat;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod crypto;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod friendcode;
 pub mod group;
 pub mod identity;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod social;
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, windows))]
 mod fuzz_tests;

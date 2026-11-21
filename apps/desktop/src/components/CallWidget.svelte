@@ -6,8 +6,9 @@
    * when there are several), to go live or cancel, and stops it when pressed again; the
    * screen button opens the share picker.
    *
-   * It is there in the Studio too, where the mute is the Studio's as well: without a call
-   * it is the bottom row alone, and its settings button opens the Studio's settings.
+   * It is there in the Studio too while the mute is the Studio's as well (Settings,
+   * Studio, Audio): without a call it is the bottom row alone, and its settings button
+   * opens the Studio's settings. Deafened, the microphone shows muted and stays so.
    */
   import { onMount } from 'svelte';
   import { cubicOut } from 'svelte/easing';
@@ -32,6 +33,7 @@
 
   const me = $derived(app.me!);
   const inCall = $derived(!!me.voice);
+  const micOff = $derived(me.muted || me.deafened);
   const where = $derived.by(() => {
     const room = me.voice ?? '';
     const g = app.social?.groups.find((x) => room.startsWith(`${x.id}/`));
@@ -101,7 +103,7 @@
         <span class="muted">Stream Studio</span>
       {/if}
     </div>
-    <button class="small" class:off={me.muted} aria-label={me.muted ? 'Unmute' : 'Mute'} onclick={toggleMute}><Icon name={me.muted ? 'mic-off' : 'mic'} size={20} /></button>
+    <button class="small" class:off={micOff} disabled={me.deafened} aria-label={me.deafened ? 'Muted while deafened' : me.muted ? 'Unmute' : 'Mute'} onclick={toggleMute}><Icon name={micOff ? 'mic-off' : 'mic'} size={20} /></button>
     <button class="small" class:off={me.deafened} aria-label={me.deafened ? 'Undeafen' : 'Deafen'} onclick={toggleDeafen}><Icon name={me.deafened ? 'headphone-off' : 'headphones'} size={20} /></button>
     <button class="small" aria-label={app.studio ? 'Studio settings' : 'Settings'} onclick={() => (app.popup = { kind: 'settings', tab: app.studio ? 'studio' : 'voice' })}><Icon name="settings" size={20} /></button>
   </div>
@@ -191,11 +193,14 @@
     background: none;
     color: var(--c-subtle);
   }
-  .small:hover {
+  .small:hover:not(:disabled) {
     background: var(--c-overlay);
     color: var(--c-text);
   }
   .small.off {
     color: var(--c-love);
+  }
+  .small:disabled {
+    cursor: default;
   }
 </style>

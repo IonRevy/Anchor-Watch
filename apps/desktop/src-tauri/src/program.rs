@@ -320,6 +320,9 @@ struct Program {
     channel: Mutex<Option<u32>>,
     /// What runs on it now, and the encode the first of them started with.
     uses: Mutex<(Vec<Use>, Option<Encode>)>,
+    /// When the stream that runs now began (ms since 1970), for the timer in the
+    /// window's top bar.
+    live_since: Mutex<Option<f64>>,
     /// The Studio's preview, as set under it.
     preview: Arc<PreviewOptions>,
     /// Counts the changes of encode that the running program takes in with another
@@ -613,6 +616,8 @@ fn cache_dir(_app: &AppHandle, mode: RecordMode) -> Result<PathBuf, String> {
 pub struct ProgramView {
     channel: Option<u32>,
     uses: Vec<Use>,
+    /// When the stream that runs now began, in ms since 1970.
+    live_ms: Option<f64>,
     recording: Option<RecordingView>,
     version: u64,
     /// The folder an unsaved recording's cache was set aside in by this start, for the
@@ -633,6 +638,7 @@ fn view() -> ProgramView {
     ProgramView {
         channel: *p.channel.lock().unwrap(),
         uses: p.uses.lock().unwrap().0.clone(),
+        live_ms: *p.live_since.lock().unwrap(),
         recording: p.recorder.lock().unwrap().as_ref().map(|r| RecordingView {
             mode: r.mode,
             started_ms: r.started_ms,
@@ -718,6 +724,9 @@ pub fn program_begin(state: State<'_, HostState>, what: Use) -> bool {
     }
     let first = uses.0.is_empty();
     uses.0.push(what);
+    if what == Use::Stream {
+        *p.live_since.lock().unwrap() = Some(now_ms());
+    }
     let encode = match what {
         Use::Stream => config.stream.clone(),
         Use::Record if first => config.record.encode.clone(),
@@ -743,6 +752,9 @@ pub fn program_end(state: State<'_, HostState>, what: Use) {
     let p = get();
     let mut uses = p.uses.lock().unwrap();
     uses.0.retain(|u| *u != what);
+    if what == Use::Stream {
+        *p.live_since.lock().unwrap() = None;
+    }
     if uses.0.is_empty() {
         let was = uses.1.take();
         drop(uses);

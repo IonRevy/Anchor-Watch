@@ -8,6 +8,9 @@
    * For someone else's audio (`adjust`) the bars are also its volume slider, 0 to 200%:
    * each bar is 10%, lit up to the volume set (those past 100% in gold), and pressing or
    * dragging along them sets it. The glyph mutes it here and shows so.
+   *
+   * Our own audio (`onend`): the glyph is a button that ends the share; with the pointer
+   * on it, it is the crossed-out note.
    */
   import { voice } from '../lib/rtc';
   import Icon from './Icon.svelte';
@@ -17,6 +20,7 @@
     on = false,
     adjust = false,
     name = '',
+    onend,
   }: {
     /** Whose shared audio. */
     id: string;
@@ -26,6 +30,8 @@
     adjust?: boolean;
     /** Whose it is, for labels. */
     name?: string;
+    /** Ends the share: given for our own audio only. */
+    onend?: () => void;
   } = $props();
 
   const BARS = 20;
@@ -140,7 +146,14 @@
     {#each { length: BARS } as _, i (i)}<i class:lit={i < lit} class:over={i >= BARS / 2}></i>{/each}
   </span>
 {:else}
-  <span class="glyph"><Icon name="music" size={20} /></span>
+  {#if onend}
+    <button class="glyph end" aria-label="Stop sharing audio" onclick={onend}>
+      <span class="as-is"><Icon name="music" size={20} /></span>
+      <span class="ends"><Icon name="music-off" size={20} /></span>
+    </button>
+  {:else}
+    <span class="glyph"><Icon name="music" size={20} /></span>
+  {/if}
   <span class="wave" aria-hidden="true" bind:this={wave}>
     {#each { length: BARS } as _, i (i)}<i></i>{/each}
   </span>
@@ -163,6 +176,23 @@
     color: var(--c-text);
   }
   button.glyph.muted {
+    color: var(--c-love);
+  }
+  /* Our own: the note, and the crossed-out note while the pointer (or the keyboard) is on it. */
+  .end span {
+    display: inline-flex;
+  }
+  .end .ends,
+  .end:hover .as-is,
+  .end:focus-visible .as-is {
+    display: none;
+  }
+  .end:hover .ends,
+  .end:focus-visible .ends {
+    display: inline-flex;
+  }
+  /* The crossed-out note is love colored wherever it shows. */
+  .end .ends {
     color: var(--c-love);
   }
   button.glyph:focus-visible,

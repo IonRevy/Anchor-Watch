@@ -8,7 +8,6 @@
    * top of that one, so the picture seems to stay put while the menu grows out of it.
    */
   import { app } from '../lib/app.svelte';
-  import { voice } from '../lib/rtc';
   import { acceptFriend, declineFriend, displayName, inviteCode, inviteLink, redeemInvite, setPresence } from '../lib/social';
   import Avatar from './Avatar.svelte';
   import FriendCard from './FriendCard.svelte';
@@ -53,17 +52,10 @@
     await app.refresh();
   }
 
-  async function toggleMute() {
-    voice.setMuted(!me.muted);
-    await setPresence({ muted: !me.muted });
-    await app.refresh();
-  }
-
-  async function toggleDeafen() {
-    voice.setDeafened(!me.deafened);
-    await setPresence({ deafened: !me.deafened });
-    await app.refresh();
-  }
+  // The same mute and deafen as the call panel and the hot keys use.
+  const toggleMute = () => app.toggleMute();
+  const toggleDeafen = () => app.toggleDeafen();
+  const micOff = $derived(me.muted || me.deafened);
 
   async function copyInvite() {
     try {
@@ -129,7 +121,7 @@
         <button class="status" onclick={toggleStatus} aria-label="Click to switch between online and away">{me.status === 'away' ? 'Away' : 'Online'}</button>
       </div>
       <div class="buttons">
-        <button class="sq" class:off={me.muted} onclick={toggleMute} aria-label={me.muted ? 'Unmute' : 'Mute'}><Icon name={me.muted ? 'mic-off' : 'mic'} size={24} /></button>
+        <button class="sq" class:off={micOff} disabled={me.deafened} onclick={toggleMute} aria-label={me.deafened ? 'Muted while deafened' : me.muted ? 'Unmute' : 'Mute'}><Icon name={micOff ? 'mic-off' : 'mic'} size={24} /></button>
         <button class="sq" class:off={me.deafened} onclick={toggleDeafen} aria-label={me.deafened ? 'Undeafen' : 'Deafen'}><Icon name={me.deafened ? 'headphone-off' : 'headphones'} size={24} /></button>
         <button class="sq" onclick={() => (app.popup = { kind: 'settings' })} aria-label="Settings"><Icon name="settings" size={24} /></button>
       </div>
@@ -256,9 +248,12 @@
     background: none;
     color: var(--c-subtle);
   }
-  .sq:hover {
+  .sq:hover:not(:disabled) {
     background: var(--c-overlay);
     color: var(--c-text);
+  }
+  .sq:disabled {
+    cursor: default;
   }
   .sq.off {
     color: var(--c-love);

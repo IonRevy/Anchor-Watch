@@ -1,10 +1,11 @@
 //! SRT's encryption: AES in counter mode over each data packet's payload, with a stream
 //! key the caller makes up and sends wrapped (RFC 3394) in a key derived from the
-//! passphrase (PBKDF2-HMAC-SHA1, 2048 rounds). AES itself is the system's (CNG on Windows,
-//! CommonCrypto on a Mac); SHA-1 and HMAC come from `aw-turn`.
+//! passphrase (PBKDF2-HMAC-SHA1, 2048 rounds). AES itself is Windows' (CNG); SHA-1 and
+//! HMAC come from `aw-turn`.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use aw_turn::crypto::{hmac_sha1, same};
+use windows::Win32::Security::Cryptography::*;
 
 const PBKDF2_ROUNDS: u32 = 2048;
 /// libsrt derives the key from the salt's last 8 bytes.
@@ -13,172 +14,92 @@ pub(crate) const SALT: usize = 16;
 /// The RFC 3394 integrity check value.
 const WRAP_IV: [u8; 8] = [0xa6; 8];
 
-#[cfg(windows)]
-mod aes {
-    use anyhow::{Result, bail};
-    use windows::Win32::Security::Cryptography::*;
+/// One AES key, for single blocks (ECB): counter mode and key wrapping are built on it.
+pub(crate) struct Aes {
+    algorithm: BCRYPT_ALG_HANDLE,
+    key: BCRYPT_KEY_HANDLE,
+}
 
-    /// One AES key, for single blocks (ECB): counter mode and key wrapping are built on it.
-    pub(crate) struct Aes {
-        algorithm: BCRYPT_ALG_HANDLE,
-        key: BCRYPT_KEY_HANDLE,
-    }
+// CNG handles may be used from any thread.
+unsafe impl Send for Aes {}
 
-    // CNG handles may be used from any thread.
-    unsafe impl Send for Aes {}
-
-    impl Aes {
-        pub(crate) fn new(key: &[u8]) -> Result<Self> {
-            if ![16, 24, 32].contains(&key.len()) {
-                bail!("an AES key is 16, 24 or 32 bytes");
-            }
-            let mut algorithm = BCRYPT_ALG_HANDLE::default();
-            let mut handle = BCRYPT_KEY_HANDLE::default();
-            unsafe {
-                BCryptOpenAlgorithmProvider(
-                    &mut algorithm,
-                    BCRYPT_AES_ALGORITHM,
-                    None,
-                    BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-                )
-                .ok()?;
-                let mode: Vec<u8> = BCRYPT_CHAIN_MODE_ECB
-                    .as_wide()
-                    .iter()
-                    .chain([&0])
-                    .flat_map(|c| c.to_le_bytes())
-                    .collect();
-                let aes = Self {
-                    algorithm,
-                    key: BCRYPT_KEY_HANDLE::default(),
-                };
-                BCryptSetProperty(BCRYPT_HANDLE(algorithm.0), BCRYPT_CHAINING_MODE, &mode, 0).ok()?;
-                BCryptGenerateSymmetricKey(algorithm, &mut handle, None, key, 0).ok()?;
-                Ok(Self { key: handle, ..aes })
-            }
+impl Aes {
+    pub(crate) fn new(key: &[u8]) -> Result<Self> {
+        if ![16, 24, 32].contains(&key.len()) {
+            bail!("an AES key is 16, 24 or 32 bytes");
         }
-
-        /// Encrypts whole blocks in place.
-        pub(crate) fn encrypt(&self, blocks: &mut [u8]) {
-            debug_assert!(blocks.len().is_multiple_of(16));
-            let input = blocks.to_vec();
-            let mut written = 0u32;
-            unsafe {
-                let _ = BCryptEncrypt(
-                    self.key,
-                    Some(&input),
-                    None,
-                    None,
-                    Some(blocks),
-                    &mut written,
-                    BCRYPT_FLAGS(0),
-                );
-            }
-        }
-
-        pub(crate) fn decrypt(&self, blocks: &mut [u8]) {
-            debug_assert!(blocks.len().is_multiple_of(16));
-            let input = blocks.to_vec();
-            let mut written = 0u32;
-            unsafe {
-                let _ = BCryptDecrypt(
-                    self.key,
-                    Some(&input),
-                    None,
-                    None,
-                    Some(blocks),
-                    &mut written,
-                    BCRYPT_FLAGS(0),
-                );
-            }
+        let mut algorithm = BCRYPT_ALG_HANDLE::default();
+        let mut handle = BCRYPT_KEY_HANDLE::default();
+        unsafe {
+            BCryptOpenAlgorithmProvider(
+                &mut algorithm,
+                BCRYPT_AES_ALGORITHM,
+                None,
+                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+            )
+            .ok()?;
+            let mode: Vec<u8> = BCRYPT_CHAIN_MODE_ECB
+                .as_wide()
+                .iter()
+                .chain([&0])
+                .flat_map(|c| c.to_le_bytes())
+                .collect();
+            let aes = Self {
+                algorithm,
+                key: BCRYPT_KEY_HANDLE::default(),
+            };
+            BCryptSetProperty(BCRYPT_HANDLE(algorithm.0), BCRYPT_CHAINING_MODE, &mode, 0).ok()?;
+            BCryptGenerateSymmetricKey(algorithm, &mut handle, None, key, 0).ok()?;
+            Ok(Self { key: handle, ..aes })
         }
     }
 
-    impl Drop for Aes {
-        fn drop(&mut self) {
-            unsafe {
-                if !self.key.is_invalid() {
-                    let _ = BCryptDestroyKey(self.key);
-                }
-                let _ = BCryptCloseAlgorithmProvider(self.algorithm, 0);
-            }
+    /// Encrypts whole blocks in place.
+    pub(crate) fn encrypt(&self, blocks: &mut [u8]) {
+        debug_assert!(blocks.len().is_multiple_of(16));
+        let input = blocks.to_vec();
+        let mut written = 0u32;
+        unsafe {
+            let _ = BCryptEncrypt(
+                self.key,
+                Some(&input),
+                None,
+                None,
+                Some(blocks),
+                &mut written,
+                BCRYPT_FLAGS(0),
+            );
+        }
+    }
+
+    pub(crate) fn decrypt(&self, blocks: &mut [u8]) {
+        debug_assert!(blocks.len().is_multiple_of(16));
+        let input = blocks.to_vec();
+        let mut written = 0u32;
+        unsafe {
+            let _ = BCryptDecrypt(
+                self.key,
+                Some(&input),
+                None,
+                None,
+                Some(blocks),
+                &mut written,
+                BCRYPT_FLAGS(0),
+            );
         }
     }
 }
 
-#[cfg(target_os = "macos")]
-mod aes {
-    use anyhow::{Result, bail};
-
-    const ENCRYPT: u32 = 0;
-    const DECRYPT: u32 = 1;
-    const AES: u32 = 0;
-    const ECB: u32 = 2;
-
-    // CommonCrypto, part of the system library every program is linked with.
-    unsafe extern "C" {
-        fn CCCrypt(
-            operation: u32,
-            algorithm: u32,
-            options: u32,
-            key: *const u8,
-            key_len: usize,
-            iv: *const u8,
-            input: *const u8,
-            input_len: usize,
-            output: *mut u8,
-            output_room: usize,
-            output_len: *mut usize,
-        ) -> i32;
-    }
-
-    /// One AES key, for single blocks (ECB): counter mode and key wrapping are built on it.
-    pub(crate) struct Aes {
-        key: Vec<u8>,
-    }
-
-    impl Aes {
-        pub(crate) fn new(key: &[u8]) -> Result<Self> {
-            if ![16, 24, 32].contains(&key.len()) {
-                bail!("an AES key is 16, 24 or 32 bytes");
+impl Drop for Aes {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.key.is_invalid() {
+                let _ = BCryptDestroyKey(self.key);
             }
-            Ok(Self { key: key.to_vec() })
-        }
-
-        fn run(&self, operation: u32, blocks: &mut [u8]) {
-            debug_assert!(blocks.len().is_multiple_of(16));
-            let mut written = 0usize;
-            // In place, which CommonCrypto allows. With a key of a right length over whole
-            // blocks it has nothing to fail on.
-            unsafe {
-                CCCrypt(
-                    operation,
-                    AES,
-                    ECB,
-                    self.key.as_ptr(),
-                    self.key.len(),
-                    std::ptr::null(),
-                    blocks.as_ptr(),
-                    blocks.len(),
-                    blocks.as_mut_ptr(),
-                    blocks.len(),
-                    &mut written,
-                );
-            }
-        }
-
-        /// Encrypts whole blocks in place.
-        pub(crate) fn encrypt(&self, blocks: &mut [u8]) {
-            self.run(ENCRYPT, blocks);
-        }
-
-        pub(crate) fn decrypt(&self, blocks: &mut [u8]) {
-            self.run(DECRYPT, blocks);
+            let _ = BCryptCloseAlgorithmProvider(self.algorithm, 0);
         }
     }
 }
-
-pub(crate) use aes::Aes;
 
 /// PBKDF2 with HMAC-SHA1 (RFC 8018).
 pub(crate) fn pbkdf2_sha1(password: &[u8], salt: &[u8], rounds: u32, len: usize) -> Vec<u8> {

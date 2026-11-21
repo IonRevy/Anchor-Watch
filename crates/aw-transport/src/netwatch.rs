@@ -65,31 +65,13 @@ impl Clocks {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     pub fn now() -> Self {
-        #[repr(C)]
-        struct Timespec {
-            seconds: i64,
-            nanoseconds: i64,
-        }
-        /// Since the Mac started, counting through sleep.
-        const CLOCK_MONOTONIC: u32 = 6;
-        /// Since the Mac started, not counting sleep.
-        const CLOCK_UPTIME_RAW: u32 = 8;
-        unsafe extern "C" {
-            fn clock_gettime(clock: u32, time: *mut Timespec) -> i32;
-        }
-        let read = |clock| {
-            let mut time = Timespec { seconds: 0, nanoseconds: 0 };
-            // SAFETY: it takes no input but the pointer to `time`, which is valid.
-            let ok = unsafe { clock_gettime(clock, &mut time) } == 0;
-            ok.then(|| Duration::new(time.seconds.max(0) as u64, time.nanoseconds.clamp(0, 999_999_999) as u32))
-        };
-        let total = read(CLOCK_MONOTONIC).unwrap_or_default();
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        let since = START.get_or_init(std::time::Instant::now).elapsed();
         Self {
-            total,
-            // Without the second clock nothing can be told of sleep: as if there was none.
-            awake: read(CLOCK_UPTIME_RAW).unwrap_or(total),
+            total: since,
+            awake: since,
         }
     }
 }

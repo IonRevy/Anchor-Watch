@@ -91,6 +91,17 @@ pub(crate) fn subscribers(link: &Link, who: &Who) -> Result<u64> {
         .context("Twitch gave no subscriber count")
 }
 
+/// How many are watching the channel's stream now; None while it is not live.
+pub(crate) fn viewers(link: &Link, who: &Who) -> Result<Option<u64>> {
+    let url = format!(
+        "{}/helix/streams?user_id={}",
+        link.hub.hosts.twitch_api,
+        encode(&who.id)
+    );
+    let v = link.ask("GET", &url, None, "count the viewers")?;
+    Ok(v.pointer("/data/0/viewer_count").and_then(Value::as_u64))
+}
+
 /// The event kinds asked for: type, version, and which condition fields name the
 /// channel. A kind Twitch refuses (a scope the sign-in does not have) is left out and
 /// the rest still work.

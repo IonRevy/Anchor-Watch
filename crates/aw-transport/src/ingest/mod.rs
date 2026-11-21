@@ -542,7 +542,6 @@ pub(crate) fn bind_udp(ip: IpAddr, port: u16) -> std::io::Result<UdpSocket> {
 
 /// A keyframe arrives as hundreds of datagrams at once, more than Windows' default 64 KB
 /// receive buffer holds; 4 MB holds a couple of seconds of a camera's stream.
-#[cfg(windows)]
 fn grow_receive_buffer(socket: &UdpSocket) {
     use std::os::windows::io::AsRawSocket;
     use windows::Win32::Networking::WinSock::{SO_RCVBUF, SOCKET, SOL_SOCKET, setsockopt};
@@ -555,22 +554,6 @@ fn grow_receive_buffer(socket: &UdpSocket) {
             SO_RCVBUF,
             Some(&size.to_ne_bytes()),
         );
-    }
-}
-
-/// As on Windows; macOS' default is larger than Windows' but no match for a keyframe.
-#[cfg(target_os = "macos")]
-fn grow_receive_buffer(socket: &UdpSocket) {
-    use std::os::fd::AsRawFd;
-    const SOL_SOCKET: i32 = 0xffff;
-    const SO_RCVBUF: i32 = 0x1002;
-    unsafe extern "C" {
-        fn setsockopt(socket: i32, level: i32, name: i32, value: *const std::ffi::c_void, len: u32) -> i32;
-    }
-    let size: i32 = 4 << 20;
-    // Best effort: the default still works, with more loss in bursts.
-    unsafe {
-        setsockopt(socket.as_raw_fd(), SOL_SOCKET, SO_RCVBUF, (&raw const size).cast(), 4);
     }
 }
 

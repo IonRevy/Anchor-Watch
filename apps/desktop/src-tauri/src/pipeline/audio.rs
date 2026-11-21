@@ -58,15 +58,21 @@ pub enum TrackEvent {
     Failed(String),
 }
 
-/// The microphone is muted in the voice channel (or its owner is deafened). Mute is the
-/// one thing voice shares and the Studio have in common: every microphone capture is
-/// silent for as long, so nothing said while muted is in a stream, a recording or a clip.
+/// The microphone is muted (or its owner is deafened): a voice share's microphone
+/// capture is silent for as long, so nothing said while muted is in a stream or a clip.
 pub static MIC_MUTED: AtomicBool = AtomicBool::new(false);
 
-/// Says whether the call's microphone is muted now; false again when the call is left.
+/// The same for the Studio's microphone captures. It follows the mute while the two are
+/// linked (Settings, Studio, Audio) and stays false while they are not: the Studio's
+/// audience then goes on hearing someone who muted for the voice channel only.
+pub static STUDIO_MIC_MUTED: AtomicBool = AtomicBool::new(false);
+
+/// Says whether the microphone is muted now: for voice shares (`muted`) and for the
+/// Studio (`studio`).
 #[tauri::command]
-pub fn set_mic_muted(muted: bool) {
+pub fn set_mic_muted(muted: bool, studio: bool) {
     MIC_MUTED.store(muted, Ordering::Relaxed);
+    STUDIO_MIC_MUTED.store(studio, Ordering::Relaxed);
 }
 
 /// One source captured on a thread of its own until dropped.
@@ -77,11 +83,13 @@ pub struct Capture {
 
 impl Capture {
     /// `resolve` says what to capture; setting `recheck` asks it again at once rather
-    /// than at the next scheduled look; `on` gets everything, on the capture thread.
+    /// than at the next scheduled look; a microphone is silent while `muted` is set
+    /// (`MIC_MUTED` or `STUDIO_MIC_MUTED`); `on` gets everything, on the capture thread.
     pub fn start(
         name: &str,
         resolve: impl Fn() -> Resolved + Send + 'static,
         recheck: Arc<AtomicBool>,
+        muted: &'static AtomicBool,
         mut on: impl FnMut(Heard) + Send + 'static,
     ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -125,7 +133,7 @@ impl Capture {
                                 if std::mem::take(&mut first) {
                                     on(Heard::Capturing);
                                 }
-                                if microphone && MIC_MUTED.load(Ordering::Relaxed) {
+                                if microphone && muted.load(Ordering::Relaxed) {
                                     packet.samples.fill(0.0);
                                 }
                                 on(Heard::Packet(packet));
@@ -418,7 +426,7 @@ impl AudioTrack {
         let mut window = LevelWindow::new(CHANNELS as usize, METER_WINDOW_FRAMES);
         let mut encoder = TrackEncoder::new();
         let recheck = controls.recheck.clone();
-        let capture = Capture::start(name, resolve, recheck, move |heard| {
+        let capture = Capture::start(name, resolve, recheck, &MIC_MUTED, move |heard| {
             let mut packet = match heard {
                 Heard::Packet(packet) => packet,
                 Heard::Capturing => return on_event(TrackEvent::Capturing),

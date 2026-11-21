@@ -10,6 +10,11 @@
    *   scene. Switch sends the program's picture off to the left while the next one takes
    *   its place, and the bar in Scenes flashes until it is there. Clicking the picked
    *   scene again, or the one on the program, lets it go the way it came.
+   * - Along the preview's top: its own options at the left (hidden, size, frame rate), the
+   *   scene's name in the middle (with the next one's after an arrow while two show), and
+   *   an arrow at the right that puts the preview away: the panel closes upward into a bar
+   *   named Preview, and a panel takes its room. That panel, and the Studio's one at the
+   *   window's left, are where the Studio's widgets are arranged (StudioWidgets).
    * - The bar between the preview and the panels is dragged to give either more room.
    * - Scenes: their names. The one on the program has a bar at the panel's left edge.
    *   Click one to put it on the program, double-click to rename it.
@@ -32,11 +37,13 @@
   import type { StudioAudioSource } from '../../lib/studioAudio';
   import { nextSceneSnapshot } from '../../lib/studioScene';
   import { MAX_NAME, studio, type Layer, type Scene } from '../../lib/studioState.svelte';
+  import { closeView } from '../../lib/webWidgets.svelte';
   import Icon from '../Icon.svelte';
   import AddSource from './AddSource.svelte';
   import CanvasEditor from './CanvasEditor.svelte';
   import EffectsWindow from './EffectsWindow.svelte';
   import Fader from './Fader.svelte';
+  import StudioWidgets from './StudioWidgets.svelte';
 
   /** How long the panels take to rise; the window's other parts move with them (App). */
   const RISE = { duration: 260, easing: cubicOut };
@@ -44,12 +51,25 @@
   /** How long a switch takes; the styles' `--switch-ms` is the same. */
   const SWITCH_MS = 380;
   const DECK_KEY = 'aw.studio.deck';
+  const FOLDED_KEY = 'aw.studio.previewFolded';
 
   let canvas: HTMLCanvasElement | undefined = $state();
   /** The program's picture as it was when a switch began, shown while it leaves. */
   let frozen: HTMLCanvasElement | undefined = $state();
   let root: HTMLElement | undefined = $state();
   let adding = $state(false);
+  /** The preview is put away: a bar along the top, with the widgets' panel under it. */
+  let folded = $state(localStorage.getItem(FOLDED_KEY) === '1');
+
+  function fold() {
+    folded = !folded;
+    studio.selected = null;
+    try {
+      localStorage.setItem(FOLDED_KEY, folded ? '1' : '0');
+    } catch {
+      // Not kept between runs.
+    }
+  }
 
   // ---- The next scene beside the program
 
@@ -142,15 +162,7 @@
   let renaming = $state<number | null>(null);
   let renameText = $state('');
 
-  const streaming = $derived(studio.streaming);
-  const recording = $derived(studio.recording);
-  const output = $derived(studio.output);
-
   const meter = (db: number | undefined) => (db === undefined ? 0 : Math.max(0, Math.min(1, (db + 60) / 60)));
-  const elapsed = (ms: number) => {
-    const s = Math.max(0, Math.floor((studio.now - ms) / 1000));
-    return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-  };
   const sourceIcon = (s: SourceRef) => (s.kind === 'display' ? 'monitor' : s.kind === 'window' ? 'gamepad' : s.kind === 'camera' ? 'video' : s.kind === 'helper' ? 'sticker' : 'rss');
   const audioIcon = (s: StudioAudioSource) => (s.kind === 'input' ? 'mic' : s.kind === 'desktop' ? 'monitor' : 'music');
 
@@ -217,13 +229,15 @@
   });
   onDestroy(() => {
     studio.close();
+    // The web widgets' pages are the Studio's: they close with it.
+    void closeView();
     if (nextPicture) URL.revokeObjectURL(nextPicture);
   });
 </script>
 
 <div class="studio" bind:this={root}>
-  <div class="program" class:two class:leaving class:still>
-    <div class="views">
+  <div class="program" class:two class:leaving class:still class:folded>
+    <div class="views" inert={folded}>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="view live" onpointerdown={() => (studio.selected = null)}>
         <div class="fit" style:--ratio={ratio}>
@@ -246,17 +260,10 @@
         </div>
       </div>
     </div>
-    <!-- The names belong to the panel, not to the pictures: when the scenes switch, the
-         pictures slide and the name is simply the new one. -->
-    <div class="badges">
-      <span class="badge name">{studio.active.name}</span>
-      {#if streaming}<span class="badge live">LIVE{output?.state === 'sending' ? ` · ${(output.kbps / 1000).toFixed(1)} Mbit/s` : output ? ` · ${output.state}` : ''}</span>{/if}
-      {#if recording}<span class="badge rec">{recording.mode === 'cached' ? 'REPLAY' : 'REC'} {elapsed(recording.startedMs)}</span>{/if}
-    </div>
-    {#if two}<div class="badges second"><span class="badge name">{side?.name ?? ''}</span></div>{/if}
+    <div class="head">
     <!-- The preview's own options: it is a smaller, slower picture than the program,
          made apart from it, so the Studio open and idle costs little. -->
-    <div class="pv" role="group" aria-label="Preview">
+    <div class="pv" role="group" aria-label="Preview" inert={folded}>
       <button class:on={studio.preview.hidden} aria-pressed={studio.preview.hidden} aria-label={studio.preview.hidden ? 'Show the preview' : 'Hide the preview'} onclick={() => studio.setPreview({ hidden: !studio.preview.hidden })}><Icon name={studio.preview.hidden ? 'eye-off' : 'eye'} size={14} /></button>
       <span class="gap"></span>
       {#each [[1, 'Full'], [2, '1/2'], [4, '1/4']] as const as [divide, label] (divide)}
@@ -267,7 +274,24 @@
         <button class:on={studio.preview.fps === fps} disabled={studio.preview.hidden} aria-pressed={studio.preview.fps === fps} aria-label="Preview at {fps} pictures a second" onclick={() => studio.setPreview({ fps })}>{fps}</button>
       {/each}
     </div>
-    <button class="btn primary switch" tabindex={two ? 0 : -1} onclick={switchScene}>Switch</button>
+    <!-- The names belong to the panel, not to the pictures: when the scenes switch, the
+         pictures slide and the name is simply the new one. -->
+    <div class="names">
+      {#if folded}
+        <span class="sname">Preview</span>
+      {:else}
+        <span class="sname">{studio.active.name}</span>
+        {#if two && side}<Icon name="chevron-right" size={14} /><span class="sname">{side.name}</span>{/if}
+      {/if}
+    </div>
+    <button class="fold" aria-expanded={!folded} aria-label={folded ? 'Show the preview panel' : 'Hide the preview panel'} onclick={fold}><Icon name={folded ? 'chevron-down' : 'chevron-up'} size={18} /></button>
+    </div>
+    <button class="btn primary switch" tabindex={two && !folded ? 0 : -1} onclick={switchScene}>Switch</button>
+  </div>
+
+  <!-- Under the preview's bar while it is put away: the second panel for the Studio's widgets. -->
+  <div class="spare" class:open={folded} inert={!folded}>
+    <section><StudioWidgets panel="middle" /></section>
   </div>
 
   <div class="deck" style:height="{deck}px" transition:slide|global={RISE}>
@@ -359,14 +383,46 @@
      scene picked it holds two pictures: the program's, the arrow, the next scene's. */
   .program {
     --switch-ms: 380ms;
+    --fold-ms: 260ms;
     --ease: cubic-bezier(0.33, 1, 0.68, 1);
+    /* What is between the picture and everything round it, and between the top row and
+       the panel's edges. */
+    --space: 18px;
+    /* The top row: the preview's options, the scene's name, the arrow. */
+    --row: 26px;
+    /* The panel put away: the top row with half the space over and under it. */
+    --bar: calc(var(--row) + var(--space));
     position: relative;
-    flex: 1;
+    flex: 1 1 var(--bar);
     min-height: 120px;
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
     overflow: hidden;
+    transition:
+      flex-grow var(--fold-ms) var(--ease),
+      min-height var(--fold-ms) var(--ease);
+  }
+  /* Put away: it closes upward into its top row, and the widgets' panel takes the room. */
+  .program.folded {
+    flex-grow: 0;
+    min-height: calc(var(--bar) + 2 * var(--border-w));
+  }
+  .spare {
+    flex: 0 1 0px;
+    min-height: 0;
+    margin-top: 0;
+    overflow: hidden;
+    transition:
+      flex-grow 260ms cubic-bezier(0.33, 1, 0.68, 1),
+      margin-top 260ms cubic-bezier(0.33, 1, 0.68, 1);
+  }
+  .spare.open {
+    flex-grow: 1;
+    margin-top: var(--gap);
+  }
+  .spare section {
+    height: 100%;
   }
   .views {
     position: absolute;
@@ -376,7 +432,11 @@
     padding-bottom: 0;
     transition:
       grid-template-columns var(--switch-ms) var(--ease),
-      padding-bottom var(--switch-ms) var(--ease);
+      padding-bottom var(--switch-ms) var(--ease),
+      opacity var(--fold-ms) ease;
+  }
+  .folded .views {
+    opacity: 0;
   }
   /* Two pictures: the program's makes room, and the Switch button has room under them. */
   .two .views {
@@ -394,19 +454,19 @@
   .still .switch {
     transition: none;
   }
+  /* No padding of its own: a column that closes to nothing must take no room at all,
+     or the picture beside it is pushed off the middle. */
   .view {
     position: relative;
     min-width: 0;
     min-height: 0;
-    /* Room for a source's handles at the canvas's edges, and the one that turns it. */
-    padding: 34px 18px 18px;
     overflow: hidden;
   }
-  /* The room the canvas has; it is as large as fits, in the middle. */
+  /* The room the canvas has: the same space from the top row and from the panel's other
+     edges (a source's handles reach into it). It is as large as fits, in the middle. */
   .fit {
-    position: relative;
-    width: 100%;
-    height: 100%;
+    position: absolute;
+    inset: calc(var(--row) + 2 * var(--space)) var(--space) var(--space);
     container-type: size;
     display: flex;
     align-items: center;
@@ -433,6 +493,8 @@
     flex: none;
     width: min(100cqw, 100cqh * var(--ratio));
     aspect-ratio: var(--ratio);
+    /* Rounded as a button is. */
+    border-radius: var(--r-sm);
     background: #000;
     overflow: hidden;
   }
@@ -487,20 +549,69 @@
     color: var(--c-subtle);
     pointer-events: none;
   }
-  .badges {
+  /* The top row: the options at the left, the name in the middle of the panel, the
+     arrow at the right. Put away, it is all there is, in the middle of the bar. */
+  .head {
     position: absolute;
-    top: 8px;
-    left: 10px;
+    top: var(--space);
+    left: var(--space);
+    right: var(--space);
+    height: var(--row);
+    display: grid;
+    grid-template-columns: 1fr minmax(0, auto) 1fr;
+    /* A side never narrower than what is in it: in a narrow panel the name gives way, not the options. */
+    align-items: center;
+    gap: 10px;
+    pointer-events: none;
+    transition: top var(--fold-ms) var(--ease);
+  }
+  .head > * {
+    pointer-events: auto;
+  }
+  .folded .head {
+    top: calc(var(--space) / 2);
+  }
+  .names {
+    grid-column: 2;
     display: flex;
+    align-items: center;
     gap: 6px;
-    white-space: nowrap;
+    min-width: 0;
+    color: var(--c-subtle);
     pointer-events: none;
   }
-  /* The preview's options, at the panel's bottom left. */
+  .sname {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--c-text);
+  }
+  .folded .sname {
+    color: var(--c-subtle);
+  }
+  /* Puts the preview away, or brings it back. */
+  .fold {
+    grid-column: 3;
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: var(--row);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: var(--c-overlay);
+    color: var(--c-subtle);
+  }
+  .fold:hover {
+    color: var(--c-text);
+  }
+  /* The preview's options, at the panel's top left. */
   .pv {
-    position: absolute;
-    left: 10px;
-    bottom: 8px;
+    grid-column: 1;
+    justify-self: start;
     display: flex;
     align-items: center;
     gap: 2px;
@@ -508,6 +619,16 @@
     border-radius: var(--r-sm);
     background: var(--c-overlay);
     font-size: var(--fs-sm);
+    transition:
+      opacity var(--fold-ms) ease,
+      visibility 0s;
+  }
+  .folded .pv {
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity var(--fold-ms) ease,
+      visibility 0s var(--fold-ms);
   }
   .pv button {
     display: inline-flex;
@@ -541,34 +662,11 @@
     margin: 3px 5px;
     background: var(--border);
   }
-  /* Over the second picture's top left corner: the right half, past the arrow. */
-  .badges.second {
-    left: calc(50% + 32px);
-  }
-  .badge {
-    padding: 3px 8px;
-    border-radius: var(--r-sm);
-    background: var(--c-overlay);
-    font-size: var(--fs-sm);
-  }
-  .badge:empty {
-    display: none;
-  }
-  /* A scene's name is just its name: no box round it. */
-  .badge.name {
-    padding: 3px 0;
-    background: none;
-  }
-  .badge.live {
-    background: var(--c-love);
-    color: var(--c-base);
-    font-weight: 600;
-  }
-  .badge.rec {
-    box-shadow: inset 0 0 0 var(--border-w) var(--c-love);
-    color: var(--c-love);
-  }
   @media (prefers-reduced-motion: reduce) {
+    .program,
+    .spare,
+    .head,
+    .pv,
     .views,
     .fit,
     .mid,

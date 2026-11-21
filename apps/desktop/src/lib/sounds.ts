@@ -326,6 +326,8 @@ const MAX_DECODED = 96;
 class BitePlayer {
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  /** What every button heard in the voice channel goes through: the board's own volume. */
+  private board: GainNode | null = null;
   private decoded = new Map<string, Promise<AudioBuffer>>();
   /** What plays now, and whose button each is (a node ID). */
   private playing = new Map<AudioBufferSourceNode, string | null>();
@@ -340,6 +342,9 @@ class BitePlayer {
       this.context = new AudioContext();
       this.master = this.context.createGain();
       this.master.connect(this.context.destination);
+      this.board = this.context.createGain();
+      this.board.gain.value = boardVolume();
+      this.board.connect(this.master);
     }
     if (this.context.state === 'suspended') void this.context.resume();
     return this.context;
@@ -373,15 +378,19 @@ class BitePlayer {
     return this.playing.size >= MAX_PLAYING;
   }
 
-  /** Plays a decoded bite at `gain` (0–2). Null when 4 already play. `owner`: whose button it is. */
-  play(buffer: AudioBuffer, gain: number, options: { from?: number; seconds?: number; onended?: () => void; owner?: string } = {}): AudioBufferSourceNode | null {
+  /**
+   * Plays a decoded bite at `gain` (0–2). Null when 4 already play. `owner`: whose button
+   * it is. `inCall`: it is a button played in the voice channel (ours or a friend's), so
+   * the board's volume is on top; one heard while it is made or edited is not.
+   */
+  play(buffer: AudioBuffer, gain: number, options: { from?: number; seconds?: number; onended?: () => void; owner?: string; inCall?: boolean } = {}): AudioBufferSourceNode | null {
     if (this.busy) return null;
     const ctx = this.ctx();
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     const level = ctx.createGain();
     level.gain.value = Math.min(MAX_GAIN, Math.max(0, gain));
-    source.connect(level).connect(this.master as GainNode);
+    source.connect(level).connect((options.inCall ? this.board : this.master) as GainNode);
     this.playing.set(source, options.owner ?? null);
     source.onended = () => {
       this.playing.delete(source);
@@ -398,6 +407,11 @@ class BitePlayer {
     } catch {
       // It had ended already.
     }
+  }
+
+  /** The board's volume changed: what plays now follows it. */
+  setBoard(volume: number) {
+    if (this.board) this.board.gain.value = volume;
   }
 
   /** Stops everything that plays (this user left the voice channel), or only `owner`'s buttons. */
@@ -437,6 +451,7 @@ export async function playOwn(bite: OwnBite, onended?: () => void): Promise<Audi
   const done = sounding.started(sounding.me, bite.icon, () => sounding.own(bite));
   const source = player.play(buffer, bite.gain, {
     owner: sounding.me,
+    inCall: true,
     onended: () => {
       done();
       onended?.();
@@ -498,6 +513,28 @@ export function peaks(buffer: AudioBuffer, columns: number): Float32Array {
     }
   }
   return out;
+}
+
+const BOARD_KEY = 'aw.soundBoardVolume';
+
+/**
+ * How loud the buttons heard in the voice channel are on this PC, 0 to 2 (200%): this
+ * user's own and everyone else's, on top of each button's level. Not what a button
+ * sounds like while it is made or edited, and not what the others hear.
+ */
+export function boardVolume(): number {
+  const kept = Number(localStorage.getItem(BOARD_KEY) ?? 1);
+  return kept >= 0 && kept <= MAX_GAIN ? kept : 1;
+}
+
+export function setBoardVolume(volume: number) {
+  const v = Math.min(MAX_GAIN, Math.max(0, volume));
+  player.setBoard(v);
+  try {
+    localStorage.setItem(BOARD_KEY, String(v));
+  } catch {
+    // Not kept between runs.
+  }
 }
 
 const LEVELS_KEY = 'aw.friendSoundLevels';

@@ -1,5 +1,5 @@
 // Plugins: extra parts of the app that are off until turned on in Settings › System ›
-// Plugins. The Stream Studio is built in, and which built-in parts are on is kept in
+// Plugins. The Stream Studio and Web Widgets are built in, and which built-in parts are on is kept in
 // this page's storage. Installed plugins (`.awp` files) are the back end's
 // (`plugins.rs`): it reads them, keeps whether each is on and the values of its
 // variables, and runs the check each carries for what it needs on this PC. Checks run
@@ -9,14 +9,14 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 
 const KEY = 'aw.plugins';
 
-export type BuiltInId = 'studio';
+export type BuiltInId = 'studio' | 'web-widgets';
 
 export interface BuiltIn {
   id: BuiltInId;
   name: string;
   what: string;
-  /** Where its settings are, for its window: a built-in part has its own place in Settings. */
-  settingsAt: string;
+  /** Where its settings are, for its window, when they have a place of their own in Settings; without it they are in the window itself. */
+  settingsAt?: string;
 }
 
 export const BUILT_IN: BuiltIn[] = [
@@ -25,6 +25,11 @@ export const BUILT_IN: BuiltIn[] = [
     name: 'Stream Studio',
     what: 'Scenes, sources and an audio mixer for streaming to Twitch, YouTube or Kick, and for recording. Adds the Studio panel under the member list and the Studio tab here in Settings.',
     settingsAt: 'Its settings are in Settings › Studio, which is there while it is on.',
+  },
+  {
+    id: 'web-widgets',
+    name: 'Web Widgets',
+    what: 'Shows web pages as widgets in the Studio’s panels: the pop-out pages of a streaming service’s dashboard (stream info, quick actions, the activity feed, the ad manager), or any other page with an https address. Make them in its settings.',
   },
 ];
 

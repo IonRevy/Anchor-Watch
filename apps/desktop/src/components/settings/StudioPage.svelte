@@ -314,6 +314,8 @@
     {/if}
     <div class="toggle"><Switch checked={config.snap} label="Canvas snapping" onchange={(on) => change((c) => ({ ...c, snap: on }))} /><span>Canvas snapping</span></div>
   {:else if section === 'audio'}
+    <!-- Off: muting in the voice chat leaves the Studio's microphone as it is. -->
+    <div class="toggle"><Switch checked={app.linkMute} label="Link voice chat mute to the Studio microphone" onchange={(on) => app.setLinkMute(on)} /><span>Link voice chat mute to the Studio microphone</span></div>
     <div class="toggle"><Switch checked={studio.saved.sceneAudio} label="Use unique per scene audio sources" onchange={(on) => void studio.setSceneAudio(on)} /><span>Use unique per scene audio sources</span></div>
     <div class="sources">
       {#each studio.audio as s (s.id)}

@@ -13,6 +13,7 @@
    */
   import { app } from '../../lib/app.svelte';
   import { gameShare } from '../../lib/gameShare.svelte';
+  import WebWidgetsSettings from './WebWidgetsSettings.svelte';
   import { BUILT_IN, plugins, type InstalledPlugin, type MissingDependency, type PluginPart, type PluginRole, type PluginSetting } from '../../lib/plugins.svelte';
   import { loadVoiceSettings } from '../../lib/rtc';
   import { shares } from '../../lib/plugin-share.svelte';
@@ -190,7 +191,8 @@
         <span class="tag">Built in</span>
       </header>
       <p class="muted">{appPart.what}</p>
-      <p>{appPart.settingsAt}</p>
+      {#if appPart.settingsAt}<p>{appPart.settingsAt}</p>{/if}
+      {#if appPart.id === 'web-widgets'}<WebWidgetsSettings />{/if}
       <p class="muted small">It is part of Anchor Watch, so it cannot be deleted; turn it off instead.</p>
       <div class="buttons">
         <span class="grow"></span>

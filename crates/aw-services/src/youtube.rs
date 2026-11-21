@@ -107,6 +107,28 @@ fn live_now(link: &Link) -> Result<Option<(String, String)>> {
         }))
 }
 
+/// How many are watching the broadcast that is on now; None while there is none, or
+/// while YouTube keeps the number to itself (the channel hides it). Two requests, of one
+/// unit of the day's allowance each: the broadcast, then its video's count.
+pub(crate) fn viewers(link: &Link) -> Result<Option<u64>> {
+    let url = api(
+        link.hub,
+        "liveBroadcasts?part=id&broadcastStatus=active&broadcastType=all&maxResults=1",
+    );
+    let video = text(&get(link, &url, "look for the broadcast")?, "/items/0/id");
+    if video.is_empty() {
+        return Ok(None);
+    }
+    let url = api(
+        link.hub,
+        &format!("videos?part=liveStreamingDetails&id={}", encode(&video)),
+    );
+    let v = get(link, &url, "count the viewers")?;
+    // A number sent as text.
+    Ok(v.pointer("/items/0/liveStreamingDetails/concurrentViewers")
+        .and_then(|n| n.as_str().and_then(|s| s.parse().ok()).or_else(|| n.as_u64())))
+}
+
 /// Reads chat while a broadcast is on; waits for one while none is.
 pub(crate) fn read(link: &Link, stop: &AtomicBool) -> Result<()> {
     while !stop.load(Ordering::Relaxed) {

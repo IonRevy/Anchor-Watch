@@ -8,7 +8,8 @@
    * their room, and puts the Studio where the chat was; closing it runs that backward.
    * The stage of the voice channel one is in stays for as long as the call does, shown or
    * not: what is watched there (pop-out players too) goes on playing while a chat or
-   * another group is open. The column edges can be dragged. A POP window (`?view=pop&sub=<n>`) loads this same page
+   * another group is open. The top bar's middle says how long the Studio has been live or
+   * recording. The column edges can be dragged. A POP window (`?view=pop&sub=<n>`) loads this same page
    * and shows only the player.
    */
   import { onDestroy, onMount, untrack } from 'svelte';
@@ -55,6 +56,8 @@
   import LiveChat from './components/studio/LiveChat.svelte';
   import StudioClip from './components/studio/StudioClip.svelte';
   import StudioLauncher from './components/studio/StudioLauncher.svelte';
+  import StudioTimers from './components/studio/StudioTimers.svelte';
+  import StudioWidgets from './components/studio/StudioWidgets.svelte';
   import StudioView from './components/studio/StudioView.svelte';
   import VoiceStage from './components/voice/VoiceStage.svelte';
   import Pop from './screens/Pop.svelte';
@@ -162,6 +165,7 @@
     if (view) return;
     await app.refresh();
     if (isTauri()) await uiReady();
+    await app.syncMute();
     if (app.me) offs.push(await startRtc(app.me.id, (peer, room) => app.mayConnect(peer, room)));
     voice.onlinks = () => app.linksChanged();
     voice.onspeaking = (ids) => (app.speaking = [...ids]);
@@ -221,19 +225,23 @@
   <Pop sub={popSub} />
 {:else}
   <div class="window">
-    <TitleBar />
+    <TitleBar>
+      {#snippet middle()}<StudioTimers />{/snippet}
+    </TitleBar>
     <main style:--left="{widths.left}px" style:--right="{widths.right}px" style:--studio-left="{widths.studio}px" class:no-members={!showRight} class:studio={app.studio} class:resizing>
       <GroupRail />
       <div class="left">
         {#if app.studio}
-          <!-- The Studio's own panel, with nothing in it yet. -->
-          <section class="blank" aria-label="Studio"></section>
+          <!-- The Studio's own panel: one of the two its widgets are arranged in (the other
+               is under the preview once that is put away). -->
+          <section class="blank"><StudioWidgets panel="left" /></section>
         {:else}
           <ChannelPanel />
         {/if}
       </div>
-      <!-- In a call, and in the Studio with or without one (mute, deafen and its settings). -->
-      {#if app.me?.voice || app.studio}
+      <!-- In a call. In the Studio without one only while the mute is the Studio's
+           microphone's too (Settings, Studio, Audio): otherwise there is nothing for it to do. -->
+      {#if app.me?.voice || (app.studio && app.linkMute)}
         <div class="call" bind:this={callPanel} transition:slide={RISE}>
           <CallWidget onshare={() => (share = 'screen')} ongame={() => (gamePicker = true)} oncamera={(only) => (only ? (camPreview = only) : (share = 'camera'))} />
         </div>
@@ -370,6 +378,9 @@
     flex: 1;
   }
   .blank {
+    display: flex;
+    min-height: 0;
+    overflow: hidden;
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);

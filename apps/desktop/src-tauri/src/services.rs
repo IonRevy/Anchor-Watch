@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use aw_services::Service;
 use aw_services::account::Secrets;
@@ -67,6 +68,8 @@ pub struct Services {
     signing: Mutex<BTreeMap<Service, Arc<AtomicBool>>>,
     cache: PathBuf,
     totals: Arc<Mutex<Totals>>,
+    /// How many were watching on each service when it was last asked, and when that was.
+    viewers: Mutex<BTreeMap<Service, (Instant, Option<u64>)>>,
 }
 
 /// A JSON file named by a development switch, read into `T`; `T`'s defaults without it.
@@ -172,6 +175,7 @@ impl Services {
             signing: Mutex::new(BTreeMap::new()),
             cache,
             totals,
+            viewers: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -218,6 +222,39 @@ fn fetch_pictures(event: &StreamEvent, cache: &std::path::Path) {
             }
         }
     });
+}
+
+/// How often a service is asked how many are watching, at most. YouTube less often:
+/// every time costs some of the day's allowance its chat needs too.
+fn viewers_every(service: Service) -> Duration {
+    Duration::from_secs(if service == Service::Youtube { 60 } else { 20 })
+}
+
+/// How many are watching the stream on `service` now. None while not signed in, not live
+/// there, or not told. The service is asked only when the last answer is old
+/// (`viewers_every`), and only when the page asks: nothing runs while no one looks.
+#[tauri::command]
+pub async fn stream_viewers(services: State<'_, Services>, service: Service) -> Result<Option<u64>, String> {
+    if let Some((at, count)) = services.viewers.lock().unwrap().get(&service)
+        && at.elapsed() < viewers_every(service)
+    {
+        return Ok(*count);
+    }
+    let hub = services.hub.clone();
+    let asked = tauri::async_runtime::spawn_blocking(move || hub.viewers(service))
+        .await
+        .map_err(|e| e.to_string())?;
+    // A request that failed is not made again at once either; what was known stays shown.
+    let mut kept = services.viewers.lock().unwrap();
+    let count = match asked {
+        Ok(count) => count,
+        Err(e) => {
+            eprintln!("viewers of {}: {e:#}", service.id());
+            kept.get(&service).and_then(|(_, count)| *count)
+        }
+    };
+    kept.insert(service, (Instant::now(), count));
+    Ok(count)
 }
 
 /// The stream's running totals: subscribers, and what came since the last reset.

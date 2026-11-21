@@ -3,7 +3,7 @@
 // each carries, and the recording and replay buffer. As everywhere, the calls also run in
 // a plain browser (`npm run dev`) with sample data.
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
-import { stopOutput, type TargetStatus } from './backend';
+import { setMockOutputs, stopOutput, type TargetStatus } from './backend';
 import type { EncoderChoice } from './encoders';
 import type { PlaybackControl, PlaybackView } from './group';
 import { SERVICE_NAME, services, type ServiceId } from './streamServices.svelte';
@@ -119,6 +119,8 @@ export type ProgramUse = 'stream' | 'record';
 export interface ProgramView {
   channel: number | null;
   uses: ProgramUse[];
+  /** When the stream that runs now began (ms since 1970); null while not live. */
+  liveMs: number | null;
   recording: { mode: RecordMode; startedMs: number; bytes: number } | null;
   version: number;
   /**
@@ -256,6 +258,7 @@ export async function setProgramChannel(channel: number | null): Promise<Program
 async function programBegin(what: ProgramUse): Promise<boolean> {
   if (!isTauri()) {
     if (!mock.program.uses.includes(what)) mock.program.uses.push(what);
+    if (what === 'stream') mock.program.liveMs = Date.now();
     return false;
   }
   return invoke<boolean>('program_begin', { what });
@@ -264,6 +267,7 @@ async function programBegin(what: ProgramUse): Promise<boolean> {
 async function programEnd(what: ProgramUse): Promise<void> {
   if (!isTauri()) {
     mock.program.uses = mock.program.uses.filter((u) => u !== what);
+    if (what === 'stream') mock.program.liveMs = null;
     return;
   }
   await invoke('program_end', { what });
@@ -293,7 +297,9 @@ export async function studioGoLive(config: StudioConfig, channel: number): Promi
   // Only the ids go: the back end has each place's address, and no key ever leaves it.
   const targets = on.map((t) => t.id);
   if (!isTauri()) {
-    return on.map((t) => ({ id: t.id, state: 'sending', protocol: serviceOf(t) ? 'rtmp' : protocolOf(t.url.trim()), server: serviceOf(t) ? t.name : t.url.replace(/^[a-z]+:\/\//i, '').split(/[/?]/)[0], framesSent: 0, framesDropped: 0, keyframeRequests: 0, kbps: config.stream.bitrateKbps }));
+    const sent: TargetStatus[] = on.map((t) => ({ id: t.id, state: 'sending', protocol: serviceOf(t) ? 'rtmp' : protocolOf(t.url.trim()), server: serviceOf(t) ? t.name : t.url.replace(/^[a-z]+:\/\//i, '').split(/[/?]/)[0], framesSent: 0, framesDropped: 0, keyframeRequests: 0, kbps: config.stream.bitrateKbps, fps: config.canvas.fps }));
+    setMockOutputs(sent);
+    return sent;
   }
   try {
     return await invoke<TargetStatus[]>('start_outputs', { request: { channel, targets } });
@@ -396,6 +402,6 @@ export async function setServiceKey(service: string, key: string | null): Promis
 
 const mock: { config: StudioConfig; program: ProgramView; keys: Record<string, boolean> } = {
   config: defaultStudioConfig(),
-  program: { channel: null, uses: [], recording: null, version: 0, unsavedRecording: null },
+  program: { channel: null, uses: [], liveMs: null, recording: null, version: 0, unsavedRecording: null },
   keys: { 'custom-1': false },
 };

@@ -997,6 +997,7 @@ pub async fn start_outputs(
                 frames_dropped: 0,
                 keyframe_requests: 0,
                 kbps: 0,
+                fps: 0.0,
             }),
         };
         let senders: Vec<Sender> = plans

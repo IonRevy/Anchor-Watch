@@ -19,9 +19,7 @@ mod external;
 #[cfg(windows)]
 mod automation;
 mod folders;
-#[cfg(windows)]
 mod clipboard;
-#[cfg(windows)]
 mod game;
 #[cfg(windows)]
 mod host;
@@ -39,7 +37,6 @@ mod popout;
 mod presets;
 #[cfg(windows)]
 mod program;
-#[cfg(windows)]
 mod reset;
 mod settings;
 #[cfg(windows)]
@@ -62,7 +59,6 @@ mod stickers;
 mod studio;
 #[cfg(windows)]
 mod studio_audio;
-#[cfg(windows)]
 mod themes;
 #[cfg(windows)]
 mod tracks;
@@ -70,6 +66,8 @@ mod tracks;
 mod transition;
 #[cfg(windows)]
 mod tunnel;
+#[cfg(windows)]
+mod webwidgets;
 #[cfg(windows)]
 mod watch;
 
@@ -87,7 +85,7 @@ fn ui_ready() {
     // A page that starts (or starts again) is in no call: the mute it may have left on
     // the stream's microphone tracks goes with it.
     #[cfg(windows)]
-    pipeline::audio::set_mic_muted(false);
+    pipeline::audio::set_mic_muted(false, false);
 }
 
 /// Links the app may open in the browser (the About tab's).
@@ -116,9 +114,7 @@ fn open_link(url: String) -> Result<(), String> {
     if !LINKS.contains(&url.as_str()) {
         return Err("That is not a link the app opens.".into());
     }
-    // The system's own opener: Explorer on Windows, `open` on a Mac.
-    let opener = if cfg!(windows) { "explorer.exe" } else { "open" };
-    std::process::Command::new(opener)
+    std::process::Command::new("explorer.exe")
         .arg(&url)
         .spawn()
         .map(drop)
@@ -141,9 +137,9 @@ fn main() {
     // Settings open before any command runs: the host's state starts from them.
     let builder = tauri::Builder::default().setup(|app| {
         let settings = Settings::open(app.handle());
+        tracks::apply_capture_outline(&settings);
         #[cfg(windows)]
         {
-            tracks::apply_capture_outline(&settings);
             program::init(&settings);
             camera_controls::init(&settings);
             tracks::init(&settings);
@@ -294,6 +290,10 @@ fn main() {
             scene::save_table,
             transition::pick_transition_cover,
             transition::transition_cover,
+            webwidgets::web_widget_show,
+            webwidgets::web_widget_hide,
+            webwidgets::web_widget_reload,
+            webwidgets::web_widget_close,
             program::service_keys,
             program::set_service_key,
             services::services_status,
@@ -308,6 +308,7 @@ fn main() {
             services::kick_room,
             services::stream_image,
             services::stream_totals,
+            services::stream_viewers,
             services::reset_stream_totals,
             plugins::set_part_texts,
             studio::list_cameras,
@@ -384,7 +385,7 @@ fn main() {
             social::set_relay_cap,
             social::file_limit,
             social::set_file_limit,
-            social::save_file_copy,
+            social::save_file_as,
             social::ice_servers,
             social::waiting_messages,
             social::revoke_invite,

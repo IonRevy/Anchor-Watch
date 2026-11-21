@@ -15,7 +15,8 @@ aw-db = { path = "../../../crates/aw-db" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The asset protocol lets the clip library play clip files, and only those (clips.rs).
-tauri = { version = "2", features = ["protocol-asset"] }
+# `unstable`: more than one web view in a window (the Web Widgets plugin's pages).
+tauri = { version = "2", features = ["protocol-asset", "unstable"] }
 
 [target.'cfg(windows)'.dependencies]
 aw-cache = { path = "../../../crates/aw-cache" }

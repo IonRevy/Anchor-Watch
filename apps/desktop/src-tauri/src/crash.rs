@@ -7,7 +7,8 @@
 //! A run that ends any other way leaves a trace too, so "it was gone when I looked" can be
 //! told apart afterwards:
 //! - a fault outside Rust (an access violation in a driver or a library) is logged with its
-//!   code and the module it happened in, before Windows ends the app;
+//!   code, the module it happened in and the calls that led there, before Windows ends
+//!   the app;
 //! - the window's thread not answering for 15 seconds (the app looks frozen) is logged when
 //!   it starts and when it ends;
 //! - while the app runs, `running.txt` beside the log says when it started, when it was
@@ -21,6 +22,8 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{HMODULE, MAX_PATH};
 use windows::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+#[cfg(target_arch = "x86_64")]
+use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER};
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
 };
@@ -140,9 +143,25 @@ unsafe extern "system" fn fault(info: *const EXCEPTION_POINTERS) -> i32 {
             None => (0, 0),
         }
     };
+    let thread = std::thread::current();
+    log(&format!(
+        "Fault 0x{code:08X} at {} on thread '{}'. Windows ends the app.",
+        place(address),
+        thread.name().unwrap_or("unnamed")
+    ));
+    // In an entry of its own, after the fault's: should reading the stack fault too, the
+    // line above is already saved.
+    #[cfg(target_arch = "x86_64")]
+    log(&format!("The calls that led to it, innermost first: {}", unsafe { calls(info) }));
+    // Not handled here: Windows goes on as it would have (its own report, then the end).
+    0
+}
+
+/// An address in the app as the module it is in and how far into it.
+fn place(address: usize) -> String {
     let mut module = HMODULE::default();
     let mut name = [0u16; MAX_PATH as usize];
-    let place = unsafe {
+    unsafe {
         let found = GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             PCWSTR(address as *const u16),
@@ -156,14 +175,44 @@ unsafe extern "system" fn fault(info: *const EXCEPTION_POINTERS) -> i32 {
         } else {
             format!("0x{address:X}")
         }
+    }
+}
+
+/// The calls a fault happened in, innermost first, each as [`place`] writes it: the
+/// faulting thread's stack walked back from where the fault was, with the tables Windows
+/// keeps for unwinding. This names who called into the module that faulted.
+#[cfg(target_arch = "x86_64")]
+unsafe fn calls(info: *const EXCEPTION_POINTERS) -> String {
+    let Some(context) = (unsafe { info.as_ref().and_then(|i| i.ContextRecord.as_ref()) }) else {
+        return "unknown".into();
     };
-    let thread = std::thread::current();
-    log(&format!(
-        "Fault 0x{code:08X} at {place} on thread '{}'. Windows ends the app.",
-        thread.name().unwrap_or("unnamed")
-    ));
-    // Not handled here: Windows goes on as it would have (its own report, then the end).
-    0
+    let mut context = *context;
+    let mut found = Vec::new();
+    for _ in 0..48 {
+        let at = context.Rip;
+        if at == 0 {
+            break;
+        }
+        found.push(place(at as usize));
+        let mut base = 0u64;
+        let entry = unsafe { RtlLookupFunctionEntry(at, &mut base, None) };
+        if entry.is_null() {
+            // A function with no table keeps nothing on the stack: its caller is on top.
+            let mut caller = 0u64;
+            let read = unsafe {
+                ReadProcessMemory(GetCurrentProcess(), context.Rsp as *const _, (&raw mut caller).cast(), 8, None)
+            };
+            if read.is_err() {
+                break;
+            }
+            context.Rip = caller;
+            context.Rsp += 8;
+        } else {
+            let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
+            unsafe { RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at, entry, &mut context, &mut data, &mut frame, None) };
+        }
+    }
+    found.join(" < ")
 }
 
 /// The memory the app holds now, in MB (the back end; the web view is its own process).

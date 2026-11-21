@@ -118,7 +118,6 @@ fn describe(result: u16) -> &'static str {
 
 /// The default gateway: where this PC sends traffic for the internet, and where both
 /// NAT-PMP and PCP are spoken to.
-#[cfg(windows)]
 pub fn default_gateway() -> Result<Ipv4Addr> {
     use windows::Win32::NetworkManagement::IpHelper::{GetBestRoute, MIB_IPFORWARDROW};
     let destination = u32::from_ne_bytes([8, 8, 8, 8]);
@@ -132,25 +131,6 @@ pub fn default_gateway() -> Result<Ipv4Addr> {
         bail!("there is no router between this PC and the internet");
     }
     Ok(hop)
-}
-
-/// The default gateway, as macOS' own `route` tells it: reading the routing table
-/// directly means a socket of a kind (and message layouts) that differ between versions
-/// of macOS, where the tool's "gateway:" line has not changed.
-#[cfg(target_os = "macos")]
-pub fn default_gateway() -> Result<Ipv4Addr> {
-    let output = std::process::Command::new("/sbin/route")
-        .args(["-n", "get", "default"])
-        .output()
-        .map_err(|e| anyhow::anyhow!("macOS would not say its route to the internet: {e}"))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let gateway = text.lines().find_map(|line| line.trim().strip_prefix("gateway:")).map(str::trim);
-    match gateway.map(str::parse::<Ipv4Addr>) {
-        Some(Ok(hop)) if !hop.is_unspecified() => Ok(hop),
-        // Named by interface, not address: a link with no router on it (a VPN, a tether).
-        Some(_) => bail!("there is no router between this Mac and the internet"),
-        None => bail!("macOS has no route to the internet"),
-    }
 }
 
 #[cfg(test)]

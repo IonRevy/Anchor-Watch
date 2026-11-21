@@ -37,10 +37,6 @@ windows = { workspace = true, features = [
     "Win32_Security_Cryptography",
 ] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# macOS' own crypto for DTLS/SRTP, as `wincrypto` is Windows'.
-str0m = { version = "0.25", default-features = false, features = ["apple-crypto"] }
-
 [dev-dependencies]
 aw-rendezvous = { path = "../aw-rendezvous" }
 # Turns `test-sinks` on wherever tests and examples are built, and nowhere else.

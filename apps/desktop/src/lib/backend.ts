@@ -548,6 +548,8 @@ export type OutputStatus = {
   framesDropped: number;
   keyframeRequests: number;
   kbps: number;
+  /** Video frames sent a second, over the last few seconds. */
+  fps: number;
 } & (
   | { state: 'connecting' }
   | { state: 'listening'; port: number }
@@ -558,6 +560,13 @@ export type OutputStatus = {
 
 export async function stopOutput(): Promise<void> {
   if (isTauri()) await invoke('stop_output');
+  else mockOutputs = [];
+}
+
+/** The plain browser's outputs: what a stream started there is "sent" to. */
+let mockOutputs: TargetStatus[] = [];
+export function setMockOutputs(list: TargetStatus[]) {
+  mockOutputs = list;
 }
 
 /** How sending to one of the places in Settings › Studio › Connections goes. */
@@ -565,7 +574,8 @@ export type TargetStatus = OutputStatus & { id: string };
 
 /** Every place the program is sent to now; empty when nothing is sent. */
 export async function outputStatuses(): Promise<TargetStatus[]> {
-  if (!isTauri()) return [];
+  // The plain browser: figures that move a little, as real ones do.
+  if (!isTauri()) return (mockOutputs = mockOutputs.map((o) => ({ ...o, framesSent: o.framesSent + 60, kbps: Math.round(o.kbps * (0.98 + Math.random() * 0.04)) })));
   return invoke<TargetStatus[]>('output_status');
 }
 

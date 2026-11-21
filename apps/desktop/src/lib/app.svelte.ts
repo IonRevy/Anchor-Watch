@@ -6,6 +6,10 @@ import { shares } from './plugin-share.svelte';
 import { sharedSources, stopSharing } from './share';
 import { player, playIntro } from './sounds';
 import type { SourceRef } from './studio';
+import { studio } from './studioState.svelte';
+
+/** Said when the voice chat is muted while the Studio streams with its microphone not linked to that mute. */
+const STILL_HEARD = 'Voice chat muted, Your studio stream audience can still hear you!';
 
 export type Popup =
   | null
@@ -52,6 +56,8 @@ class AppState {
    * place of the members, and the groups put away (the channel panel takes their room).
    */
   studio = $state(false);
+  /** The Studio's microphone is muted with the voice chat's (Settings, Studio, Audio). */
+  linkMute = $state(voice.studioLinked);
   toast = $state('');
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -190,10 +196,20 @@ class AppState {
     this.sharedPlugin = null;
   }
 
-  /** Mutes or unmutes our microphone in the call. */
+  /** Whether the Studio's microphone follows the voice chat's mute; remembered. */
+  setLinkMute(on: boolean) {
+    this.linkMute = on;
+    voice.setStudioLinked(on);
+  }
+
+  /**
+   * Mutes or unmutes our microphone, in a call or out of one (the Studio's microphone
+   * with it, while the two are linked). Deafened is muted: the mute cannot be taken off
+   * until the deafen is.
+   */
   async toggleMute() {
     const me = this.me;
-    if (!me?.voice) return;
+    if (!me || me.deafened) return;
     const kept = voice.setMuted(!me.muted);
     if (kept) {
       // No microphone: the mute stays, and the reason is said again.
@@ -201,15 +217,34 @@ class AppState {
       if (!me.muted) await setPresence({ muted: true });
     } else {
       await setPresence({ muted: !me.muted });
+      if (!me.muted) this.stillHeard();
     }
     await this.refresh();
   }
 
+  /** Deafens or undeafens, in a call or out of one. Deafened, the microphone is muted too. */
   async toggleDeafen() {
     const me = this.me;
-    if (!me?.voice) return;
+    if (!me) return;
     voice.setDeafened(!me.deafened);
     await setPresence({ deafened: !me.deafened });
+    if (!me.deafened && !me.muted) this.stillHeard();
+    await this.refresh();
+  }
+
+  /** Muted for the call only, while the Studio streams: its audience still hears us, and we are told so. */
+  private stillHeard() {
+    if (!this.linkMute && this.me?.voice && studio.streaming) this.say(STILL_HEARD);
+  }
+
+  /**
+   * Shows the others the mute and deafen that are so. The page may have started again
+   * since they were set, with the microphone live.
+   */
+  async syncMute() {
+    const me = this.me;
+    if (!me || (me.muted === voice.isMuted && me.deafened === voice.isDeafened)) return;
+    await setPresence({ muted: voice.isMuted, deafened: voice.isDeafened });
     await this.refresh();
   }
 

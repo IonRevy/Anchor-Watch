@@ -1,0 +1,27 @@
+[package]
+name = "aw-diagnose"
+description = "Checks a PC for what Anchor Watch needs and writes a report to send back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+aw-canvas = { path = "../aw-canvas" }
+aw-capture = { path = "../aw-capture" }
+aw-decode = { path = "../aw-decode" }
+aw-encode = { path = "../aw-encode" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }

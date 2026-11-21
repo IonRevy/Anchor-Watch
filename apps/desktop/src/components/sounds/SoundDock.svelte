@@ -186,7 +186,7 @@
       // While it plays, its icon stands in for their picture in the voice channel's list.
       const shown = card;
       const done = sounding.started(from, shown?.icon ?? '', () => (shown ? sounding.friend(from, shown) : null));
-      if (!player.play(buffer, (card?.gain ?? 1) * friendLevel(from, id), { onended: done, owner: from })) return done();
+      if (!player.play(buffer, (card?.gain ?? 1) * friendLevel(from, id), { onended: done, owner: from, inCall: true })) return done();
       const room = app.person(from)?.voice;
       if (room) playedIn.set(from, room);
       else playedIn.delete(from);

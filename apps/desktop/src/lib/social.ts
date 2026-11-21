@@ -375,8 +375,13 @@ export const llmSettings = () => call<LlmSettings>('llm_settings', undefined, ()
 export const setLlmKey = (provider: 'claude' | 'gpt', key: string | null) => call<void>('set_llm_key', { provider, key });
 export const setLlmModel = (provider: 'claude' | 'gpt', model: string) => call<void>('set_llm_model', { provider, model });
 
-/** Saves a copy of a file that is here into Downloads (for one too large to hand to the page); gives where it went. */
-export const saveFileCopy = (hash: string, name: string) => call<string>('save_file_copy', { hash, name }, () => `C:\\Users\\you\\Downloads\\${name}`);
+/**
+ * Saves a copy of a message's file where the user says: Windows' Save dialog asks, then
+ * the file is fetched if it is not here yet (`onFileProgress` says how far) and copied
+ * there by the back end. Where it went, or null if the user cancelled.
+ */
+export const saveFileAs = (room: string, file: Attached) =>
+  call<string | null>('save_file_as', { room, hash: file.hash, size: file.size, name: file.name }, () => `C:\\Users\\you\\Downloads\\${file.name}`);
 
 /** How far a file being fetched is: `received` of `size` bytes. Both 0: it failed, or was given up. */
 export function onFileProgress(handler: (hash: string, received: number, size: number) => void): Promise<() => void> {

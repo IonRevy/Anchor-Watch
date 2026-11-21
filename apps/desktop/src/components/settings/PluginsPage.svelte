@@ -11,6 +11,7 @@
    */
   import { onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
+  import { closeView } from '../../lib/webWidgets.svelte';
   import { BUILT_IN, needsAttention, plugins, type BuiltIn, type InstalledPlugin } from '../../lib/plugins.svelte';
   import { programState } from '../../lib/studioSettings';
   import Icon from '../Icon.svelte';
@@ -36,6 +37,8 @@
       if (program?.uses.length) return app.say('The Studio is live or recording. End that first, then turn it off.');
       app.studio = false;
     }
+    // Its pages' browser views go with it.
+    if (plugin.id === 'web-widgets' && !on) void closeView();
     plugins.set(plugin.id, on);
   }
 

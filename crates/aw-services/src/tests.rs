@@ -464,6 +464,7 @@ fn twitch_from_sign_in_to_chat_and_back() {
         ),
         "/helix/streams/key" => (200, json!({"data": [{"stream_key": "live_100_secret"}]})),
         "/helix/subscriptions" => (200, json!({"data": [], "total": 13, "points": 13})),
+        "/helix/streams" => (200, json!({"data": [{"user_id": "100", "type": "live", "viewer_count": 240}]})),
         _ => (404, json!({})),
     });
     let events = socket(|mut s| {
@@ -591,6 +592,7 @@ fn twitch_from_sign_in_to_chat_and_back() {
         )
     );
     assert_eq!(hub.subscribers(Service::Twitch).unwrap(), Some(13));
+    assert_eq!(hub.viewers(Service::Twitch).unwrap(), Some(240));
 
     hub.sign_out(Service::Twitch);
     assert!(!hub.reading());

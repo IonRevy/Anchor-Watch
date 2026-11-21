@@ -208,6 +208,15 @@ class Services {
     await this.refresh();
   }
 
+  /**
+   * How many are watching the stream on `service` now; null while not signed in, not live
+   * there, or not told. The back end asks the service itself only every so often.
+   */
+  async viewers(service: ServiceId): Promise<number | null> {
+    if (!isTauri()) return Math.round(SAMPLE_VIEWERS[service] * (0.9 + Math.random() * 0.2));
+    return invoke<number | null>('stream_viewers', { service });
+  }
+
   /** Starts reading chat and events (the Studio opened). */
   async start(): Promise<void> {
     await this.load();
@@ -261,6 +270,8 @@ class Services {
 export const services = new Services();
 
 // ---- the plain browser's sample data ----------------------------------------------------
+
+const SAMPLE_VIEWERS: Record<ServiceId, number> = { twitch: 240, youtube: 30, kick: 12 };
 
 const SAMPLE_STATUS: ServiceStatus[] = [
   { service: 'twitch', registered: true, who: { id: '1', name: 'SampleStreamer', handle: 'samplestreamer' }, state: 'connected', note: '', sendsLeft: null },

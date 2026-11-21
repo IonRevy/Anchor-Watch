@@ -13,7 +13,6 @@ use std::path::PathBuf;
 /// The folders' name.
 pub const NAME: &str = "Anchor Watch";
 
-#[cfg(windows)]
 fn under(variable: &str) -> Result<PathBuf, String> {
     std::env::var_os(variable)
         .filter(|v| !v.is_empty())
@@ -21,29 +20,19 @@ fn under(variable: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Windows did not say where %{variable}% is"))
 }
 
-/// On a Mac both folders are in the user's `Library`, under the folder given.
-#[cfg(target_os = "macos")]
-fn under(folder: &str) -> Result<PathBuf, String> {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(|home| PathBuf::from(home).join("Library").join(folder).join(NAME))
-        .ok_or_else(|| "macOS did not say where the home folder is".to_string())
-}
-
-/// `%APPDATA%\Anchor Watch`; on a Mac, `~/Library/Application Support/Anchor Watch`.
+/// `%APPDATA%\Anchor Watch`.
 pub fn data() -> Result<PathBuf, String> {
-    under(if cfg!(windows) { "APPDATA" } else { "Application Support" })
+    under("APPDATA")
 }
 
-/// `%LOCALAPPDATA%\Anchor Watch`; on a Mac, `~/Library/Caches/Anchor Watch`.
+/// `%LOCALAPPDATA%\Anchor Watch`.
 pub fn local() -> Result<PathBuf, String> {
-    under(if cfg!(windows) { "LOCALAPPDATA" } else { "Caches" })
+    under("LOCALAPPDATA")
 }
 
 /// Has the web view keep its storage in the local folder (it makes `EBWebView` there).
 /// Called before any window exists. A debug build leaves a folder already chosen by its
 /// launcher alone (a test copy has its own); a release build chooses, whatever was set.
-#[cfg(windows)]
 pub fn place_webview() {
     const VARIABLE: &str = "WEBVIEW2_USER_DATA_FOLDER";
     if cfg!(debug_assertions) && std::env::var_os(VARIABLE).is_some() {

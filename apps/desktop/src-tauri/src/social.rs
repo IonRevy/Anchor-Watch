@@ -6013,33 +6013,39 @@ pub fn set_file_limit(social: S<'_>, settings: State<'_, Settings>, bytes: u64) 
     bytes
 }
 
-/// Saves a copy of a file that is here into the Downloads folder, under its name (with
-/// a number after it if that name is taken), and gives where it went. For files too
-/// large to hand to the page.
+/// Saves a copy of a message's file where the user says: Windows' Save dialog asks,
+/// starting at the file's name (in Downloads the first time, after that where the last
+/// one went). Then the file is fetched if it is not here yet (the page is told how far
+/// it is: `file-progress`) and copied there. Gives where it went, or None if the user
+/// cancelled. The copy never passes through the page, so a file of any size is saved.
 #[tauri::command]
-pub async fn save_file_copy(app: AppHandle, hash: String, name: String) -> Result<String, String> {
-    let downloads = app
-        .path()
-        .download_dir()
-        .map_err(|e| format!("Windows did not say where Downloads is: {e}"))?;
+pub async fn save_file_as(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    room: String,
+    hash: String,
+    size: u64,
+    name: String,
+) -> Result<Option<String>, String> {
+    let name = clean_file_name(&name);
+    let kind = Path::new(&name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| (format!("{} file", ext.to_uppercase()), ext.to_string()));
+    let downloads = app.path().download_dir().ok();
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        crate::themes::save_dialog(owner, "Save a copy", &name, kind, downloads)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let Some(to) = picked else {
+        return Ok(None);
+    };
     blocking(&app, move |s| {
-        let from = s
-            .blob_path(&hash)
-            .ok_or_else(|| anyhow!("That file is not here yet."))?;
-        let name = clean_file_name(&name);
-        let (stem, ext) = match name.rfind('.') {
-            Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
-            _ => (name.as_str(), ""),
-        };
-        std::fs::create_dir_all(&downloads)?;
-        let mut to = downloads.join(&name);
-        let mut n = 1;
-        while to.exists() {
-            n += 1;
-            to = downloads.join(format!("{stem} ({n}){ext}"));
-        }
-        std::fs::copy(&from, &to)?;
-        Ok(to.display().to_string())
+        let from = s.fetch_file(&room, &hash, size)?;
+        std::fs::copy(&from, &to).with_context(|| format!("Could not save to {}", to.display()))?;
+        Ok(Some(to.display().to_string()))
     })
     .await
 }

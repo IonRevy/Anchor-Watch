@@ -460,6 +460,25 @@ impl Hub {
         }
     }
 
+    /// How many are watching the stream on `service` now, asked of it now. None while
+    /// not signed in, not live there, or not told.
+    pub fn viewers(self: &Arc<Self>, service: Service) -> Result<Option<u64>> {
+        let Some(who) = self.account(service).who() else {
+            return Ok(None);
+        };
+        let http = Http::new()?;
+        let link = Link {
+            http: &http,
+            hub: self,
+            service,
+        };
+        match service {
+            Service::Twitch => twitch::viewers(&link, &who),
+            Service::Youtube => youtube::viewers(&link),
+            Service::Kick => kick::viewers(&link, &who),
+        }
+    }
+
     /// How many subscribers or members the channel has, where the service tells.
     pub fn subscribers(self: &Arc<Self>, service: Service) -> Result<Option<u64>> {
         let Some(who) = self.account(service).who() else {

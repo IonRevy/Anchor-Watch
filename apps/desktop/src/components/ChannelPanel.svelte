@@ -88,7 +88,7 @@
       const items: MenuItem[] = [{ label: 'Profile and friends', action: () => (app.popup = { kind: 'profile' }) }];
       if (app.me?.voice === room) {
         items.push(
-          { label: app.me.muted ? 'Unmute' : 'Mute', action: () => void app.toggleMute() },
+          ...(app.me.deafened ? [] : [{ label: app.me.muted ? 'Unmute' : 'Mute', action: () => void app.toggleMute() }]),
           { label: app.me.deafened ? 'Undeafen' : 'Deafen', action: () => void app.toggleDeafen() },
           { label: 'Leave the call', danger: true, action: () => void app.leaveVoice() },
         );
@@ -221,22 +221,22 @@
                   {@const face = sounding.face(p.id)}
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div class="voicer" oncontextmenu={(e) => voicerMenu(e, p, c.room)}>
+                    {#if p.live}<span class="on-air" role="img" aria-label="Live"></span>{/if}
                     {#if face}
                       <span class="face" class:speaking={app.speaking.includes(p.id)}>{#if face.url}<img src={face.url} alt="" draggable="false" />{:else}{face.icon}{/if}</span>
                     {:else}
                       <Avatar person={p} size={32} bubble={false} speaking={app.speaking.includes(p.id)} />
                     {/if}
                     <span>{p.nickname || p.name}</span>
-                    {#if p.muted}<Icon name="mic-off" size={14} />{/if}
+                    {#if p.muted || p.deafened}<Icon name="mic-off" size={14} />{/if}
                     {#if p.deafened}<Icon name="headphone-off" size={14} />{/if}
-                    {#if p.live}<span class="live">LIVE</span>{/if}
                     {#if !p.me && app.me?.voice === c.room}
                       {#key volumesSet}<span class="vol"><Level value={Math.round((voice.settings.volumes[p.id] ?? 1) * 100)} label="{p.nickname || p.name}'s volume" oninput={(v) => voice.setVolume(p.id, v / 100)} /></span>{/key}
                     {/if}
                   </div>
                   {#if app.music[p.id] !== undefined}
                     <div class="music">
-                      <MusicWave id={p.id} on={app.music[p.id]} adjust={!p.me && app.me?.voice === c.room} name={p.nickname || p.name} />
+                      <MusicWave id={p.id} on={app.music[p.id]} adjust={!p.me && app.me?.voice === c.room} name={p.nickname || p.name} onend={p.me ? () => void app.stopAudio() : undefined} />
                     </div>
                   {/if}
                 {/each}
@@ -366,6 +366,7 @@
     padding: 0 0 4px calc(36px - var(--pad-2) - 1px);
   }
   .voicer {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -413,11 +414,27 @@
     padding-left: 18px;
     color: var(--c-subtle);
   }
-  .live {
-    padding: 0 5px;
-    border-radius: 4px;
+  /* Live: a dot to the left of the person's picture, blinking. */
+  .on-air {
+    position: absolute;
+    left: -15px;
+    top: 50%;
+    width: 9px;
+    height: 9px;
+    margin-top: -4.5px;
+    border-radius: 50%;
     background: var(--c-love);
-    color: var(--c-base);
+    animation: on-air 1.4s ease-in-out infinite;
+  }
+  @keyframes on-air {
+    50% {
+      opacity: 0.15;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .on-air {
+      animation: none;
+    }
   }
   .empty {
     color: var(--c-muted);

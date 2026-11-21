@@ -122,6 +122,8 @@ pub struct OutputStatus {
     pub keyframe_requests: u64,
     /// Video and audio, over the last few seconds.
     pub kbps: u64,
+    /// Video frames sent a second, over the last few seconds.
+    pub fps: f32,
 }
 
 pub(crate) enum Media {
@@ -211,6 +213,7 @@ impl Output {
                     frames_dropped: 0,
                     keyframe_requests: 0,
                     kbps: 0,
+                    fps: 0.0,
                 }),
                 keyframe: keyframe_wanted,
             })
@@ -428,6 +431,8 @@ pub(crate) fn discard(rx: &Receiver<Media>) {
 #[derive(Default)]
 pub(crate) struct Meter {
     recent: VecDeque<(Instant, usize)>,
+    /// When each of the last few seconds' video frames went out.
+    video: VecDeque<Instant>,
     frames: u64,
     dropped: u64,
     published: Option<Instant>,
@@ -442,6 +447,7 @@ impl Meter {
 
     pub(crate) fn frame(&mut self, bytes: usize) {
         self.frames += 1;
+        self.video.push_back(Instant::now());
         self.bytes(bytes);
     }
 
@@ -459,6 +465,15 @@ impl Meter {
         (bytes * 8 / 3 / 1000) as u64
     }
 
+    /// Video frames a second over the last 3 s.
+    pub(crate) fn fps(&mut self) -> f32 {
+        let cutoff = Instant::now() - Duration::from_secs(3);
+        while self.video.front().is_some_and(|t| *t < cutoff) {
+            self.video.pop_front();
+        }
+        self.video.len() as f32 / 3.0
+    }
+
     /// Puts the figures in the status, twice a second.
     pub(crate) fn publish(&mut self, shared: &Shared) {
         if self
@@ -468,9 +483,10 @@ impl Meter {
             return;
         }
         self.published = Some(Instant::now());
-        let kbps = self.kbps();
+        let (kbps, fps) = (self.kbps(), self.fps());
         let mut s = shared.status.lock().unwrap();
         s.kbps = kbps;
+        s.fps = fps;
         s.frames_sent = self.frames;
         s.frames_dropped = self.dropped;
     }
@@ -526,6 +542,7 @@ mod tests {
                 frames_dropped: 0,
                 keyframe_requests: 0,
                 kbps: 0,
+                fps: 0.0,
             }),
             keyframe: Arc::default(),
         }

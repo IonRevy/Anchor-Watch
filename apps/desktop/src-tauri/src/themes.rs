@@ -146,8 +146,11 @@ pub async fn export_theme(
         n => n,
     };
     let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-    let picked = tauri::async_runtime::spawn_blocking(move || save_dialog(owner, &suggested))
-        .await
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let kind = Some(("Anchor Watch theme".to_string(), "json".to_string()));
+        save_dialog(owner, "Export theme", &format!("{suggested}.json"), kind, None)
+    })
+    .await
         .map_err(|e| e.to_string())??;
     let Some(path) = picked else {
         return Ok(None);
@@ -156,9 +159,18 @@ pub async fn export_theme(
     Ok(Some(path.display().to_string()))
 }
 
-/// Windows' Save dialog for a `.json` file, in front of `owner`. None if cancelled. On a
-/// thread of its own: the dialog needs a single-threaded COM apartment.
-fn save_dialog(owner: isize, suggested: &str) -> Result<Option<PathBuf>, String> {
+/// Windows' Save dialog in front of `owner`, starting at the file name `suggested`. None
+/// if cancelled. `kind`: what the file is called in the dialog and its extension, which a
+/// name typed without one gets. `first`: the folder it opens in the first time; after
+/// that Windows opens it where the last file was saved. On a thread of its own: the
+/// dialog needs a single-threaded COM apartment.
+pub fn save_dialog(
+    owner: isize,
+    title: &str,
+    suggested: &str,
+    kind: Option<(String, String)>,
+    first: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
     use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -166,23 +178,35 @@ fn save_dialog(owner: isize, suggested: &str) -> Result<Option<PathBuf>, String>
     };
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
-        FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog,
-        SIGDN_FILESYSPATH,
+        FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog, IShellItem,
+        SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
     };
-    use windows::core::{HRESULT, HSTRING, w};
+    use windows::core::{HRESULT, HSTRING, PCWSTR};
 
-    let suggested = format!("{suggested}.json");
+    let title = title.to_string();
+    let suggested = suggested.to_string();
     std::thread::spawn(move || unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
         let result = (|| -> windows::core::Result<Option<PathBuf>> {
             let dialog: IFileSaveDialog =
                 CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: w!("Anchor Watch theme"),
-                pszSpec: w!("*.json"),
-            }])?;
-            dialog.SetDefaultExtension(w!("json"))?;
-            dialog.SetTitle(w!("Export theme"))?;
+            if let Some((name, ext)) = &kind {
+                let name = HSTRING::from(name.as_str());
+                let spec = HSTRING::from(format!("*.{ext}"));
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(spec.as_ptr()),
+                }])?;
+                dialog.SetDefaultExtension(&HSTRING::from(ext.as_str()))?;
+            }
+            // A folder that cannot be named to Windows: it opens where it would anyway.
+            if let Some(folder) = first.as_ref().and_then(|f| f.to_str())
+                && let Ok(item) =
+                    SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None)
+            {
+                dialog.SetDefaultFolder(&item)?;
+            }
+            dialog.SetTitle(&HSTRING::from(title.as_str()))?;
             dialog.SetFileName(&HSTRING::from(suggested.as_str()))?;
             dialog.SetOptions(dialog.GetOptions()? | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)?;
             let owner = (owner != 0).then_some(HWND(owner as *mut _));

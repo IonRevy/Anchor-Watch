@@ -2,13 +2,15 @@
   /**
    * One file of a message. A picture shows on its own; clicking it shows it full screen,
    * with Save at the top right. Any other file is a box with its name, its size and Save.
+   * Save asks where the copy goes (Windows' Save dialog); while the file comes, the box
+   * says how far it is and how fast.
    *
    * `held`: the message went past the pictures one person may send in quick succession,
    * so its pictures do not show by themselves: each is a box like a file's, with Show.
    */
   import { onDestroy, untrack } from 'svelte';
   import { app } from '../../lib/app.svelte';
-  import { copyPicture, fetchFile, fileBytes, formatBytes, isPicture, onFileProgress, saveFileCopy, SHOWN_PICTURE_MAX, type Attached } from '../../lib/social';
+  import { copyPicture, fetchFile, fileBytes, formatBytes, isPicture, onFileProgress, saveFileAs, SHOWN_PICTURE_MAX, type Attached } from '../../lib/social';
   import Icon from '../Icon.svelte';
 
   let { file, room, held = false, small = false }: { file: Attached; room: string; held?: boolean; small?: boolean } = $props();
@@ -18,8 +20,12 @@
   let error = $state('');
   /** How much of the file has come, 0 to 1, while it is being fetched; null otherwise. */
   let progress = $state<number | null>(null);
-  /** A file larger than this is not handed to the page: a copy is saved straight into Downloads. */
-  const IN_PAGE_MAX = 64 << 20;
+  /** How fast it comes, in bytes a second, over the last two seconds; null until that can be said. */
+  let speed = $state<number | null>(null);
+  /** When how much had come: what the speed is worked out from. */
+  let marks: { at: number; received: number }[] = [];
+  /** Being fetched to be shown, before the first word of how far it is. */
+  let fetching = $state(false);
   let saved = $state('');
   let full = $state(false);
   /** The picture as the full-screen view shows it: what Copy copies. */
@@ -33,7 +39,13 @@
   let unlisten: (() => void) | undefined;
   let gone = false;
   void onFileProgress((hash, received, size) => {
-    if (busy && file.hash === hash) progress = size > 0 ? Math.min(1, received / size) : null;
+    if (!busy || file.hash !== hash) return;
+    progress = size > 0 ? Math.min(1, received / size) : null;
+    const at = performance.now();
+    marks.push({ at, received });
+    while (marks.length > 2 && at - marks[0].at > 2000) marks.shift();
+    const from = marks[0];
+    if (size > 0 && at - from.at >= 300) speed = ((received - from.received) * 1000) / (at - from.at);
   }).then((off) => (gone ? off() : (unlisten = off)));
 
   onDestroy(() => {
@@ -52,45 +64,50 @@
   /** Fetches the file (if it is not here yet) and makes a URL the page can show. */
   async function load() {
     if (url || busy) return;
-    busy = true;
-    error = '';
+    begin();
+    fetching = true;
     try {
       await fetchFile(room, file.hash, file.size);
       url = URL.createObjectURL(new Blob([await fileBytes(file.hash)], { type: file.mime }));
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
-      busy = false;
-      progress = null;
+      end();
     }
   }
 
-  /** A large file: fetched, then copied into Downloads by the back end, never held by the page. */
-  async function saveLarge() {
-    if (busy) return;
+  function begin() {
     busy = true;
     error = '';
-    saved = '';
-    try {
-      await fetchFile(room, file.hash, file.size);
-      saved = await saveFileCopy(file.hash, file.name);
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      busy = false;
-      progress = null;
-    }
+    marks = [];
+    speed = null;
   }
 
-  /** Saves a copy the way the browser downloads a file (Windows asks where, or uses Downloads). */
+  function end() {
+    busy = false;
+    fetching = false;
+    progress = null;
+    speed = null;
+  }
+
+  /** Saves a copy where the user says. The back end asks, fetches and copies: the page never holds the file. */
   async function saveAs() {
-    if (file.size > IN_PAGE_MAX) return saveLarge();
-    await load();
-    if (!url) return;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = file.name;
-    a.click();
+    if (busy) return;
+    begin();
+    saved = '';
+    try {
+      const to = await saveFileAs(room, file);
+      if (to) {
+        saved = to;
+        // The full-screen picture has no box to say it in.
+        if (full) app.say(`Saved to ${to}`);
+      }
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+      if (full) app.say(error);
+    } finally {
+      end();
+    }
   }
 
   function show() {
@@ -119,7 +136,7 @@
       <Icon name="file" size={26} />
       <div class="meta">
         <span class="fname">{file.name}</span>
-        <span class="muted">{formatBytes(file.size)}{busy ? (progress !== null ? ` · ${Math.floor(progress * 100)}%` : ' · fetching…') : picture && held ? ' · not shown: too many pictures at once' : ''}</span>
+        <span class="muted">{formatBytes(file.size)}{busy && progress !== null ? ` · ${Math.floor(progress * 100)}%${speed !== null ? ` · ${formatBytes(Math.round(speed))}/s` : ''}` : fetching ? ' · fetching…' : picture && held ? ' · not shown: too many pictures at once' : ''}</span>
       </div>
       {#if picture && held}
         <button class="btn" onclick={show} disabled={busy}>Show</button>

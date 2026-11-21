@@ -28,7 +28,9 @@ use serde_json::json;
 use tauri::State;
 
 use crate::host::{HostShared, HostState};
-use crate::pipeline::audio::{Capture, Heard, METER_WINDOW_FRAMES, Resolved};
+use crate::pipeline::audio::{
+    Capture, Heard, METER_WINDOW_FRAMES, Resolved, STUDIO_MIC_MUTED,
+};
 use crate::pipeline::meter::LevelWindow;
 use crate::settings::{Settings, clean_name};
 use crate::tracks::{self, MAX_GAIN, Note};
@@ -332,6 +334,7 @@ fn start_source(shared: &Arc<HostShared>, source: &Arc<Source>) -> Option<Captur
         &name,
         move || resolve(&resolver, own_pid),
         source.recheck.clone(),
+        &STUDIO_MIC_MUTED,
         move |heard| {
             let mut packet = match heard {
                 Heard::Packet(packet) => packet,

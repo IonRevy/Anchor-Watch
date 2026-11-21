@@ -9,53 +9,53 @@ pub mod code;
 pub mod discovery;
 pub mod signal;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod host;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod ingest;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod nat;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod netwatch;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod node;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod output;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod relay;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod route;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod rtc;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod rtmp;
-#[cfg(all(any(windows, target_os = "macos"), feature = "test-sinks"))]
+#[cfg(all(windows, feature = "test-sinks"))]
 pub mod rtmp_sink;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod srt;
-#[cfg(all(any(windows, target_os = "macos"), feature = "test-sinks"))]
+#[cfg(all(windows, feature = "test-sinks"))]
 pub mod srt_sink;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod tls;
 pub mod ts;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod udpsig;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod viewer;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod web;
 /// A WebSocket client for the streaming services' event sockets.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod ws;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 pub mod whip;
-#[cfg(all(any(windows, target_os = "macos"), feature = "test-sinks"))]
+#[cfg(all(windows, feature = "test-sinks"))]
 pub mod whip_sink;
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, windows))]
 mod fuzz_tests;
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, windows))]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
