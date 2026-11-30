@@ -212,7 +212,7 @@ fn screen() -> Result<()> {
         println!("Monitor {}: {} {}x{}{}", m.index, m.name, m.width, m.height, if m.primary { " (primary)" } else { "" });
     }
     let gpu = Gpu::new(GpuPriority::Realtime)?;
-    let mut capture = Capture::open(&gpu, Target::Monitor(None), CaptureOptions { fps: FPS })?;
+    let mut capture = Capture::open(&gpu, Target::Monitor(None), CaptureOptions::new(FPS))?;
     println!("Capturing {}x{} by {}", capture.width, capture.height, capture.way());
     if let Some(note) = capture.note() {
         println!("Note: {note}");

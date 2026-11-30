@@ -188,15 +188,14 @@ pub enum RateMode {
     Quality,
 }
 
+/// What a recording's pictures are encoded as. A stream is always H.264.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub enum Speed {
-    /// The encoder's own choice.
+pub enum Codec {
     #[default]
-    Default,
-    Speed,
-    Balanced,
-    Quality,
+    H264,
+    /// HEVC (H.265), by a plugin's encoder (role `video.hevc-encoder`).
+    Hevc,
 }
 
 /// How an output (streaming, a recording) is encoded.
@@ -205,6 +204,8 @@ pub enum Speed {
 pub struct Encode {
     pub audio_kbps: u32,
     pub encoder: EncoderChoice,
+    /// A recording's only: a stream's is H.264 whatever this says.
+    pub codec: Codec,
     pub rate_control: RateMode,
     pub bitrate_kbps: u32,
     /// VBR's peak.
@@ -212,12 +213,13 @@ pub struct Encode {
     /// Constant quality, 1 to 100.
     pub quality: u32,
     pub keyframe_s: u32,
-    pub speed: Speed,
+    /// The quality preset, P1 (fastest) to P7 (best pictures): NVIDIA's own presets with
+    /// the NVENC plugin, and the same scale for any other encoder.
+    pub preset: u32,
     pub profile: Profile,
-    /// Pictures that lean on the ones after them. Only 0 is taken: nothing after the
-    /// encoder (the outputs, the recording, the preview) carries the two times each
-    /// picture then has.
-    pub b_frames: u32,
+    /// Each picture is looked over once before it is encoded, so the bits go where they
+    /// are needed. Only an encoder that has it does it (the NVENC plugin).
+    pub two_pass: bool,
 }
 
 impl Default for Encode {
@@ -225,14 +227,15 @@ impl Default for Encode {
         Self {
             audio_kbps: 160,
             encoder: EncoderChoice::Automatic,
+            codec: Codec::H264,
             rate_control: RateMode::Cbr,
             bitrate_kbps: 6000,
             peak_kbps: 9000,
             quality: 70,
             keyframe_s: 2,
-            speed: Speed::Default,
+            preset: 4,
             profile: Profile::High,
-            b_frames: 0,
+            two_pass: false,
         }
     }
 }
@@ -240,6 +243,10 @@ impl Default for Encode {
 impl Encode {
     fn tuning(&self) -> Tuning {
         Tuning {
+            codec: match self.codec {
+                Codec::H264 => aw_encode::h264::Codec::H264,
+                Codec::Hevc => aw_encode::h264::Codec::Hevc,
+            },
             rate_control: match self.rate_control {
                 RateMode::Cbr => RateControl::Cbr,
                 RateMode::Vbr => RateControl::Vbr {
@@ -249,12 +256,11 @@ impl Encode {
                     quality: self.quality,
                 },
             },
-            quality_vs_speed: match self.speed {
-                Speed::Default => None,
-                Speed::Speed => Some(0),
-                Speed::Balanced => Some(50),
-                Speed::Quality => Some(100),
-            },
+            max_references: None,
+            // P1 to P7 spread evenly over fastest to best.
+            quality_vs_speed: Some((self.preset.clamp(1, 7) - 1) * 100 / 6),
+            least_delay: false,
+            two_pass: self.two_pass,
             profile: match self.profile {
                 Profile::Baseline => H264Profile::ConstrainedBaseline,
                 Profile::Main => H264Profile::Main,
@@ -295,7 +301,7 @@ impl Default for RecordConfig {
                 bitrate_kbps: 12000,
                 peak_kbps: 18000,
                 audio_kbps: 192,
-                speed: Speed::Quality,
+                preset: 7,
                 ..Encode::default()
             },
             cache_minutes: 5,
@@ -669,6 +675,7 @@ pub fn set_studio_settings(
 ) {
     let p = get();
     let mut config = config;
+    config.stream.codec = Codec::H264;
     config.targets.retain(|t| target_id_ok(&t.id));
     config.targets.truncate(MAX_TARGETS);
     let old = std::mem::replace(&mut *p.config.lock().unwrap(), config.clone());
@@ -715,12 +722,21 @@ pub fn set_program_channel(state: State<'_, HostState>, channel: Option<u32>) ->
 /// anything. A recording that was running then waits for the new feed's first keyframe
 /// and carries on from it.
 #[tauri::command]
-pub fn program_begin(state: State<'_, HostState>, what: Use) -> bool {
+pub fn program_begin(state: State<'_, HostState>, what: Use) -> Result<bool, String> {
+    Ok(begin(&state, what)?)
+}
+
+fn begin(state: &State<'_, HostState>, what: Use) -> Result<bool, String> {
     let p = get();
     let config = config();
     let mut uses = p.uses.lock().unwrap();
     if uses.0.contains(&what) {
-        return false;
+        return Ok(false);
+    }
+    // A stream is H.264, and a recording that is being made in HEVC cannot change to it
+    // halfway: one file holds one or the other.
+    if what == Use::Stream && uses.1.as_ref().is_some_and(|e| e.codec == Codec::Hevc) {
+        return Err("A recording is being made in HEVC, which a stream cannot be. Stop the recording first, or record in H.264 (Settings › Studio › Output).".into());
     }
     let first = uses.0.is_empty();
     uses.0.push(what);
@@ -731,7 +747,7 @@ pub fn program_begin(state: State<'_, HostState>, what: Use) -> bool {
         Use::Stream => config.stream.clone(),
         Use::Record if first => config.record.encode.clone(),
         // A stream runs: the recording saves its feed as it is.
-        Use::Record => return false,
+        Use::Record => return Ok(false),
     };
     // Idle, the program is set up for the streaming settings.
     let was = uses.1.clone().unwrap_or_else(|| config.stream.clone());
@@ -739,12 +755,12 @@ pub fn program_begin(state: State<'_, HostState>, what: Use) -> bool {
     uses.1 = Some(encode.clone());
     drop(uses);
     if !changed {
-        return false;
+        return Ok(false);
     }
     if let Some(r) = p.recorder.lock().unwrap().as_ref() {
         r.keyframed.store(false, Ordering::Relaxed);
     }
-    reencode(&state, &was, &encode)
+    Ok(reencode(state, &was, &encode))
 }
 
 #[tauri::command]
@@ -831,7 +847,7 @@ pub fn start_recording(
     let session = cache
         .begin(&info)
         .map_err(|e| format!("Could not start recording: {e:#}"))?;
-    program_begin(state.clone(), Use::Record);
+    let _ = begin(&state, Use::Record);
     // The next picture is a keyframe, so the recording starts at once.
     state.shared.request_keyframe(channel);
     *p.recorder.lock().unwrap() = Some(Arc::new(Recorder {
@@ -1194,7 +1210,7 @@ mod tests {
         assert!(fresh.targets.iter().all(|t| !t.on && target_id_ok(&t.id)));
         // Streaming: High profile at a constant bitrate. Recordings: constant quality.
         assert_eq!(fresh.stream.profile, Profile::High);
-        assert_eq!(fresh.stream.b_frames, 0);
+        assert_eq!((fresh.stream.preset, fresh.stream.two_pass, fresh.record.encode.preset), (4, false, 7));
         assert_eq!(fresh.record.encode.rate_control, RateMode::Quality);
         assert_eq!(fresh.stream.tuning().profile, H264Profile::High);
         let back: StudioConfig = serde_json::from_str(&serde_json::to_string(&fresh).unwrap()).unwrap();

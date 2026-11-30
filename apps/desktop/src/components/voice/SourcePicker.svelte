@@ -402,7 +402,7 @@
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && !previewing && onclose()} />
 
-{#snippet card(s: SourceRef, title: string, sub: string, icon: 'monitor' | 'pop-out-player' | 'video' | 'rss')}
+{#snippet card(s: SourceRef, title: string, sub: string, icon: 'monitor' | 'pop-out-player' | 'camera' | 'rss')}
   {@const k = keyOf(s)}
   <button class="card" class:chosen={mode === 'screen' && isChosen(s)} disabled={busy} aria-label={sub ? `${title} · ${sub}` : title} onclick={() => pick(s)}>
     <span class="thumb">
@@ -439,7 +439,7 @@
       {:else if mode === 'camera'}
         <div class="grid">
           {#each cameras as c (c.id)}
-            {@render card(camRef(c), c.name, '', 'video')}
+            {@render card(camRef(c), c.name, '', 'camera')}
           {/each}
         </div>
       {:else if tab === 'screens'}
@@ -486,7 +486,7 @@
         <h3>Cameras</h3>
         <div class="grid">
           {#each cameras as c (c.id)}
-            {@render card(camRef(c), c.name, 'Camera', 'video')}
+            {@render card(camRef(c), c.name, 'Camera', 'camera')}
           {:else}
             <p class="muted">No cameras found.</p>
           {/each}

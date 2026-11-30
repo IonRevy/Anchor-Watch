@@ -27,12 +27,22 @@ export interface SoundCard {
   /** Volume when played, 0–2 (200%). */
   gain: number;
   durationMs: number;
+  /** A check of the file's bytes, from its owner: another one is another cut, name or look. 0: not said. */
+  mark: number;
+}
+
+/** The part of the sound it was cut from that a button keeps, in milliseconds. */
+export interface Crop {
+  startMs: number;
+  endMs: number;
 }
 
 /** One of this user's buttons. */
 export interface OwnBite extends SoundCard {
   /** Changes whenever the file does. */
   version: number;
+  /** Set when the sound it was cut from is kept: the part and its length can be chosen again. */
+  source: Crop | null;
 }
 
 export interface FriendSound extends SoundCard {
@@ -154,37 +164,58 @@ export async function ownBiteBytes(id: string): Promise<ArrayBuffer> {
   return toBuffer(await invoke('sound_bite', { id }));
 }
 
-/** `icon` (from their card) tells a copy kept from before the button's icon changed. */
-export async function friendBiteBytes(member: string, id: string, age: number, durationMs: number | null, icon: string | null = null): Promise<ArrayBuffer> {
+/** The sound one of this user's buttons was cut from, as the file was. */
+export async function ownSourceBytes(id: string): Promise<ArrayBuffer> {
+  if (!isTauri()) return mockSource(id);
+  return toBuffer(await invoke('sound_source', { id }));
+}
+
+/** `icon` and `mark` (from their card) tell a copy kept from before the button changed. */
+export async function friendBiteBytes(member: string, id: string, age: number, durationMs: number | null, icon: string | null = null, mark: number | null = null): Promise<ArrayBuffer> {
   if (!isTauri()) return mockBytes(id);
-  return toBuffer(await invoke('friend_bite', { member, id, age, durationMs, icon }));
+  return toBuffer(await invoke('friend_bite', { member, id, age, durationMs, icon, mark }));
 }
 
 export async function readAudioFile(path: string): Promise<ArrayBuffer> {
   return toBuffer(await invoke('read_audio_file', { path }));
 }
 
+/** What a button keeps beside its sound, so its part can be chosen again. */
+export interface Kept {
+  /** The part of the source the samples are. */
+  crop: Crop;
+  /** The source, as the file was; null when the app keeps it already. */
+  source: ArrayBuffer | null;
+}
+
 /**
  * The body `add_sound` takes: a JSON header's length (u32), the header (padded with
- * spaces so the samples start on a 4-byte boundary), then the samples as f32. Every PC
- * this runs on is little-endian, as Float32Array writes them.
+ * spaces so the samples start on a 4-byte boundary), then the samples as f32, then the
+ * source when one is sent. Every PC this runs on is little-endian, as Float32Array
+ * writes them.
  */
-export function packUpload(details: BiteDetails, pcm: Float32Array, replace: string | null): ArrayBuffer {
-  const header = new TextEncoder().encode(JSON.stringify({ ...details, replace }));
+export function packUpload(details: BiteDetails, pcm: Float32Array, replace: string | null, kept: Kept | null = null): ArrayBuffer {
+  const source = kept?.source ?? null;
+  const header = new TextEncoder().encode(JSON.stringify({ ...details, replace, crop: kept?.crop ?? null, source: source?.byteLength ?? 0 }));
   const headerLen = header.length + ((4 - ((4 + header.length) % 4)) % 4);
-  const buffer = new ArrayBuffer(4 + headerLen + pcm.length * 4);
+  const buffer = new ArrayBuffer(4 + headerLen + pcm.length * 4 + (source?.byteLength ?? 0));
   new DataView(buffer).setUint32(0, headerLen, true);
   const bytes = new Uint8Array(buffer);
   bytes.set(header, 4);
   bytes.fill(0x20, 4 + header.length, 4 + headerLen);
   new Float32Array(buffer, 4 + headerLen, pcm.length).set(pcm);
+  if (source) bytes.set(new Uint8Array(source), 4 + headerLen + pcm.length * 4);
   return buffer;
 }
 
-/** Makes a bite from 48 kHz stereo samples; with `replace`, a new crop of that button. */
-export async function addSound(details: BiteDetails, pcm: Float32Array, replace: string | null): Promise<OwnBite> {
-  if (!isTauri()) return mockAdd(details, pcm, replace);
-  return invoke('add_sound', packUpload(details, pcm, replace));
+/**
+ * Makes a bite from 48 kHz stereo samples; with `replace`, a new crop of that button.
+ * `kept`: the sound it is cut from and the part these samples are, kept so the part can
+ * be chosen again; null for a button that is its whole sound.
+ */
+export async function addSound(details: BiteDetails, pcm: Float32Array, replace: string | null, kept: Kept | null = null): Promise<OwnBite> {
+  if (!isTauri()) return mockAdd(details, pcm, replace, kept);
+  return invoke('add_sound', packUpload(details, pcm, replace, kept));
 }
 
 /** A new name, icon or volume for one of this user's buttons. */
@@ -427,10 +458,10 @@ class BitePlayer {
 export const player = new BitePlayer();
 
 export const ownKey = (bite: OwnBite) => `own/${bite.id}/${bite.age}/${bite.version}`;
-export const friendKey = (node: string, card: SoundCard) => `friend/${node}/${card.id}/${card.age}/${card.durationMs}/${card.icon}`;
+export const friendKey = (node: string, card: SoundCard) => `friend/${node}/${card.id}/${card.age}/${card.durationMs}/${card.icon}/${card.mark}`;
 
 export const loadOwn = (bite: OwnBite) => player.load(ownKey(bite), () => ownBiteBytes(bite.id));
-export const loadFriend = (node: string, card: SoundCard) => player.load(friendKey(node, card), () => friendBiteBytes(node, card.id, card.age, card.durationMs, card.icon));
+export const loadFriend = (node: string, card: SoundCard) => player.load(friendKey(node, card), () => friendBiteBytes(node, card.id, card.age, card.durationMs, card.icon, card.mark));
 
 let lastSent = -Infinity;
 
@@ -570,12 +601,13 @@ const MOCK_ANA = 'a1b2c3d4e5f60708';
 const MOCK_KAI = '0f0e0d0c0b0a0908';
 const mockBus = new EventTarget();
 const mockAudio = new Map<string, ArrayBuffer>();
+const mockSources = new Map<string, ArrayBuffer>();
 let mockVersion = 1;
 let mockBites: OwnBite[] = [
-  { id: 'Chris_000', age: 47, name: 'Airhorn', icon: '📯', gain: 1.5, durationMs: 1200, version: 1 },
-  { id: 'Chris_001', age: 12, name: 'Drum roll', icon: '🥁', gain: 1, durationMs: 2400, version: 1 },
-  { id: 'Chris_002', age: 83, name: 'Sad trombone', icon: '🎺', gain: 0.9, durationMs: 1800, version: 1 },
-  { id: 'Chris_003', age: 5, name: 'GG', icon: '👏', gain: 1.2, durationMs: 900, version: 1 },
+  { id: 'Chris_000', age: 47, name: 'Airhorn', icon: '📯', gain: 1.5, durationMs: 1200, mark: 1, version: 1, source: null },
+  { id: 'Chris_001', age: 12, name: 'Drum roll', icon: '🥁', gain: 1, durationMs: 2400, mark: 1, version: 1, source: null },
+  { id: 'Chris_002', age: 83, name: 'Sad trombone', icon: '🎺', gain: 0.9, durationMs: 1800, mark: 1, version: 1, source: null },
+  { id: 'Chris_003', age: 5, name: 'GG', icon: '👏', gain: 1.2, durationMs: 900, mark: 1, version: 1, source: null },
 ];
 let mockMutes: Mute[] = [{ node: MOCK_ANA, id: 'Ana_002', age: 31 }];
 const mockFriends: { node: string; name: string; online: boolean; sounds: SoundCard[] }[] = [
@@ -584,12 +616,12 @@ const mockFriends: { node: string; name: string; online: boolean; sounds: SoundC
     name: 'Ana',
     online: true,
     sounds: [
-      { id: 'Ana_000', age: 64, name: 'Boo', icon: '👻', gain: 1, durationMs: 1100 },
-      { id: 'Ana_001', age: 8, name: 'Wow', icon: 's:wave', gain: 1.3, durationMs: 800 },
-      { id: 'Ana_002', age: 31, name: 'Laugh track', icon: '😂', gain: 1, durationMs: 2600 },
+      { id: 'Ana_000', age: 64, name: 'Boo', icon: '👻', gain: 1, durationMs: 1100, mark: 1 },
+      { id: 'Ana_001', age: 8, name: 'Wow', icon: 's:wave', gain: 1.3, durationMs: 800, mark: 1 },
+      { id: 'Ana_002', age: 31, name: 'Laugh track', icon: '😂', gain: 1, durationMs: 2600, mark: 1 },
     ],
   },
-  { node: MOCK_KAI, name: 'Kai', online: false, sounds: [{ id: 'Kai_000', age: 77, name: 'Bonk', icon: '🔨', gain: 2, durationMs: 500 }] },
+  { node: MOCK_KAI, name: 'Kai', online: false, sounds: [{ id: 'Kai_000', age: 77, name: 'Bonk', icon: '🔨', gain: 2, durationMs: 500, mark: 1 }] },
 ];
 
 function mockChanged() {
@@ -635,7 +667,7 @@ function mockCopy(member: string, id: string, age: number): OwnBite {
     if (!mockBites.some((b) => b.id === candidate)) own = candidate;
   }
   if (!own) throw new Error('all 1000 sound buttons are in use; delete one to make another');
-  const bite: OwnBite = { ...card, id: own, age: Math.floor(Math.random() * 100), version: ++mockVersion };
+  const bite: OwnBite = { ...card, id: own, age: Math.floor(Math.random() * 100), version: ++mockVersion, source: null };
   mockAudio.set(own, mockBytes(id));
   mockBites = [...mockBites, bite].sort((a, b) => a.id.localeCompare(b.id));
   mockChanged();
@@ -700,7 +732,13 @@ function mockBytes(id: string): ArrayBuffer {
   return wav(samples, rate, 1);
 }
 
-function mockAdd(details: BiteDetails, pcm: Float32Array, replace: string | null): OwnBite {
+function mockSource(id: string): ArrayBuffer {
+  const source = mockSources.get(id);
+  if (!source) throw new Error('that sound button was not cut from a longer sound');
+  return source.slice(0);
+}
+
+function mockAdd(details: BiteDetails, pcm: Float32Array, replace: string | null, kept: Kept | null): OwnBite {
   const old = replace ? mockBites.find((b) => b.id === replace) : undefined;
   let id = old?.id;
   if (!id) {
@@ -716,8 +754,13 @@ function mockAdd(details: BiteDetails, pcm: Float32Array, replace: string | null
     ...details,
     gain: Math.round(details.gain * 100) / 100,
     durationMs: Math.ceil((pcm.length / 2 / RATE) * 1000),
+    mark: mockVersion + 1,
     version: ++mockVersion,
+    source: null,
   };
+  if (kept?.source) mockSources.set(id, kept.source.slice(0));
+  if (kept && mockSources.has(id)) bite.source = kept.crop;
+  else mockSources.delete(id);
   mockAudio.set(id, wav(pcm, RATE, 2));
   mockBites = [...mockBites.filter((b) => b.id !== id), bite].sort((a, b) => a.id.localeCompare(b.id));
   mockChanged();
@@ -736,5 +779,6 @@ function mockEdit(id: string, details: BiteDetails): OwnBite {
 function mockDelete(id: string) {
   mockBites = mockBites.filter((b) => b.id !== id);
   mockAudio.delete(id);
+  mockSources.delete(id);
   mockChanged();
 }

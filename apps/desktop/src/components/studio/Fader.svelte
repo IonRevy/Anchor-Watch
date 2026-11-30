@@ -4,7 +4,9 @@
    * the track is now, in the colors of the microphone test in Settings (green, orange
    * from 70%, red from 90%). The volume is a vertical bar behind it, taller than it, at
    * the place the volume is set to: press or drag anywhere along the bar to move it.
-   * 100% is in the middle; the bar goes to 200%.
+   * 100% is in the middle; the bar goes to 200%. A source with two channels (`sides`)
+   * has the bar in two halves with a thin line between: the left channel's loudness on
+   * top, the right one's under it.
    *
    * The browser's slider does the work and is not seen.
    */
@@ -12,6 +14,7 @@
 
   let {
     level,
+    sides = null,
     value,
     max = 200,
     percent = false,
@@ -20,6 +23,8 @@
   }: {
     /** How loud now, 0 to 1. */
     level: number;
+    /** The left and the right channel's loudness, 0 to 1 each, for a source with two. */
+    sides?: [number, number] | null;
     /** The volume, in %. */
     value: number;
     max?: number;
@@ -43,14 +48,21 @@
   });
 
   const at = $derived(Math.min(1, Math.max(0, shown / max)));
+  const quiet = (v: number) => 1 - Math.min(1, Math.max(0, v));
 </script>
 
 <div class="fader" class:pressed style:--at={at}>
  <div class="track">
   <span class="handle"></span>
-  <span class="bar">
+  <span class="bar" class:two={!!sides}>
     <span class="zones"></span>
-    <span class="cover" style:transform="scaleX({1 - Math.min(1, Math.max(0, level))})"></span>
+    {#if sides}
+      <span class="cover top" style:transform="scaleX({quiet(sides[0])})"></span>
+      <span class="cover bottom" style:transform="scaleX({quiet(sides[1])})"></span>
+      <span class="line"></span>
+    {:else}
+      <span class="cover" style:transform="scaleX({quiet(level)})"></span>
+    {/if}
   </span>
   <input
     type="range"
@@ -98,9 +110,9 @@
     position: absolute;
     left: 0;
     right: 0;
-    top: 7px;
-    height: 10px;
-    border-radius: 5px;
+    top: 6px;
+    height: 12px;
+    border-radius: 6px;
     background: var(--c-hl-med);
     overflow: hidden;
   }
@@ -121,6 +133,21 @@
        open and idle was most of what it did (measured: 30% of a processor core, 5%
        without). */
     transform-origin: right center;
+  }
+  /* Two channels: a half each, and a thin line of the panel's color between them. */
+  .cover.top {
+    bottom: 50%;
+  }
+  .cover.bottom {
+    top: 50%;
+  }
+  .line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(50% - 1px);
+    height: 2px;
+    background: var(--c-base);
   }
   /* The volume: behind the bar, showing above and below it. Its centre runs from half
      its width in to half its width short, so it never leaves the bar's ends. */

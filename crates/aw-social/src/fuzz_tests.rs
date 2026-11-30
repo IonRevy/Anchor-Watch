@@ -662,6 +662,7 @@ fn fuzz_chat_messages_never_verify_once_changed() {
                 size: 1234,
                 mime: "video/mp4".into(),
                 hash: "a".repeat(64),
+                thumb: None,
             }],
         },
         Body::Memo {

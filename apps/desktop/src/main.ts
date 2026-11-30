@@ -7,7 +7,7 @@ import { startTheme } from './lib/theme';
 startTheme();
 
 // A POP window is see-through outside its picture's rounded corners (app.css).
-if (new URLSearchParams(location.search).get('view') === 'pop') document.documentElement.classList.add('pop-view');
+if (['pop', 'overlay'].includes(new URLSearchParams(location.search).get('view') ?? '')) document.documentElement.classList.add('pop-view');
 
 const target = document.getElementById('app');
 if (!target) throw new Error('missing #app element');

@@ -1479,6 +1479,8 @@ struct Viewer {
     video_mid: Option<Mid>,
     audio_mids: Vec<Mid>,
     video_pt: Option<Pt>,
+    /// The pictures being sent are HEVC, as the last keyframe said.
+    video_hevc: bool,
     opus_pt: Option<Pt>,
     control: Option<ChannelId>,
     /// The latest control message has to go out once the channel opens.
@@ -1590,6 +1592,7 @@ impl Viewer {
                 video_mid: None,
                 audio_mids: Vec::new(),
                 video_pt: None,
+                video_hevc: false,
                 opus_pt: None,
                 control: None,
                 control_due: false,
@@ -1673,16 +1676,28 @@ impl Viewer {
         let Some(writer) = self.rtc.writer(mid) else {
             return;
         };
+        // What the pictures are is read off each keyframe's parameter sets: the stream
+        // can change from H.264 to HEVC and back, and each goes by its own payload type.
+        if frame.keyframe {
+            let hevc = aw_proto::hevc::parameter_sets(&frame.data).is_some();
+            if hevc != self.video_hevc {
+                self.video_hevc = hevc;
+                self.video_pt = None;
+            }
+        }
         let pt = match self.video_pt {
             Some(pt) => pt,
-            None => match rtc::choose_h264(writer.payload_params(), H264_PROFILE_HIGH) {
-                Some(pt) => *self.video_pt.insert(pt),
-                None => {
-                    eprintln!("viewer {}: no H.264 with packetization-mode 1", self.id);
-                    self.alive = false;
-                    return;
+            None => {
+                let chosen = if self.video_hevc { rtc::choose_h265(writer.payload_params()) } else { rtc::choose_h264(writer.payload_params(), H264_PROFILE_HIGH) };
+                match chosen {
+                    Some(pt) => *self.video_pt.insert(pt),
+                    None => {
+                        eprintln!("viewer {}: no {} to send in", self.id, if self.video_hevc { "HEVC" } else { "H.264 with packetization-mode 1" });
+                        self.alive = false;
+                        return;
+                    }
                 }
-            },
+            }
         };
         let writer = match frame.captured {
             Some(capture_time) => writer.abs_capture_time(AbsCaptureTime {

@@ -7,19 +7,29 @@
 //
 // The host says of its share, to everyone in the call and again whenever it changes: which
 // of its streams it is (none: controls only, where the picture comes some other way, a
-// capture card for one), what to play with, and whose input is on. Nobody's is until the
-// host switches it on, and only the host can.
+// capture card for one), what it asks for (the keyboard and mouse, or a controller of one
+// kind), who plays in what order, and which of each person's inputs are on. Nobody's is
+// until the host switches it on, and only the host can.
+//
+// Everyone sends what the host asked for. Someone who holds something else has their own
+// page make it of what they hold (`gameInput.ts`): a controller of the other kind, a
+// controller where keys were asked for, the keyboard and mouse where a controller was. The
+// host's PC translates nothing.
+//
+// The overlay (`GameOverlay`): a panel that slides in from the left over the game, on the
+// host's PC as on a player's, with the key bound to it. While the host has it open nobody's
+// input is taken (`held`: no one sends, and the host's back end takes none).
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { app } from './app.svelte';
 import { saveCustomPreset, type CustomSettings } from './backend';
 import { voice } from './rtc';
-import { shareSources, stopSharing } from './share';
+import { sharedSources, shareSources, stopSharing } from './share';
 import { sameSource, sourceName, studioChannels, type SourceRef } from './studio';
 
 /**
- * What people play with: the keyboard and mouse, or a controller, which the host's PC
- * then sees as an Xbox or a PlayStation one. Controllers are made by a plugin (role
- * `game.controller`): the app itself knows no driver.
+ * What the host asks for: the keyboard and mouse, or a controller, which the host's PC
+ * then sees as an XInput (Xbox) or a PlayStation one. Controllers are made by a plugin
+ * (role `game.controller`): the app itself knows no driver.
  */
 /** What the game share's widget being made smaller is kept under, beside the plugins' widgets (`shares.isSmall`). */
 export const GAME_WIDGET = 'game';
@@ -39,7 +49,13 @@ export async function controllerSupport(): Promise<ControllerSupport> {
   return invoke<ControllerSupport>('game_controllers');
 }
 
-export const controllerName = (c: Controller) => (c === 'xbox' ? 'Xbox controller' : c === 'playstation' ? 'PlayStation controller' : 'Keyboard and mouse');
+export const controllerName = (c: Controller) => (c === 'xbox' ? 'XInput controller' : c === 'playstation' ? 'PlayStation controller' : 'Keyboard and mouse');
+
+/** One of a person's inputs the host switches on or off: the keyboard and the mouse each by itself, or the controller. */
+export type Device = 'keys' | 'mouse' | 'pad';
+/** The inputs there are to switch for what the host asked for. */
+export const devicesOf = (c: Controller): Device[] => (c === 'keyboard' ? ['keys', 'mouse'] : ['pad']);
+export const DEVICE_NAME: Record<Device, string> = { keys: 'keyboard', mouse: 'mouse', pad: 'controller' };
 
 /** What is shared: one application, the host's screens (remote desktop), or nothing (controls only). */
 export type GameKind = 'app' | 'desktop' | 'controls';
@@ -54,24 +70,27 @@ export interface GameShareState {
   /** The application's name, or what it is called instead. */
   name: string;
   controller: Controller;
-  /** A controller of another kind is made to look like the kind chosen; else each is passed on as the kind it is. */
-  emulate: boolean;
   /** Everyone plays as one controller, for a game that takes only one. */
-  shared: boolean;
-  /** The people whose input is on. */
-  allowed: string[];
+  single: boolean;
+  /** The people who play, in the host's order: the first is controller 1, and so on. */
+  order: string[];
+  /** Which of each person's inputs are on, by person; someone not there has none on. */
+  on: Record<string, Device[]>;
   /** Input waits: the game is not in front on the host's PC. */
   paused: boolean;
+  /** Input waits: the host has its overlay open. */
+  held: boolean;
 }
 
 export interface GameChoice extends CustomSettings {
+  /** The input type the host asks for. */
   controller: Controller;
-  /** For a controller: sent as the kind it is, or made to look like the kind chosen. */
-  emulate: boolean;
+  /** Emulate a single controller: everyone plays as one. */
+  single: boolean;
 }
 
 const CHOICE_KEY = 'aw.gameShare';
-const DEFAULT_CHOICE: GameChoice = { maxHeight: 1080, fps: 60, bitrateKbps: 8000, controller: 'keyboard', emulate: true };
+const DEFAULT_CHOICE: GameChoice = { maxHeight: 1080, fps: 60, bitrateKbps: 8000, controller: 'keyboard', single: false };
 export const GAME_HEIGHTS = [720, 1080, 1440, 2160];
 export const GAME_RATES = [30, 60, 120];
 export const GAME_BITRATE = { min: 1000, max: 50000, step: 500 };
@@ -85,7 +104,7 @@ export function savedChoice(): GameChoice {
         fps: c.fps,
         bitrateKbps: Math.min(GAME_BITRATE.max, Math.max(GAME_BITRATE.min, c.bitrateKbps)),
         controller: ['keyboard', 'xbox', 'playstation'].includes(c.controller) ? c.controller : 'keyboard',
-        emulate: c.emulate !== false,
+        single: c.single === true,
       };
     }
   } catch {
@@ -98,8 +117,14 @@ export function savedChoice(): GameChoice {
 function stateFrom(m: Record<string, unknown>): GameShareState | null {
   if (!['app', 'desktop', 'controls'].includes(m.kind as string) || !Array.isArray(m.channels) || typeof m.name !== 'string' || !['keyboard', 'xbox', 'playstation'].includes(m.controller as string)) return null;
   const channels = m.channels.filter((c): c is number => Number.isInteger(c) && c >= 0).slice(0, 16);
-  const allowed = Array.isArray(m.allowed) ? m.allowed.filter((a): a is string => typeof a === 'string').slice(0, 64) : [];
-  return { kind: m.kind as GameKind, channels, name: m.name.slice(0, 80), controller: m.controller as Controller, emulate: m.emulate !== false, shared: m.shared === true, allowed, paused: m.paused === true };
+  const order = Array.isArray(m.order) ? m.order.filter((a): a is string => typeof a === 'string').slice(0, 64) : [];
+  const on: Record<string, Device[]> = {};
+  if (m.on && typeof m.on === 'object') {
+    for (const [who, devices] of Object.entries(m.on as Record<string, unknown>).slice(0, 64)) {
+      if (Array.isArray(devices)) on[who] = (['keys', 'mouse', 'pad'] as Device[]).filter((d) => devices.includes(d));
+    }
+  }
+  return { kind: m.kind as GameKind, channels, name: m.name.slice(0, 80), controller: m.controller as Controller, single: m.single === true, order, on, paused: m.paused === true, held: m.held === true };
 }
 
 class GameShare {
@@ -123,7 +148,8 @@ class GameShare {
         this.theirs = rest;
       }
       // Someone who comes back is asked for again: their input does not switch itself on.
-      if (this.mine?.allowed.includes(peer)) void this.allow(peer, false);
+      if (this.mine?.on[peer]?.length) for (const d of this.mine.on[peer]) void this.set(peer, d, false);
+      this.place();
     };
   }
 
@@ -151,8 +177,8 @@ class GameShare {
 
   /**
    * Starts a game share in the call's room. An application goes out as the one stream
-   * shared; a remote desktop as one stream for each screen chosen; either ends whatever
-   * else was shared, and goes out at the size, rate and bitrate chosen. Controls only
+   * shared; a remote desktop as one stream for each screen chosen; either first ends
+   * whatever else was shared, and goes out at the size, rate and bitrate chosen. Controls only
    * changes nothing shared, and input goes to whatever is in front on this PC.
    */
   async start(room: string, target: GameTarget, choice: GameChoice): Promise<void> {
@@ -168,6 +194,14 @@ class GameShare {
       const sources = target.kind === 'app' ? [target.source] : target.kind === 'desktop' ? target.sources : [];
       const shown: { channel: number; source: SourceRef }[] = [];
       if (sources.length) {
+        // Whatever is shared now ends first, and whoever watches it is put out of it: a
+        // game share is a stream of its own, not a running one changed under its viewers
+        // (who then could not get into it).
+        if ((await sharedSources()).length) {
+          await stopSharing();
+          await app.updateSharing();
+          await new Promise((r) => setTimeout(r, 400));
+        }
         await saveCustomPreset({ maxHeight: choice.maxHeight, fps: choice.fps, bitrateKbps: choice.bitrateKbps });
         await shareSources(room, sources);
         const view = await studioChannels();
@@ -185,12 +219,14 @@ class GameShare {
           : target.kind === 'desktop'
             ? { kind: 'desktop', screens: shown.flatMap((s) => (s.source.kind === 'display' ? [{ channel: s.channel, device: s.source.device }] : [])) }
             : { kind: 'controls' };
-      if (isTauri()) await invoke('game_start', { target: told, controller: choice.controller, emulate: choice.emulate });
+      if (isTauri()) await invoke('game_start', { target: told, controller: choice.controller, single: choice.single });
       this.sources = sources;
       const name = target.kind === 'app' ? sourceName(target.source) : target.kind === 'desktop' ? 'Remote desktop' : 'Controls only';
-      this.mine = { kind: target.kind, channels: shown.map((s) => s.channel), name, controller: choice.controller, emulate: choice.emulate, shared: false, allowed: [], paused: false };
+      this.mine = { kind: target.kind, channels: shown.map((s) => s.channel), name, controller: choice.controller, single: choice.single, order: [], on: {}, paused: false, held: false };
       voice.takesInput = true;
+      this.place();
       this.tell();
+      this.onhost(true);
       this.watching = setInterval(() => void this.look(), 1000);
     } finally {
       this.busy = false;
@@ -220,6 +256,7 @@ class GameShare {
     this.mine = null;
     this.sources = [];
     this.tell();
+    this.onhost(false);
     if (isTauri()) await invoke('game_stop').catch(() => {});
   }
 
@@ -234,6 +271,7 @@ class GameShare {
     const status = await invoke<{ active: boolean; paused: boolean; problem: string | null }>('game_status').catch(() => null);
     if (!status || this.mine !== mine) return;
     if (!status.active) return void this.end();
+    this.place();
     if (status.problem !== this.problem) {
       this.problem = status.problem;
       if (status.problem) app.say(status.problem);
@@ -244,21 +282,62 @@ class GameShare {
     }
   }
 
-  /** The host switches a person's input on or off. */
-  async allow(peer: string, on: boolean): Promise<void> {
-    if (!this.mine) return;
-    const rest = this.mine.allowed.filter((p) => p !== peer);
-    this.mine = { ...this.mine, allowed: on ? [...rest, peer] : rest };
+  /** The host's overlay is to open or close (the game share began or ended: `on`, then the key). Set by the page. */
+  onhost: (on: boolean) => void = () => {};
+
+  /** The host switches one of a person's inputs on or off. */
+  async set(peer: string, device: Device, on: boolean): Promise<void> {
+    const mine = this.mine;
+    if (!mine || !devicesOf(mine.controller).includes(device)) return;
+    const rest = (mine.on[peer] ?? []).filter((d) => d !== device);
+    const now = on ? [...rest, device] : rest;
+    const { [peer]: _, ...others } = mine.on;
+    this.mine = { ...mine, on: now.length ? { ...others, [peer]: now } : others };
     this.tell();
-    if (isTauri()) await invoke('game_allow', { peer, on }).catch((e) => app.say(String(e)));
+    const allow = { keys: now.includes('keys'), mouse: now.includes('mouse'), pad: now.includes('pad') };
+    if (isTauri()) await invoke('game_allow', { peer, allow }).catch((e) => app.say(String(e)));
   }
 
-  /** Everyone as one controller, or each as their own. */
-  setShared(on: boolean) {
+  /** The people in the call who can play (everyone but the host), in the host's order; those it has not placed yet come last. */
+  players(host: string, state: GameShareState): string[] {
+    const there = app.inVoice(app.me?.voice ?? '').map((p) => p.id).filter((id) => id !== host);
+    return [...state.order.filter((id) => there.includes(id)), ...there.filter((id) => !state.order.includes(id))];
+  }
+
+  /** Brings the host's order in line with who is in the call, and says so when it changed. */
+  private place() {
+    const mine = this.mine;
+    if (!mine || !app.me) return;
+    const order = this.players(app.me.id, mine);
+    if (order.length === mine.order.length && order.every((id, i) => id === mine.order[i])) return;
+    this.reordered(order);
+  }
+
+  private reordered(order: string[]) {
     if (!this.mine) return;
-    this.mine = { ...this.mine, shared: on };
+    this.mine = { ...this.mine, order };
     this.tell();
-    if (isTauri()) void invoke('game_shared', { on }).catch((e) => app.say(String(e)));
+    if (isTauri()) void invoke('game_order', { order }).catch((e) => app.say(String(e)));
+  }
+
+  /** The host puts `peer` where `onto` is in the order: the order is the controllers'. */
+  move(peer: string, onto: string) {
+    const mine = this.mine;
+    if (!mine || !app.me) return;
+    const order = this.players(app.me.id, mine);
+    const [from, to] = [order.indexOf(peer), order.indexOf(onto)];
+    if (from < 0 || to < 0 || from === to) return;
+    order.splice(to, 0, ...order.splice(from, 1));
+    this.reordered(order);
+  }
+
+  /** The host's overlay opened or closed: while it is open nobody's input is taken. */
+  hold(on: boolean) {
+    const mine = this.mine;
+    if (!mine || mine.held === on) return;
+    this.mine = { ...mine, held: on };
+    this.tell();
+    if (isTauri()) void invoke('game_hold', { on }).catch((e) => app.say(String(e)));
   }
 
   /** The game share that `streamer`'s stream `channel` belongs to, if it does to one. */
@@ -267,10 +346,15 @@ class GameShare {
     return g && (g.kind === 'controls' || g.channels.includes(channel)) ? g : null;
   }
 
+  /** Which of this PC's inputs the host of that stream switched on. */
+  devices(streamer: string, channel: number): Device[] {
+    const g = this.of(streamer, channel);
+    return (g && app.me && g.on[app.me.id]) || [];
+  }
+
   /** Whether what is pressed here over that stream goes to its host. */
   mayPlay(streamer: string, channel: number): boolean {
-    const g = this.of(streamer, channel);
-    return !!g && !!app.me && g.allowed.includes(app.me.id);
+    return this.devices(streamer, channel).length > 0;
   }
 }
 

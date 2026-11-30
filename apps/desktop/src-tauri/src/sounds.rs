@@ -6,6 +6,11 @@
 //! folder is the whole board and nothing is kept beside it. Friends' bites are cached in
 //! `sounds\friends\<node>-<id>-<age>.opus`, so a bite fetched once plays at once after.
 //!
+//! A button cut from a longer sound keeps that sound too, in `sounds\sources`
+//! (`<id>-<age>.bin`, the file as it was dropped, and `<id>-<age>.json`, the part kept),
+//! so the part and its length can be chosen again later. Sources stay on this PC: friends
+//! only ever get the bite.
+//!
 //! IDs (`Chris_000`) come from the user's name. Each new bite gets a random age, and the
 //! ages each ID has had are kept (`SOUND_AGES`), so a bite made on a deleted one's ID gets
 //! another age and friends who muted the old one hear the new one. Mutes are kept per
@@ -36,6 +41,8 @@ use crate::settings::{SOUND_AGES, SOUND_MUTES, Settings};
 const MAX_IMPORT_BYTES: u64 = 50 * 1024 * 1024;
 /// Friends' bites, inside the sounds folder.
 const FRIENDS: &str = "friends";
+/// The sounds this user's buttons were cut from, inside the sounds folder.
+const SOURCES: &str = "sources";
 /// Every window hears this when the board or the mutes change.
 const CHANGED: &str = "sounds-changed";
 
@@ -68,8 +75,10 @@ pub fn start(app: &AppHandle) {
         crate::folders::data()
     })
     .and_then(|dir| {
-        std::fs::create_dir_all(dir.join(FRIENDS))
-            .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+        for folder in [FRIENDS, SOURCES] {
+            std::fs::create_dir_all(dir.join(folder))
+                .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+        }
         Ok(dir)
     });
     match &dir {
@@ -83,6 +92,15 @@ pub fn start(app: &AppHandle) {
         let own = aw_sound::list(dir);
         if merge_ages(&mut ages, own.iter().map(|(_, info)| &info.meta)) {
             settings.set(SOUND_AGES, &ages);
+        }
+        // Sources of buttons that are gone (their files were deleted by hand).
+        let kept: Vec<String> = own.iter().map(|(_, info)| source_stem(&info.meta.id, info.meta.age).to_lowercase()).collect();
+        for entry in std::fs::read_dir(dir.join(SOURCES)).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !kept.contains(&stem) {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
     app.manage(SoundState {
@@ -157,8 +175,49 @@ fn find_own(dir: &Path, id: &str) -> Result<Own> {
     })
 }
 
-fn card(info: &SoundInfo) -> SoundCard {
+/// The part of its source a button keeps, in milliseconds from the source's start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Crop {
+    start_ms: u32,
+    end_ms: u32,
+}
+
+fn source_stem(id: &str, age: u8) -> String {
+    format!("{id}-{age:02}")
+}
+
+/// Where a button's source and the part kept of it are.
+fn source_paths(dir: &Path, id: &str, age: u8) -> (PathBuf, PathBuf) {
+    let stem = dir.join(SOURCES).join(source_stem(id, age));
+    (stem.with_extension("bin"), stem.with_extension("json"))
+}
+
+/// The part a button keeps of its source, when it has one.
+fn source_crop(dir: &Path, meta: &SoundMeta) -> Option<Crop> {
+    let (sound, part) = source_paths(dir, &meta.id, meta.age);
+    let crop: Crop = serde_json::from_slice(&std::fs::read(part).ok()?).ok()?;
+    (crop.start_ms < crop.end_ms && sound.is_file()).then_some(crop)
+}
+
+fn forget_source(dir: &Path, meta: &SoundMeta) {
+    let (sound, part) = source_paths(dir, &meta.id, meta.age);
+    let _ = std::fs::remove_file(sound);
+    let _ = std::fs::remove_file(part);
+}
+
+/// A check of a bite's bytes (FNV-1a), never 0: what its card says, so a friend can tell
+/// a copy they kept from the bite as it is now.
+fn mark_of(bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
+        .max(1)
+}
+
+fn card(info: &SoundInfo, bytes: &[u8]) -> SoundCard {
     SoundCard {
+        mark: mark_of(bytes),
         id: info.meta.id.clone(),
         age: info.meta.age,
         name: info.meta.name.clone(),
@@ -176,7 +235,7 @@ fn publish(app: &AppHandle) {
     };
     let sounds = load_own(&dir)
         .into_iter()
-        .map(|own| (card(&own.info), own.bytes))
+        .map(|own| (card(&own.info, &own.bytes), own.bytes))
         .collect();
     app.state::<HostState>().node().set_sounds(sounds);
 }
@@ -261,14 +320,18 @@ fn parse_friend_file(name: &str) -> Option<(String, String, u8)> {
 }
 
 /// Checks that bytes from a friend are a bite and the one that was asked for. With a
-/// length, also that it is that long (a re-cropped bite keeps its ID and age).
-fn check_bite(bytes: &[u8], id: &str, age: u8, duration_ms: Option<u32>) -> Result<SoundInfo> {
+/// length or a mark (from their card), also that it is that long and those very bytes
+/// (a bite cut again keeps its ID and age, and may keep its length).
+fn check_bite(bytes: &[u8], id: &str, age: u8, duration_ms: Option<u32>, mark: Option<u32>) -> Result<SoundInfo> {
     let info = aw_sound::read(bytes)?;
     if !info.meta.id.eq_ignore_ascii_case(id) || info.meta.age != age {
         bail!("that sound button has changed since it was played");
     }
     if duration_ms.is_some_and(|d| d != info.duration_ms) {
         bail!("that sound button has been cropped again");
+    }
+    if mark.is_some_and(|m| m != 0 && m != mark_of(bytes)) {
+        bail!("that sound button has been changed");
     }
     Ok(info)
 }
@@ -422,6 +485,13 @@ struct Upload {
     /// A new crop of this bite: the same ID and age with new sound.
     #[serde(default)]
     replace: Option<String>,
+    /// The part of its source the samples are, when the button keeps (or is to keep) one.
+    #[serde(default)]
+    crop: Option<Crop>,
+    /// How many bytes at the end of the body are the source: the sound it was cut from,
+    /// as the file was. 0 when none is sent (there is none, or it is kept already).
+    #[serde(default)]
+    source: usize,
 }
 
 /// Samples per channel in the longest bite (15 s at 48 kHz).
@@ -429,15 +499,25 @@ const MAX_UPLOAD_SAMPLES: u64 =
     aw_sound::MAX_DURATION_MS as u64 * aw_encode::opus::RATE as u64 / 1000;
 
 /// Takes apart `add_sound`'s body: the length of a JSON header (u32, little-endian), the
-/// header, then 48 kHz stereo samples (f32, little-endian, interleaved). Raw bytes, as
-/// 15 s of samples would be megabytes of JSON.
-fn parse_upload(body: &[u8]) -> Result<(Upload, Vec<f32>)> {
+/// header, then 48 kHz stereo samples (f32, little-endian, interleaved), then the source
+/// when the header says how long one is. Raw bytes, as 15 s of samples would be megabytes
+/// of JSON.
+fn parse_upload(body: &[u8]) -> Result<(Upload, Vec<f32>, &[u8])> {
     let cut = || anyhow!("the sound did not arrive whole");
     let (len, rest) = body.split_first_chunk::<4>().ok_or_else(cut)?;
     let len = u32::from_le_bytes(*len) as usize;
-    let (header, samples) = rest.split_at_checked(len).ok_or_else(cut)?;
+    let (header, rest) = rest.split_at_checked(len).ok_or_else(cut)?;
     let upload: Upload =
         serde_json::from_slice(header).context("the sound's details did not arrive whole")?;
+    if upload.source as u64 > MAX_IMPORT_BYTES {
+        bail!("the sound it is cut from is bigger than 50 MB");
+    }
+    let (samples, source) = rest
+        .split_at_checked(rest.len().checked_sub(upload.source).ok_or_else(cut)?)
+        .ok_or_else(cut)?;
+    if !source.is_empty() && sniff_audio(source).is_none() {
+        bail!("the sound it is cut from is not a sound file");
+    }
     let (frames, left) = samples.as_chunks::<8>();
     if !left.is_empty() {
         bail!("the sound is not stereo: its samples do not pair up");
@@ -457,7 +537,7 @@ fn parse_upload(body: &[u8]) -> Result<(Upload, Vec<f32>)> {
             ]
         })
         .collect();
-    Ok((upload, pcm))
+    Ok((upload, pcm, source))
 }
 
 /// One of this user's buttons, for the page.
@@ -472,11 +552,15 @@ pub struct OwnBite {
     duration_ms: u32,
     /// Changes whenever the file does.
     version: u64,
+    /// The part kept of the sound it was cut from, when that sound is kept: the part and
+    /// its length can then be chosen again.
+    source: Option<Crop>,
 }
 
-fn own_view(info: &SoundInfo, version: u64) -> OwnBite {
+fn own_view(dir: &Path, info: &SoundInfo, version: u64) -> OwnBite {
     let meta = &info.meta;
     OwnBite {
+        source: source_crop(dir, meta),
         id: meta.id.clone(),
         age: meta.age,
         name: meta.name.clone(),
@@ -527,7 +611,7 @@ pub fn sound_board(app: AppHandle) -> BoardView {
         Ok(dir) => (
             aw_sound::list(&dir)
                 .iter()
-                .map(|(path, info)| own_view(info, modified_ms(path)))
+                .map(|(path, info)| own_view(&dir, info, modified_ms(path)))
                 .collect(),
             None,
         ),
@@ -558,6 +642,18 @@ pub fn sound_bite(app: AppHandle, id: String) -> Result<Response, String> {
     let dir = app.state::<SoundState>().dir()?;
     let own = find_own(&dir, &id).map_err(|e| format!("{e:#}"))?;
     Ok(Response::new(own.bytes))
+}
+
+/// The sound one of this user's buttons was cut from (the file as it was dropped), to
+/// choose the part kept again.
+#[tauri::command(async)]
+pub fn sound_source(app: AppHandle, id: String) -> Result<Response, String> {
+    let dir = app.state::<SoundState>().dir()?;
+    let own = find_own(&dir, &id).map_err(|e| format!("{e:#}"))?;
+    let (sound, _) = source_paths(&dir, &own.info.meta.id, own.info.meta.age);
+    std::fs::read(sound)
+        .map(Response::new)
+        .map_err(|_| "that sound button was not cut from a longer sound".into())
 }
 
 /// Friends' boards, from their status. Also forgets mutes and cached files of buttons
@@ -626,8 +722,8 @@ pub fn friend_sounds(app: AppHandle) -> Vec<FriendBoard> {
 }
 
 /// A friend's bite (Ogg Opus bytes): from the cache, or fetched from them and cached. It
-/// must be the bite with that ID and age; `duration_ms` and `icon` (from their card) tell
-/// a cached copy of an older crop, or one from before its icon changed.
+/// must be the bite with that ID and age; `duration_ms`, `icon` and `mark` (from their
+/// card) tell a cached copy of an older crop, or one from before it changed.
 fn friend_bytes(
     app: &AppHandle,
     member: &str,
@@ -635,11 +731,12 @@ fn friend_bytes(
     age: u8,
     duration_ms: Option<u32>,
     icon: Option<&str>,
+    mark: Option<u32>,
 ) -> Result<Vec<u8>, String> {
     let file = friend_file(member, id, age).ok_or("that is not a friend's sound button")?;
     let path = app.state::<SoundState>().dir()?.join(FRIENDS).join(file);
     if let Ok(bytes) = std::fs::read(&path)
-        && let Ok(info) = check_bite(&bytes, id, age, duration_ms)
+        && let Ok(info) = check_bite(&bytes, id, age, duration_ms, mark)
         && icon.is_none_or(|icon| icon == info.meta.icon)
     {
         return Ok(bytes);
@@ -649,7 +746,7 @@ fn friend_bytes(
         .node()
         .fetch_bite(member, id, false)
         .map_err(|e| e.to_string())?;
-    check_bite(&bytes, id, age, None).map_err(|e| format!("{e:#}"))?;
+    check_bite(&bytes, id, age, None, None).map_err(|e| format!("{e:#}"))?;
     if let Err(e) = write_file(&path, &bytes) {
         eprintln!("sounds: could not cache a friend's bite: {e:#}");
     }
@@ -665,9 +762,10 @@ pub async fn friend_bite(
     age: u8,
     duration_ms: Option<u32>,
     icon: Option<String>,
+    mark: Option<u32>,
 ) -> Result<Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
-        friend_bytes(&app, &member, &id, age, duration_ms, icon.as_deref())
+        friend_bytes(&app, &member, &id, age, duration_ms, icon.as_deref(), mark)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -684,10 +782,11 @@ pub async fn friend_bite_icon(
     age: u8,
     duration_ms: Option<u32>,
     icon: Option<String>,
+    mark: Option<u32>,
 ) -> Result<Response, String> {
     let picture = tauri::async_runtime::spawn_blocking(move || {
-        let bytes = friend_bytes(&app, &member, &id, age, duration_ms, icon.as_deref())?;
-        let info = check_bite(&bytes, &id, age, None).map_err(|e| format!("{e:#}"))?;
+        let bytes = friend_bytes(&app, &member, &id, age, duration_ms, icon.as_deref(), mark)?;
+        let info = check_bite(&bytes, &id, age, None, None).map_err(|e| format!("{e:#}"))?;
         info.meta
             .picture
             .ok_or_else(|| "that sound button has no picture".to_string())
@@ -717,10 +816,11 @@ pub async fn add_sound(app: AppHandle, request: Request<'_>) -> Result<OwnBite, 
     let InvokeBody::Raw(body) = request.body() else {
         return Err("the sound did not arrive as samples".into());
     };
-    let (upload, pcm) = parse_upload(body).map_err(|e| format!("{e:#}"))?;
+    let (upload, pcm, source) = parse_upload(body).map_err(|e| format!("{e:#}"))?;
+    let source = source.to_vec();
     let bite = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
-        move || save_upload(&app, upload, &pcm)
+        move || save_upload(&app, upload, &pcm, &source)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -757,7 +857,7 @@ fn icon_picture(app: &AppHandle, icon: &str, old: Option<&SoundMeta>) -> Option<
 /// How the page writes a sticker as a button's icon.
 const STICKER_ICON: &str = "s:";
 
-fn save_upload(app: &AppHandle, upload: Upload, pcm: &[f32]) -> Result<OwnBite> {
+fn save_upload(app: &AppHandle, upload: Upload, pcm: &[f32], source: &[u8]) -> Result<OwnBite> {
     let state = app.state::<SoundState>();
     let dir = state.dir().map_err(|e| anyhow!(e))?;
     let _changing = state.changing.lock().unwrap();
@@ -789,7 +889,20 @@ fn save_upload(app: &AppHandle, upload: Upload, pcm: &[f32]) -> Result<OwnBite> 
     if record_age(&mut ages, &meta.id, meta.age) {
         settings.set(SOUND_AGES, &ages);
     }
-    find_own(&dir, &meta.id).map(|own| own_view(&own.info, own.version))
+    // The sound it was cut from: kept with the part these samples are, so the part can be
+    // chosen again. One sent now replaces the one kept; with none sent, the one kept
+    // stays and only the part changes. A button that is its whole sound keeps none.
+    let (sound, part) = source_paths(&dir, &meta.id, meta.age);
+    match upload.crop.filter(|c| c.start_ms < c.end_ms) {
+        Some(crop) if !source.is_empty() || sound.is_file() => {
+            if !source.is_empty() {
+                write_file(&sound, source)?;
+            }
+            write_file(&part, &serde_json::to_vec(&crop)?)?;
+        }
+        _ => forget_source(&dir, &meta),
+    }
+    find_own(&dir, &meta.id).map(|own| own_view(&dir, &own.info, own.version))
 }
 
 /// Gives one of this user's buttons a new name, icon or volume. The sound stays as it is.
@@ -816,7 +929,7 @@ pub fn edit_sound(
         };
         let bytes = aw_sound::retag(&old.bytes, &meta)?;
         write_file(&aw_sound::path_for(&dir, &meta.id), &bytes)?;
-        find_own(&dir, &meta.id).map(|own| own_view(&own.info, own.version))
+        find_own(&dir, &meta.id).map(|own| own_view(&dir, &own.info, own.version))
     };
     let bite = edit().map_err(|e| format!("{e:#}"))?;
     board_changed(&app);
@@ -844,7 +957,7 @@ fn copy_bite(app: &AppHandle, member: &str, id: &str, age: u8) -> Result<OwnBite
         }
         anyhow!("{e}")
     })?;
-    let theirs = check_bite(&bytes, id, age, None)?;
+    let theirs = check_bite(&bytes, id, age, None, None)?;
 
     let _changing = state.changing.lock().unwrap();
     let settings = app.state::<Settings>();
@@ -866,7 +979,7 @@ fn copy_bite(app: &AppHandle, member: &str, id: &str, age: u8) -> Result<OwnBite
     if record_age(&mut ages, &meta.id, meta.age) {
         settings.set(SOUND_AGES, &ages);
     }
-    find_own(&dir, &meta.id).map(|own| own_view(&own.info, own.version))
+    find_own(&dir, &meta.id).map(|own| own_view(&dir, &own.info, own.version))
 }
 
 /// Copies a friend's button to this user's board; see [`copy_bite`].
@@ -912,7 +1025,9 @@ pub fn delete_sound(app: AppHandle, id: String) -> Result<(), String> {
         let _changing = state.changing.lock().unwrap();
         let own = find_own(&dir, &id)?;
         let path = aw_sound::path_for(&dir, &own.info.meta.id);
-        std::fs::remove_file(&path).with_context(|| format!("could not delete {}", path.display()))
+        std::fs::remove_file(&path).with_context(|| format!("could not delete {}", path.display()))?;
+        forget_source(&dir, &own.info.meta);
+        Ok(())
     };
     delete().map_err(|e| format!("{e:#}"))?;
     board_changed(&app);
@@ -1105,14 +1220,19 @@ mod tests {
     #[test]
     fn bites_from_friends_must_be_the_one_asked_for() {
         let bytes = aw_sound::encode(&pcm(), &meta("Ana_000", 47)).unwrap();
-        let info = check_bite(&bytes, "Ana_000", 47, None).unwrap();
-        assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms)).is_ok());
-        assert!(check_bite(&bytes, "Ana_000", 48, None).is_err());
-        assert!(check_bite(&bytes, "Ana_001", 47, None).is_err());
-        assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms + 20)).is_err());
-        assert!(check_bite(b"OggS not really", "Ana_000", 47, None).is_err());
+        let info = check_bite(&bytes, "Ana_000", 47, None, None).unwrap();
+        assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms), None).is_ok());
+        assert!(check_bite(&bytes, "Ana_000", 48, None, None).is_err());
+        assert!(check_bite(&bytes, "Ana_001", 47, None, None).is_err());
+        assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms + 20), None).is_err());
+        assert!(check_bite(b"OggS not really", "Ana_000", 47, None, None).is_err());
 
-        let mut c = card(&info);
+        let mut c = card(&info, &bytes);
+        // Another part of the same length is other bytes: the mark tells them apart. A
+        // card that says no mark (0) is taken as it is.
+        assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms), Some(c.mark)).is_ok());
+        assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms), Some(c.mark ^ 1)).is_err());
+        assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms), Some(0)).is_ok());
         assert!(valid_card(&c));
         c.gain = 3.0;
         assert!(!valid_card(&c));
@@ -1152,11 +1272,33 @@ mod tests {
         for s in [0.5f32, -0.5, 0.25, -0.25] {
             body.extend_from_slice(&s.to_le_bytes());
         }
-        let (upload, pcm) = parse_upload(&body).unwrap();
+        let (upload, pcm, source) = parse_upload(&body).unwrap();
         assert_eq!(upload.name, "Airhorn");
         assert_eq!(upload.icon, "📯");
         assert_eq!(upload.replace, None);
+        assert_eq!(upload.crop, None);
         assert_eq!(pcm, [0.5, -0.5, 0.25, -0.25]);
+        assert!(source.is_empty());
+
+        // With the sound it was cut from after the samples, and the part kept.
+        {
+        let header = r#"{"name":"Airhorn","icon":"📯","gain":1,"crop":{"startMs":500,"endMs":1700},"source":9} "#.as_bytes();
+        let mut with_source = (header.len() as u32).to_le_bytes().to_vec();
+        with_source.extend_from_slice(header);
+        for s in [0.5f32, -0.5] {
+            with_source.extend_from_slice(&s.to_le_bytes());
+        }
+        with_source.extend_from_slice(b"OggS\x00more");
+        let (upload, pcm, source) = parse_upload(&with_source).unwrap();
+        assert_eq!(upload.crop, Some(Crop { start_ms: 500, end_ms: 1700 }));
+        assert_eq!(pcm, [0.5, -0.5]);
+        assert_eq!(source, b"OggS\x00more");
+        // A source that is no sound, or longer than the body, is refused.
+        let at = with_source.len() - 9;
+        with_source[at..at + 4].copy_from_slice(b"%PDF");
+        assert!(parse_upload(&with_source).is_err());
+        assert!(parse_upload(&with_source[..at + 4]).is_err());
+        }
 
         // Half a stereo frame, a cut header, nothing at all.
         let mut odd = body.clone();

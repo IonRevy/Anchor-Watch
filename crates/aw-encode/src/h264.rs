@@ -11,6 +11,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
 
 use crate::mf::{sample_bytes, stream_ids};
+pub use crate::program::{ProgramEncoder, ProgramSpec};
 pub use crate::software::{SOFTWARE_NAME, SwEncoder};
 
 /// The GPU the encoder runs on. It must be the device the NV12 textures live on.
@@ -38,6 +39,7 @@ impl H264Profile {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct EncoderConfig {
     pub width: u32,
     pub height: u32,
@@ -60,12 +62,31 @@ pub enum RateControl {
     Quality { quality: u32 },
 }
 
+/// What a stream is encoded as. The app's own encoders make H.264; HEVC is made only by
+/// a plugin's encoder (role `video.hevc-encoder`), for the Studio's recordings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Codec {
+    #[default]
+    H264,
+    Hevc,
+}
+
 /// The settings beside size, rate and bitrate. Each is a hint the driver may ignore.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Tuning {
+    pub codec: Codec,
     pub rate_control: RateControl,
     /// 0 is fastest, 100 the best pictures; None leaves the encoder's own choice.
     pub quality_vs_speed: Option<u32>,
+    /// The pictures are watched as they are made: whatever makes for the least delay,
+    /// over how they look.
+    pub least_delay: bool,
+    /// Each picture is looked over once before it is encoded. Only an encoder that has
+    /// such a pass makes it (a plugin's; Windows' own do not).
+    pub two_pass: bool,
+    /// How many earlier pictures a picture may be made from; None leaves the encoder's
+    /// own choice.
+    pub max_references: Option<u32>,
     /// The H.264 profile asked for; an encoder that refuses it is given another.
     pub profile: H264Profile,
 }
@@ -73,10 +94,30 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
+            codec: Codec::H264,
             rate_control: RateControl::Cbr,
             quality_vs_speed: None,
+            least_delay: false,
+            two_pass: false,
+            max_references: None,
             // WebCodecs decodes High from either encoder, and services take it.
             profile: H264Profile::High,
+        }
+    }
+}
+
+impl Tuning {
+    /// For pictures watched as they are made (a share in a call, a game share, the
+    /// Studio's preview): the encoder's fastest setting and one reference picture. On
+    /// the test PC's NVENC at 1080p60 that took the card's encoder from 20% to under 16%
+    /// (`examples/encode_cost`); the encoder's own choice of speed sits near the fast end
+    /// already, and its best-pictures end costs 37%.
+    pub fn live() -> Self {
+        Self {
+            quality_vs_speed: Some(0),
+            least_delay: true,
+            max_references: Some(1),
+            ..Self::default()
         }
     }
 }
@@ -149,10 +190,12 @@ pub fn list_encoders(adapters: &[EncoderAdapter]) -> Vec<EncoderInfo> {
     found
 }
 
-/// The encoder a pipeline runs: a hardware one or Windows' software one, driven the same
-/// way.
+/// The encoder a pipeline runs: a hardware one, a plugin's program or Windows' software
+/// one, driven the same way.
 pub enum Encoder {
     Hardware(HwEncoder),
+    /// A plugin's encoder program, on the graphics card as a hardware one is.
+    Program(ProgramEncoder),
     Software(SwEncoder),
 }
 
@@ -160,17 +203,19 @@ impl Encoder {
     pub fn name(&self) -> &str {
         match self {
             Encoder::Hardware(e) => &e.name,
+            Encoder::Program(e) => &e.name,
             Encoder::Software(e) => &e.name,
         }
     }
 
     pub fn is_hardware(&self) -> bool {
-        matches!(self, Encoder::Hardware(_))
+        matches!(self, Encoder::Hardware(_) | Encoder::Program(_))
     }
 
     pub fn wants_input(&self) -> bool {
         match self {
             Encoder::Hardware(e) => e.wants_input(),
+            Encoder::Program(e) => e.wants_input(),
             Encoder::Software(e) => e.wants_input(),
         }
     }
@@ -180,6 +225,7 @@ impl Encoder {
     pub fn force_keyframe(&mut self) -> bool {
         match self {
             Encoder::Hardware(e) => e.force_keyframe(),
+            Encoder::Program(e) => e.force_keyframe(),
             Encoder::Software(e) => e.force_keyframe(),
         }
     }
@@ -188,6 +234,10 @@ impl Encoder {
     pub fn poll(&mut self) -> Result<Option<EncoderEvent>> {
         match self {
             Encoder::Hardware(e) => e.poll(),
+            Encoder::Program(e) => match e.poll() {
+                Err(stopped) => self.give_way(stopped).map(|()| None),
+                event => event,
+            },
             Encoder::Software(e) => e.poll(),
         }
     }
@@ -201,6 +251,12 @@ impl Encoder {
     ) -> Result<()> {
         match self {
             Encoder::Hardware(e) => e.submit(nv12, sample_time, duration),
+            // A picture the program did not take is left out: the encoder in its
+            // place starts with a keyframe of the next one.
+            Encoder::Program(e) => match e.submit(nv12, sample_time, duration) {
+                Err(stopped) => self.give_way(stopped),
+                done => done,
+            },
             Encoder::Software(e) => e.submit(nv12, sample_time, duration),
         }
     }
@@ -209,6 +265,7 @@ impl Encoder {
     pub fn begin_drain(&mut self) -> Result<()> {
         match self {
             Encoder::Hardware(e) => e.begin_drain(),
+            Encoder::Program(e) => e.begin_drain(),
             Encoder::Software(e) => e.begin_drain(),
         }
     }
@@ -217,8 +274,25 @@ impl Encoder {
     pub fn finish(&mut self, timeout: Duration) -> bool {
         match self {
             Encoder::Hardware(e) => e.finish(timeout),
+            Encoder::Program(e) => e.finish(timeout),
             Encoder::Software(e) => e.finish(timeout),
         }
+    }
+
+    /// A plugin's program stopped mid-stream: the encoder it was given to fall back on
+    /// takes its place, so the stream goes on (its next picture a keyframe). With none
+    /// to fall back on, the error stands.
+    fn give_way(&mut self, stopped: anyhow::Error) -> Result<()> {
+        let Encoder::Program(e) = self else {
+            return Err(stopped);
+        };
+        let Some(fallback) = e.fallback.take() else {
+            return Err(stopped);
+        };
+        let other = fallback(&format!("{stopped:#}")).with_context(|| format!("{stopped:#}, and no other encoder would start"))?;
+        eprintln!("note: {stopped:#}; {} encodes in its place", other.name());
+        *self = other;
+        Ok(())
     }
 
     /// What to do while waiting for a picture to come out: sleep a millisecond (the
@@ -234,6 +308,12 @@ impl Encoder {
 impl From<HwEncoder> for Encoder {
     fn from(e: HwEncoder) -> Self {
         Encoder::Hardware(e)
+    }
+}
+
+impl From<ProgramEncoder> for Encoder {
+    fn from(e: ProgramEncoder) -> Self {
+        Encoder::Program(e)
     }
 }
 
@@ -708,6 +788,13 @@ pub(crate) fn configure_codec(transform: &IMFTransform, cfg: &EncoderConfig) -> 
             "quality vs speed",
             CODECAPI_AVEncCommonQualityVsSpeed,
             VARIANT::from(q.min(100)),
+        ));
+    }
+    if let Some(n) = cfg.tuning.max_references {
+        settings.push((
+            "reference pictures",
+            CODECAPI_AVEncVideoMaxNumRefFrame,
+            VARIANT::from(n.clamp(1, 16)),
         ));
     }
     for (label, api, value) in &settings {

@@ -79,6 +79,10 @@ pub struct SourceConfig {
     /// In the order the page lists them: the last is applied first.
     #[serde(default)]
     pub effects: Vec<EffectItem>,
+    /// One channel: left and right are mixed into one, heard on both sides. Otherwise the
+    /// two stay apart, and the page shows a level for each.
+    #[serde(default)]
+    pub mono: bool,
 }
 
 impl SourceConfig {
@@ -204,6 +208,7 @@ pub fn init(settings: &Settings) {
                 hidden: false,
                 tracks: first_track(),
                 effects: Vec::new(),
+                mono: kind == TrackKind::Input,
             };
             vec![
                 first(1, "Desktop", TrackKind::Desktop),
@@ -366,8 +371,14 @@ fn start_source(shared: &Arc<HostShared>, source: &Arc<Source>) -> Option<Captur
             for s in &mut packet.samples {
                 *s = (*s * now.gain).clamp(-1.0, 1.0);
             }
+            if now.mono {
+                for pair in packet.samples.chunks_exact_mut(CHANNELS as usize) {
+                    let mixed = pair.iter().sum::<f32>() / pair.len() as f32;
+                    pair.fill(mixed);
+                }
+            }
             for level in window.push(&packet.samples) {
-                ui.send_ui(json!({ "type": "studioLevel", "source": id, "peakDb": level.peak_db, "rmsDb": level.rms_db }));
+                ui.send_ui(json!({ "type": "studioLevel", "source": id, "peakDb": level.peak_db, "rmsDb": level.rms_db, "leftDb": level.sides_db[0], "rightDb": level.sides_db[1] }));
             }
             // Muted, or not one of the sources of the scene on the program.
             let out = audio
@@ -528,6 +539,8 @@ pub fn add_studio_audio(
             hidden: false,
             tracks: first_track(),
             effects: Vec::new(),
+            // A microphone is one voice: one channel until said otherwise.
+            mono: source.kind == TrackKind::Input,
         });
         sources.push(added.clone());
         added
@@ -551,6 +564,7 @@ pub struct SourceChange {
     hidden: Option<bool>,
     tracks: Option<[bool; TRACKS]>,
     effects: Option<Vec<EffectItem>>,
+    mono: Option<bool>,
 }
 
 /// Changes a source's name, volume, mute, whether the Audio panel shows it, its tracks
@@ -586,6 +600,9 @@ pub fn update_studio_audio(
         }
         if let Some(tracks) = change.tracks {
             config.tracks = tracks;
+        }
+        if let Some(mono) = change.mono {
+            config.mono = mono;
         }
         if let Some(effects) = change.effects {
             if effects.len() > MAX_EFFECTS {
@@ -688,6 +705,7 @@ mod tests {
             hidden: false,
             tracks: first_track(),
             effects: vec![effect(1, true, false, &["Spotify.exe"]), effect(2, false, true, &["chrome.exe"]), effect(3, true, false, &["Discord.exe"])],
+            mono: false,
         };
         // The one switched off counts for nothing.
         assert_eq!(source.left_out(), Some((false, vec!["Spotify.exe".to_string(), "Discord.exe".to_string()])));
@@ -731,6 +749,7 @@ mod tests {
                     },
                 },
             ],
+            mono: true,
         };
         let json = serde_json::to_value(&source).unwrap();
         assert_eq!(json["effects"][0]["kind"], "gain");

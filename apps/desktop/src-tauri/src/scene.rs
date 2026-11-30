@@ -63,6 +63,29 @@ pub struct Layer {
     /// For a plugin's source: this layer's own values of the part's settings, by key.
     #[serde(default)]
     pub values: std::collections::BTreeMap<String, f32>,
+    /// How large its source's picture was when `place` was set. A source whose picture
+    /// has another size now (a window resized, or made full screen) is drawn at the same
+    /// scale, in its new shape, about the same middle: never stretched into the old frame.
+    #[serde(default)]
+    pub size: Option<[u32; 2]>,
+    /// For a screen or a window: how it is captured. The Studio's own, apart from what
+    /// Settings › Voice and Video › Video says for calls. The page always says (a screen
+    /// by DXGI and a window by WGC, unless the source was given another).
+    #[serde(default)]
+    pub capture: crate::pipeline::video::CaptureChoice,
+}
+
+/// `place`, set for a picture of size `made`, for the picture of size `now`: the same
+/// scale each way, so the frame takes the picture's new shape.
+pub fn sized(place: Place, made: Option<[u32; 2]>, now: (u32, u32)) -> Place {
+    match made {
+        Some([w, h]) if w > 0 && h > 0 && now.0 > 0 && now.1 > 0 && (w, h) != now => Place {
+            w: place.w * now.0 as f32 / w as f32,
+            h: place.h * now.1 as f32 / h as f32,
+            ..place
+        },
+        _ => place,
+    }
 }
 
 impl Layer {
@@ -427,6 +450,17 @@ mod tests {
         assert!(matches!(chain[1], Effect::ChromaKey { .. }));
         assert_eq!(chain.len(), 2);
         assert!(scene.layers[0].place.unwrap().flip_h);
+    }
+
+    #[test]
+    fn a_resized_source_keeps_its_scale_not_its_frame() {
+        let place = Place { x: 0.5, y: 0.5, w: 0.5, h: 0.5, rotation: 0.0, flip_h: false, flip_v: false };
+        // Set for 800 by 600; the window is 1600 by 600 now: twice as wide, as tall as before.
+        let now = sized(place, Some([800, 600]), (1600, 600));
+        assert_eq!((now.w, now.h, now.x), (1.0, 0.5, 0.5));
+        // Nothing known of the size it was set for, or no picture yet: as it is.
+        assert_eq!(sized(place, None, (1600, 600)), place);
+        assert_eq!(sized(place, Some([800, 600]), (0, 0)), place);
     }
 
     #[test]

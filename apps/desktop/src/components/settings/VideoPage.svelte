@@ -11,8 +11,11 @@
    */
   import { onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
-  import { addAudioTrack, autoTracks, captureOutline, hostProfile, listAudioApps, listInputs, liveStatus, MAX_TRACKS, removeAudioTrack, setAutoTracks, setCaptureOutline, setTrackPlays, updateAudioTrack, type AudioApp, type CaptureOutline, type HostTrack, type InputDevice, type TrackKind, type TrackPlays } from '../../lib/backend';
+  import { addAudioTrack, autoTracks, hostProfile, listAudioApps, listInputs, liveStatus, MAX_TRACKS, removeAudioTrack, setAutoTracks, setShareCapture, setShareHevc, setTrackPlays, shareCapture, shareHevc, updateAudioTrack, type AudioApp, type CaptureChoice, type HostTrack, type InputDevice, type TrackKind, type TrackPlays } from '../../lib/backend';
   import Icon from '../Icon.svelte';
+  import { plugins } from '../../lib/plugins.svelte';
+  import CaptureMethod from '../CaptureMethod.svelte';
+  import GpuPreference from '../GpuPreference.svelte';
   import Switch from '../Switch.svelte';
 
   const ANCHOR_WATCH = 'anchor-watch.exe';
@@ -32,7 +35,11 @@
   let inputs = $state<InputDevice[]>([]);
   let live = $state(false);
   let auto = $state<boolean | null>(null);
-  let outline = $state<CaptureOutline | null>(null);
+  let capture = $state<CaptureChoice | null>(null);
+  /** Shares go out in HEVC while everyone watching can show it. */
+  let hevc = $state(false);
+  /** A plugin that encodes HEVC is on and can work here: without one there is nothing to choose. */
+  const hevcEncoder = $derived(plugins.forRole('video.hevc-encoder').find(({ part }) => !part.unavailable));
   let busy = $state(false);
   let addApp = $state('');
 
@@ -40,13 +47,14 @@
   const usual = $derived(tracks[0]?.kind === 'input' && !!tracks[1] && isAnchorWatch(tracks[1]));
 
   async function load() {
-    const [profile, a, i, l, c, o] = await Promise.all([hostProfile(), listAudioApps().catch(() => []), listInputs().catch(() => []), liveStatus().catch(() => null), autoTracks(), captureOutline().catch(() => null)]);
+    const [profile, a, i, l, c, o] = await Promise.all([hostProfile(), listAudioApps().catch(() => []), listInputs().catch(() => []), liveStatus().catch(() => null), autoTracks(), shareCapture().catch(() => null)]);
     tracks = profile.tracks;
     apps = a;
     inputs = i;
     live = l?.live ?? false;
     auto = c;
-    outline = o;
+    capture = o;
+    hevc = await shareHevc().catch(() => false);
   }
 
   async function run(job: () => Promise<unknown>) {
@@ -88,10 +96,9 @@
     await setAutoTracks(on);
   }
 
-  async function setOutline(on: boolean) {
-    if (!outline) return;
-    outline = { ...outline, on };
-    await setCaptureOutline(on);
+  async function setCapture(choice: CaptureChoice) {
+    capture = choice;
+    await setShareCapture(choice);
   }
 
   onMount(load);
@@ -147,13 +154,29 @@
   {#if addApp}<button class="btn" disabled={live || busy} onclick={() => void run(async () => { await add('app', addApp, appName(addApp), 'source'); addApp = ''; })}>Add</button>{/if}
 </div>
 
-{#if outline}
-  <div class="toggle outline"><Switch checked={outline.on} label="Outline captured screens and apps" onchange={setOutline} /><span>Outline captured screens and apps</span></div>
+{#if capture}
+  <div class="capture">
+    <CaptureMethod value={capture} onchange={(c) => void setCapture(c)} />
+    <p class="muted">For the screens, apps and games you share in a call, from the next one you share. The Studio's sources each have their own.</p>
+  </div>
 {/if}
+{#if hevcEncoder}
+  <div class="capture">
+    <div class="toggle"><Switch checked={hevc} label="Share in HEVC when everyone watching can show it" onchange={(on) => ((hevc = on), void setShareHevc(on))} /><span>Share in HEVC when everyone watching can show it</span></div>
+    <p class="muted">HEVC looks better at the same bitrate. It is encoded by {hevcEncoder.plugin.name}, and shown only by people who have a plugin that decodes it: they are offered yours. While anyone watching goes without, the share is H.264 for everyone.</p>
+  </div>
+{/if}
+<div class="capture"><GpuPreference /></div>
 
 <style>
-  .outline {
+  .capture {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     margin-top: 16px;
+  }
+  .capture .muted {
+    margin: 0;
   }
   .tracks {
     display: flex;

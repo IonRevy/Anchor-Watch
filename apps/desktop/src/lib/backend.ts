@@ -31,6 +31,8 @@ export interface WindowInfo {
   width: number;
   height: number;
   minimized: boolean;
+  /** It looks like a game's window (the back end's `games`). */
+  game: boolean;
 }
 
 export interface PresetList {
@@ -200,7 +202,7 @@ export type WatchEvent =
   /** The connection dropped; attempt `attempt` starts in `retryInMs`. `connected` follows when it is back. */
   | { type: 'reconnecting'; attempt: number; retryInMs: number }
   /** For good: the host ended, or rejoining was refused (`message` says why). */
-  | { type: 'ended'; reason: 'hostEnded' | 'lost' | 'refused'; message?: string };
+  | { type: 'ended'; reason: 'hostEnded' | 'lost' | 'refused' | 'noPath'; message?: string };
 
 /** A clip in the library. Times are ms since the Unix epoch. */
 export interface ClipInfo {
@@ -370,30 +372,92 @@ export async function setAutoTracks(on: boolean): Promise<void> {
   else mockAutoTracks = on;
 }
 
-/** Windows's yellow outline round a captured screen or window, and whether going without it means capturing another way (before Windows 11 it does). */
-export interface CaptureOutline {
-  on: boolean;
-  otherWay: boolean;
+/** DXGI: Desktop Duplication, which draws nothing on the screen. WGC: Windows Graphics Capture. */
+export type CaptureMethod = 'dxgi' | 'wgc';
+
+/** How a screen or a window is captured. */
+export interface CaptureChoice {
+  method: CaptureMethod;
+  /** WGC only: Windows' yellow border is wanted. Not wanted, Windows is asked to leave it out, which Windows 11 does. */
+  outline: boolean;
 }
 
-export async function captureOutline(): Promise<CaptureOutline> {
-  if (!isTauri()) return { on: mockOutline, otherWay: true };
-  return invoke<CaptureOutline>('capture_outline');
+export const CAPTURE_DEFAULT: CaptureChoice = { method: 'dxgi', outline: false };
+
+/** How what is shared in a call is captured. The Studio's sources each have their own choice. */
+export async function shareCapture(): Promise<CaptureChoice> {
+  if (!isTauri()) return mockCapture;
+  return invoke<CaptureChoice>('share_capture_choice');
 }
 
-/** Takes effect for what is shared, or added to the Studio, from now on. */
-export async function setCaptureOutline(on: boolean): Promise<void> {
-  if (isTauri()) await invoke('set_capture_outline', { on });
-  else mockOutline = on;
+/** Takes effect for what is shared from now on. */
+export async function setShareCapture(capture: CaptureChoice): Promise<void> {
+  if (isTauri()) await invoke('set_share_capture', { capture });
+  else mockCapture = capture;
+}
+
+export type GpuChoice = 'auto' | 'saving' | 'performance';
+
+/** Windows' graphics preference for the app: which card it is started on, where a PC has more than one. */
+export interface GpuPreferenceView {
+  preference: GpuChoice;
+  /** Not what the app was started with: it takes effect at the next start. */
+  pending: boolean;
+  cards: number;
+  savingCard: string | null;
+  performanceCard: string | null;
+}
+
+let mockGpu: GpuPreferenceView = { preference: 'auto', pending: false, cards: 2, savingCard: 'Intel UHD Graphics 770', performanceCard: 'NVIDIA GeForce RTX 2070' };
+
+export async function gpuPreference(): Promise<GpuPreferenceView> {
+  if (!isTauri()) return mockGpu;
+  return invoke<GpuPreferenceView>('gpu_preference');
+}
+
+/** Windows keeps the choice for the app and reads it when the app next starts. */
+export async function setGpuPreference(preference: GpuChoice): Promise<GpuPreferenceView> {
+  if (!isTauri()) return (mockGpu = { ...mockGpu, preference, pending: preference !== 'auto' });
+  return invoke<GpuPreferenceView>('set_gpu_preference', { preference });
+}
+
+let mockShareHevc = false;
+
+/** Whether this PC's shares go out in HEVC while everyone watching can show it (they are H.264 otherwise). */
+export async function shareHevc(): Promise<boolean> {
+  if (!isTauri()) return mockShareHevc;
+  return invoke<boolean>('share_hevc');
+}
+
+/** Takes effect within a couple of seconds, on what is being shared too. */
+export async function setShareHevc(on: boolean): Promise<void> {
+  if (isTauri()) await invoke('set_share_hevc', { on });
+  else mockShareHevc = on;
+}
+
+/**
+ * For someone watching `streamer`: the id of the plugin to ask them for, when their shares
+ * would be HEVC and this PC, having nothing to show HEVC with, is what keeps them in H.264.
+ */
+export async function hevcNotice(streamer: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>('hevc_notice', { streamer });
+}
+
+let hidesBorder: Promise<boolean> | null = null;
+
+/** Whether this Windows leaves the yellow border out of a WGC capture when asked (Windows 11 does). */
+export function captureHidesBorder(): Promise<boolean> {
+  return (hidesBorder ??= isTauri() ? invoke<boolean>('capture_hides_border').catch(() => false) : Promise.resolve(false));
 }
 
 /** Windows that can be shared. */
 export async function listWindows(): Promise<WindowInfo[]> {
   if (!isTauri()) {
     return [
-      { id: '101', title: 'Fortnite', app: 'Fortnite', exe: 'FortniteClient-Win64-Shipping.exe', width: 2560, height: 1440, minimized: false },
-      { id: '102', title: 'Inbox - Outlook', app: 'Microsoft Outlook', exe: 'OUTLOOK.EXE', width: 1400, height: 900, minimized: false },
-      { id: '103', title: 'Spotify Premium', app: 'Spotify', exe: 'Spotify.exe', width: 1200, height: 800, minimized: true },
+      { id: '101', title: 'Fortnite', app: 'Fortnite', exe: 'FortniteClient-Win64-Shipping.exe', width: 2560, height: 1440, minimized: false, game: true },
+      { id: '102', title: 'Inbox - Outlook', app: 'Microsoft Outlook', exe: 'OUTLOOK.EXE', width: 1400, height: 900, minimized: false, game: false },
+      { id: '103', title: 'Spotify Premium', app: 'Spotify', exe: 'Spotify.exe', width: 1200, height: 800, minimized: true, game: false },
     ];
   }
   return invoke<WindowInfo[]>('list_windows');
@@ -680,7 +744,7 @@ let mockTracks: HostTrack[] = [
   { id: 3, name: 'Fortnite', kind: 'app', target: 'FortniteClient-Win64-Shipping.exe', send: true, gain: 1, available: false, note: { kind: 'waiting', message: "FortniteClient-Win64-Shipping isn't running. The track picks it up when it starts." }, plays: 'source' },
 ];
 let mockAutoTracks = true;
-let mockOutline = true;
+let mockCapture: CaptureChoice = CAPTURE_DEFAULT;
 let mockName = 'Chris';
 let mockRendezvous: string | null = null;
 let mockPreset = 'low-latency';

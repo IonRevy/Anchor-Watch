@@ -15,6 +15,7 @@
     holds,
     read,
     timelineParts,
+    toldAt,
     truthy,
     valueOf,
     type Element,
@@ -76,8 +77,11 @@
   // ---- The timeline: it moves on by itself while `moving` holds, from where it was told.
   let told = $state({ at: 0, since: 0 });
   const atValue = $derived(el.kind === 'timeline' ? Number(bound(scope, el.at)) || 0 : 0);
+  // When it was told: the same position told again (0 at the start of the next song, the
+  // place a song was paused at) starts the count again all the same.
+  const atTold = $derived(el.kind === 'timeline' ? toldAt(scope, el.at) : undefined);
   $effect(() => {
-    told = { at: atValue, since: Date.now() };
+    told = { at: atValue, since: atTold ?? Date.now() };
   });
   const length = $derived(el.kind === 'timeline' ? Number(bound(scope, el.length)) || 0 : 0);
   let dragging = $state<number | null>(null);
@@ -328,6 +332,9 @@
   <canvas class="draw" bind:this={drawCanvas} style:height="calc({el.height ?? 1} * var(--step))" style:flex-grow={el.grow ?? 1}></canvas>
 {:else if el.kind === 'spacer'}
   <span class="spacer" style:flex-grow={el.grow ?? 1}></span>
+{:else if el.kind === 'dot'}
+  <!-- The app's own: a bubble that is lit, and blinks, while its binding holds. -->
+  <span class="dot" class:lit={enabled} style:color role="img" aria-label={enabled && el.label ? fill(scope, el.label) : undefined} aria-hidden={!enabled}></span>
 {/if}
 
 <style>
@@ -386,6 +393,28 @@
     flex: none;
     width: var(--px);
     height: var(--px);
+  }
+  /* As the bubble beside someone who is live in a voice channel; unlit, a faint one. */
+  .dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--c-hl-med);
+  }
+  .dot.lit {
+    background: currentColor;
+    animation: dot-lit 1.4s ease-in-out infinite;
+  }
+  @keyframes dot-lit {
+    50% {
+      opacity: 0.15;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot.lit {
+      animation: none;
+    }
   }
   .glyph :global(svg) {
     width: 100%;

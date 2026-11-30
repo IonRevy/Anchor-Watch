@@ -218,6 +218,8 @@ export class Session {
   /** Why the last press did not go, for a moment ("Too many presses"). */
   note = $state<string | null>(null);
   private noteTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When each field of the state was last patched (ms since 1970). */
+  stamps = $state<Record<string, number>>({});
   /** Changes whenever the state does: for the Studio's painter. */
   version = $state(0);
   module: ShareModule | null = null;
@@ -298,7 +300,12 @@ export class Session {
         void invoke('plugin_link_write', { link: this.link, line }).catch((e) => (this.problem = String(e)));
       } else if (o.to === 2) {
         try {
-          this.state = merge(this.state, JSON.parse(decoder.decode(o.data)));
+          const patch: unknown = JSON.parse(decoder.decode(o.data));
+          this.state = merge(this.state, patch);
+          if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+            const at = Date.now();
+            this.stamps = { ...this.stamps, ...Object.fromEntries(Object.keys(patch).map((k) => [k, at])) };
+          }
           changed = true;
         } catch {
           console.warn('plugin share: a state patch that is not JSON');
@@ -629,7 +636,7 @@ class Shares {
 
   /** What a widget's layout reads over the chat and the call. */
   chatScope(s: Session): Scope {
-    return { state: s.state, settings: s.widget ? this.settingsOf(s.widget) : {}, grants: s.widgetGrants, place: 'chat' };
+    return { state: s.state, settings: s.widget ? this.settingsOf(s.widget) : {}, grants: s.widgetGrants, place: 'chat', told: s.stamps };
   }
 
   /** Whether the user made widget `widget` smaller: a widget part (`<plugin>/<part>`), or

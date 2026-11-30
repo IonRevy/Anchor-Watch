@@ -1,7 +1,7 @@
 // Sharing in a call: the sources chosen in the share picker, each its own channel offered
 // to the people in the voice room, and the quality they all go out at.
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { addAudioTrack, autoTracks, endLive, goLive, hostProfile, listPresets, MAX_TRACKS, saveCustomPreset, setHostPreset, setTrackPlays, type Preset, type TrackKind } from './backend';
+import { addAudioTrack, autoTracks, endLive, goLive, hostProfile, listPresets, MAX_TRACKS, removeAudioTrack, saveCustomPreset, setHostPreset, setTrackPlays, type Preset, type TrackKind } from './backend';
 import { programState } from './studioSettings';
 import { setPresence } from './social';
 import { addChannel, removeChannel, sameSource, setChannelAvailable, studioChannels, type SourceRef } from './studio';
@@ -90,13 +90,54 @@ export async function shareSources(room: string, sources: SourceRef[], quality?:
   await setPresence({ live: true });
 }
 
+/** The tracks made here for shared apps (their ids), kept so they are taken away again even after the app was closed mid-share. */
+const MADE_KEY = 'aw.share.madeTracks';
+
+function madeTracks(): number[] {
+  try {
+    const made = JSON.parse(localStorage.getItem(MADE_KEY) ?? '[]');
+    return Array.isArray(made) ? made.filter((id) => typeof id === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+
+function keepMade(ids: number[]) {
+  try {
+    localStorage.setItem(MADE_KEY, JSON.stringify(ids));
+  } catch {
+    // Not kept: a track made now stays if the app closes before the share ends.
+  }
+}
+
+/**
+ * Takes away the tracks made for shared apps, all of them or those whose app is not in
+ * `keep`. Only while not live: a track cannot go from under the viewers' connections.
+ */
+async function dropMadeTracks(keep: SourceRef[] = []): Promise<void> {
+  const made = madeTracks();
+  if (!made.length) return;
+  const tracks = (await hostProfile()).tracks;
+  const left: number[] = [];
+  for (const id of made) {
+    const track = tracks.find((t) => t.id === id);
+    if (!track) continue;
+    const shared = keep.some((s) => s.kind === 'window' && !!s.exe && s.exe.toLowerCase() === track.target?.toLowerCase());
+    if (shared || (await removeAudioTrack(id).then(() => false, () => true))) left.push(id);
+  }
+  keepMade(left);
+}
+
 /**
  * A track for each shared screen (the Desktop) and app (its own sound), when Settings ›
  * Voice and Video › Video says so. Tracks can only be added while not live (viewers'
  * connections are set up with the tracks there are), so a share that is running ends
  * for a moment and starts again with the new track; viewers reconnect on their own.
+ * An app's track is the share's: it goes when the share ends (`dropMadeTracks`).
  */
 async function addSourceTracks(sources: SourceRef[]): Promise<void> {
+  // Left from a share that ended without saying so (the app was closed while sharing).
+  if (!(await studioChannels()).live) await dropMadeTracks(sources);
   if (!(await autoTracks())) return;
   const tracks = (await hostProfile()).tracks;
   const wanted: { kind: TrackKind; target: string | null; name: string }[] = [];
@@ -108,10 +149,15 @@ async function addSourceTracks(sources: SourceRef[]): Promise<void> {
   }
   const room = MAX_TRACKS - tracks.length;
   if (!wanted.length || room <= 0) return;
-  if ((await studioChannels()).live) await endLive();
+  if ((await studioChannels()).live) {
+    await endLive();
+    // The apps no longer shared: their tracks go while the share is down anyway.
+    await dropMadeTracks(sources);
+  }
   for (const t of wanted.slice(0, room)) {
     const added = await addAudioTrack(t);
     await setTrackPlays(added.id, 'source');
+    if (t.kind === 'app') keepMade([...madeTracks(), added.id]);
   }
 }
 
@@ -127,5 +173,7 @@ export async function stopSharing(): Promise<void> {
     if (c.id !== program && c.source.kind !== 'program') await removeChannel(c.id).catch(() => {});
   }
   if (isTauri()) await invoke('set_share_scope', { group: null });
+  // The tracks made for the apps that were shared go with the share.
+  await dropMadeTracks().catch(() => {});
   await setPresence({ live: false });
 }

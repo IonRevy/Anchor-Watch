@@ -5,9 +5,15 @@
    *
    * Opening the page runs the dependency checks that are due: a plugin that has not
    * passed as it is now. One that passed is not checked again until it changes. Every
-   * plugin, built in or not, has a settings glyph to the left of its switch, which opens
-   * its window (its settings, credits and Delete); a red bubble on the glyph means
-   * something it needs is missing. A plugin that cannot work here cannot be turned on.
+   * plugin, built in or not, has its switch at the top right of its bar and a settings
+   * glyph under it, which opens its window (its settings, credits and Delete); a red
+   * bubble on the glyph means something it needs is missing. A plugin that cannot work
+   * here cannot be turned on.
+   *
+   * Developer mode: the bug at the top right asks for a plugin's `.awp`, and the plugin is
+   * then read from that file where it is, instead of being copied into the app. Its bar
+   * has a bug on the left and a reload under the settings glyph, which reads the file
+   * again (after a new build of it).
    */
   import { onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
@@ -77,6 +83,34 @@
     }
   }
 
+  async function addDev() {
+    try {
+      // Nothing of it runs yet: like any plugin, it waits to be turned on.
+      await plugins.addDev();
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  /** The folder being read again. */
+  let reloading = $state<string | null>(null);
+
+  async function reload(folder: string, name: string) {
+    if (reloading) return;
+    reloading = folder;
+    try {
+      await plugins.reloadDev(folder);
+      // Its files changed: its check, if it has one and it is on, is due again.
+      await plugins.check();
+      const failed = plugins.refused.find((r) => r.folder === folder);
+      app.say(failed ? `${name} could not be loaded: ${failed.reason}` : `${name} was reloaded.`);
+    } catch (e) {
+      fail(e);
+    } finally {
+      reloading = null;
+    }
+  }
+
   /** A plugin that could not be loaded (made for another version, damaged): Delete takes a
    *  second click, a few seconds at most, and removes its file. */
   let confirming = $state<string | null>(null);
@@ -112,6 +146,8 @@
 <div class="top">
   <label class="btn" aria-label="Add a plugin: an .awp file"><Icon name="upload" size={18} /> Add a plugin <input type="file" accept=".awp" class="sr-only" onchange={add} /></label>
   {#if plugins.checking}<span class="muted">Checking dependencies…</span>{/if}
+  <span class="grow"></span>
+  <button class="glyph" aria-label="Add a plugin in developer mode: choose its .awp file" onclick={addDev}><Icon name="debug" size={22} /></button>
 </div>
 
 <ul class="plugins" aria-label="Plugins">
@@ -121,33 +157,50 @@
         <span class="name">{p.name}<span class="tag">Built in</span></span>
         <span class="muted">{p.what}</span>
       </div>
-      <button class="glyph" aria-label="{p.name} settings" onclick={() => (open = { id: p.id, builtIn: true })}><Icon name="settings" size={20} /></button>
-      <Switch checked={plugins.has(p.id)} label="Turn {p.name} {plugins.has(p.id) ? 'off' : 'on'}" onchange={(on) => void setBuiltIn(p, on)} />
+      <div class="side">
+        <Switch checked={plugins.has(p.id)} label="Turn {p.name} {plugins.has(p.id) ? 'off' : 'on'}" onchange={(on) => void setBuiltIn(p, on)} />
+        <button class="glyph" aria-label="{p.name} settings" onclick={() => (open = { id: p.id, builtIn: true })}><Icon name="settings" size={20} /></button>
+      </div>
     </li>
   {/each}
   {#each plugins.installed as p (p.id)}
     {@const note = noteOf(p)}
     <li>
+      {#if p.dev}<span class="devmark" role="img" aria-label="In developer mode"><Icon name="debug" size={22} /></span>{/if}
       <div class="text">
-        <span class="name">{p.name}{#if p.dev}<span class="tag">From its folder</span>{/if}</span>
+        <span class="name">{p.name}</span>
         <span class="muted">{p.description}</span>
         {#if note}<span class="note">{note}</span>{/if}
       </div>
-      <button class="glyph" aria-label="{p.name} settings{needsAttention(p) ? ': something it needs is missing' : ''}" onclick={() => (open = { id: p.id, builtIn: false })}>
-        <Icon name="settings" size={20} />
-        {#if needsAttention(p)}<span class="bubble"></span>{/if}
-      </button>
-      <Switch checked={p.on} disabled={!p.on && !!p.blocked && !unchecked(p)} label="Turn {p.name} {p.on ? 'off' : 'on'}" onchange={(on) => turn(p, on)} />
+      <div class="side">
+        <Switch checked={p.on} disabled={!p.on && !!p.blocked && !unchecked(p)} label="Turn {p.name} {p.on ? 'off' : 'on'}" onchange={(on) => turn(p, on)} />
+        <button class="glyph" aria-label="{p.name} settings{needsAttention(p) ? ': something it needs is missing' : ''}" onclick={() => (open = { id: p.id, builtIn: false })}>
+          <Icon name="settings" size={20} />
+          {#if needsAttention(p)}<span class="bubble"></span>{/if}
+        </button>
+        {#if p.folder}
+          {@const folder = p.folder}
+          <button class="glyph" class:busy={reloading === folder} disabled={reloading !== null} aria-label="Reload {p.name}" onclick={() => void reload(folder, p.name)}><Icon name="refresh" size={20} /></button>
+        {/if}
+      </div>
     </li>
   {/each}
   {#each plugins.refused as r (r.file)}
     <li>
+      {#if !r.deletable}<span class="devmark" role="img" aria-label="In developer mode"><Icon name="debug" size={22} /></span>{/if}
       <div class="text">
-        <span class="name">{r.name ?? r.file}{#if !r.deletable}<span class="tag">From its folder</span>{/if}</span>
+        <span class="name">{r.name ?? r.file}</span>
         <span class="note">Could not be loaded: {r.reason}</span>
+        {#if r.folder}<span class="muted small">{r.folder}</span>{/if}
       </div>
       {#if r.deletable}
         <button class="btn danger" onclick={() => void removeRefused(r.file, r.name ?? r.file)}>{confirming === r.file ? 'Click again to delete' : 'Delete'}</button>
+      {:else if r.folder}
+        {@const folder = r.folder}
+        <div class="side">
+          <button class="btn" onclick={() => void plugins.removeDev(folder).catch(fail)}>Remove</button>
+          <button class="glyph" class:busy={reloading === folder} disabled={reloading !== null} aria-label="Reload {r.name ?? r.file}" onclick={() => void reload(folder, r.name ?? r.file)}><Icon name="refresh" size={20} /></button>
+        </div>
       {/if}
     </li>
   {/each}
@@ -169,6 +222,35 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+  .grow {
+    flex: 1;
+  }
+  /* The switch at the bar's top right, the settings glyph under it, then the reload of
+     a plugin in developer mode. */
+  .side {
+    flex: none;
+    align-self: flex-start;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+  }
+  /* In developer mode: a bug at the bar's left. */
+  .devmark {
+    flex: none;
+    display: flex;
+    color: var(--c-subtle);
+  }
+  .glyph:disabled {
+    cursor: default;
+  }
+  .glyph.busy {
+    color: var(--c-foam);
+  }
+  .small {
+    font-size: 12px;
+    overflow-wrap: anywhere;
   }
   li {
     display: flex;

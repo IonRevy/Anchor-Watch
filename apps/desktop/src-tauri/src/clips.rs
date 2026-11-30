@@ -329,7 +329,7 @@ pub fn delete_clip(settings: State<'_, Settings>, id: i64) -> Result<(), String>
 }
 
 /// A clip's file, if the library knows the clip and the file is still there.
-fn clip_file(settings: &Settings, id: i64) -> Result<PathBuf, String> {
+pub(crate) fn clip_file(settings: &Settings, id: i64) -> Result<PathBuf, String> {
     let clip = settings
         .clip(id)
         .ok_or("That clip is not in the library.")?;

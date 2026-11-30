@@ -95,7 +95,7 @@
     <p class="muted hint">Only you see this. Go live to share it with the call.</p>
     <footer>
       <button class="btn" disabled={busy} onclick={cancel}>Cancel</button>
-      <button class="btn primary" disabled={busy || channel === null || !!error} onclick={go}><Icon name="video" size={18} /> {busy ? 'Going live…' : 'Go live'}</button>
+      <button class="btn primary" disabled={busy || channel === null || !!error} onclick={go}><Icon name="camera" size={18} /> {busy ? 'Going live…' : 'Go live'}</button>
     </footer>
   </div>
 </div>

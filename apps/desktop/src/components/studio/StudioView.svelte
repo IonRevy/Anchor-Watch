@@ -20,7 +20,10 @@
    *   Click one to put it on the program, double-click to rename it.
    * - Sources: the scene's video sources, layered with the first on top, then, under a
    *   divider, the Studio's audio sources. + adds either kind. The eye switches a video
-   *   source off without removing it; a row's effect button opens its effects.
+   *   source off without removing it; a row's effect button opens its effects. A source
+   *   is renamed by double-clicking its name. Its right-click menu shapes it on the
+   *   canvas and locks it: a locked source is not moved, sized or removed, and has a
+   *   lock in place of its effect and remove buttons (click it to unlock).
    * - Audio: each audio source's bar is its loudness and its volume in one, with the
    *   speaker (heard or muted) to its left. A source hidden in Settings › Studio › Audio
    *   has no bar here.
@@ -32,10 +35,11 @@
   import { cubicOut } from 'svelte/easing';
   import { slide } from 'svelte/transition';
   import { contextMenu } from '../../lib/menu.svelte';
+  import type { MenuItem } from '../Menu.svelte';
   import { grip } from '../../lib/reorder';
-  import { sourceName, type SourceRef } from '../../lib/studio';
   import type { StudioAudioSource } from '../../lib/studioAudio';
-  import { nextSceneSnapshot } from '../../lib/studioScene';
+  import type { IconName } from '../../lib/icons';
+  import { layerName, layerType, nextSceneSnapshot } from '../../lib/studioScene';
   import { MAX_NAME, studio, type Layer, type Scene } from '../../lib/studioState.svelte';
   import { closeView } from '../../lib/webWidgets.svelte';
   import Icon from '../Icon.svelte';
@@ -64,6 +68,8 @@
   function fold() {
     folded = !folded;
     studio.selected = null;
+    // Put away, the preview is not made at all; brought back, it is again.
+    void studio.setPreview({ hidden: folded });
     try {
       localStorage.setItem(FOLDED_KEY, folded ? '1' : '0');
     } catch {
@@ -163,7 +169,20 @@
   let renameText = $state('');
 
   const meter = (db: number | undefined) => (db === undefined ? 0 : Math.max(0, Math.min(1, (db + 60) / 60)));
-  const sourceIcon = (s: SourceRef) => (s.kind === 'display' ? 'monitor' : s.kind === 'window' ? 'gamepad' : s.kind === 'camera' ? 'video' : s.kind === 'helper' ? 'sticker' : 'rss');
+  const TYPE_ICON: Record<ReturnType<typeof layerType>, IconName> = { desktop: 'monitor', window: 'window', game: 'gamepad', camera: 'camera', other: 'component' };
+  /** A plugin's element keeps its own mark; everything else has its kind's. */
+  const sourceIcon = (l: Layer): IconName => (l.source.kind === 'helper' ? 'sticker' : TYPE_ICON[layerType(l)]);
+
+  /** The source being renamed: a video one (a layer) or an audio one. */
+  let naming = $state<{ kind: 'layer' | 'audio'; id: number } | null>(null);
+  let namingText = $state('');
+  function endNaming(keep: boolean) {
+    const n = naming;
+    naming = null;
+    if (!keep || !n) return;
+    if (n.kind === 'layer') studio.renameLayer(n.id, namingText);
+    else if (namingText.trim()) void studio.changeAudio(n.id, { name: namingText.trim().slice(0, MAX_NAME) });
+  }
   const audioIcon = (s: StudioAudioSource) => (s.kind === 'input' ? 'mic' : s.kind === 'desktop' ? 'monitor' : 'music');
 
   /** What a video source's row says about its source, when it is not simply showing. */
@@ -192,27 +211,19 @@
   }
 
   function layerMenu(e: MouseEvent, l: Layer) {
-    const i = studio.edited.layers.findIndex((x) => x.id === l.id);
-    const last = studio.edited.layers.length - 1;
+    // Locked, it stays as it is: the one thing to do is to unlock it.
+    if (l.locked) return contextMenu.open(e, [{ label: 'Unlock', icon: 'unlock', action: () => studio.lockLayer(l.id, false) }]);
     const place = studio.placeOf(l);
-    const placed = place
+    const placed: MenuItem[] = place
       ? [
-          { label: 'Fit the canvas', action: () => studio.place(l.id, null) },
-          { label: 'Stretch over the canvas', action: () => studio.place(l.id, { ...place, x: 0.5, y: 0.5, w: 1, h: 1, rotation: 0 }) },
-          { label: 'Put in the middle', action: () => studio.place(l.id, { ...place, x: 0.5, y: 0.5 }) },
-          { label: 'Mirror left to right', checked: place.flipH, action: () => studio.place(l.id, { ...place, flipH: !place.flipH }) },
-          { label: 'Mirror top to bottom', checked: place.flipV, action: () => studio.place(l.id, { ...place, flipV: !place.flipV }) },
-          ...(place.rotation ? [{ label: 'Turn upright', action: () => studio.place(l.id, { ...place, rotation: 0 }) }] : []),
+          { label: 'Reset aspect ratio', action: () => studio.resetAspect(l.id) },
+          { label: 'Fit to canvas', action: () => studio.place(l.id, null) },
+          { label: 'Stretch to fit canvas', action: () => studio.place(l.id, { ...place, x: 0.5, y: 0.5, w: 1, h: 1, rotation: 0 }) },
+          { label: 'Mirror horizontally', icon: 'flip-horizontal', checked: place.flipH, action: () => studio.place(l.id, { ...place, flipH: !place.flipH }) },
+          { label: 'Mirror vertically', icon: 'flip-vertical', checked: place.flipV, action: () => studio.place(l.id, { ...place, flipV: !place.flipV }) },
         ]
       : [];
-    contextMenu.open(e, [
-      { label: l.on ? 'Switch off' : 'Switch on', action: () => studio.toggleLayer(l.id) },
-      { label: 'Effects…', action: () => (effects = { kind: 'video', layer: l.id }) },
-      ...placed,
-      ...(i > 0 ? [{ label: 'Move up', action: () => studio.moveLayer(l.id, { by: -1 }) }] : []),
-      ...(i < last ? [{ label: 'Move down', action: () => studio.moveLayer(l.id, { by: 1 }) }] : []),
-      { label: `Remove ${sourceName(l.source)}`, danger: true, action: () => studio.removeLayer(l.id) },
-    ]);
+    contextMenu.open(e, [...placed, { label: 'Lock', icon: 'lock', action: () => studio.lockLayer(l.id, true) }]);
   }
 
   function audioMenu(e: MouseEvent, s: StudioAudioSource) {
@@ -236,6 +247,12 @@
 </script>
 
 <div class="studio" bind:this={root}>
+  <div class="top">
+  <!-- Behind the preview, always there and never moving: the second panel for the Studio's
+       widgets. The preview closes upward off it and comes back down over it. -->
+  <div class="spare" inert={!folded}>
+    <section><StudioWidgets panel="middle" /></section>
+  </div>
   <div class="program" class:two class:leaving class:still class:folded>
     <div class="views" inert={folded}>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -289,9 +306,6 @@
     <button class="btn primary switch" tabindex={two && !folded ? 0 : -1} onclick={switchScene}>Switch</button>
   </div>
 
-  <!-- Under the preview's bar while it is put away: the second panel for the Studio's widgets. -->
-  <div class="spare" class:open={folded} inert={!folded}>
-    <section><StudioWidgets panel="middle" /></section>
   </div>
 
   <div class="deck" style:height="{deck}px" transition:slide|global={RISE}>
@@ -320,16 +334,29 @@
       <div class="list">
         {#each studio.edited.layers as l (l.id)}
           {@const wrong = trouble(l)}
+          {@const lname = layerName(l)}
           <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
           <div class="src" class:off={!l.on} class:picked={studio.selected === l.id} class:wrong={!!wrong} data-reorder="layer" data-id={l.id} onclick={() => (studio.selected = l.id)} oncontextmenu={(e) => layerMenu(e, l)}>
             <span class="grip" use:grip={{ list: 'layer', id: l.id, onmove: (onto) => studio.moveLayer(l.id, { onto }) }}><Icon name="grip-vertical" size={16} /></span>
-            <button class="icon" aria-label={l.on ? `Switch ${sourceName(l.source)} off` : `Switch ${sourceName(l.source)} on`} onclick={(e) => (e.stopPropagation(), studio.toggleLayer(l.id))}><Icon name={l.on ? 'eye' : 'eye-off'} size={16} /></button>
-            <Icon name={sourceIcon(l.source)} size={16} />
-            <span class="grow">{sourceName(l.source)}</span>
-            <span class="acts">
-              <button class="icon" aria-label="Effects of {sourceName(l.source)}" onclick={(e) => (e.stopPropagation(), (effects = { kind: 'video', layer: l.id }))}><Icon name="effect" size={14} /></button>
-              <button class="icon" aria-label="Remove {sourceName(l.source)}" onclick={(e) => (e.stopPropagation(), studio.removeLayer(l.id))}><Icon name="trash" size={14} /></button>
-            </span>
+            <button class="icon" aria-label={l.on ? `Switch ${lname} off` : `Switch ${lname} on`} onclick={(e) => (e.stopPropagation(), studio.toggleLayer(l.id))}><Icon name={l.on ? 'eye' : 'eye-off'} size={16} /></button>
+            <Icon name={sourceIcon(l)} size={16} />
+            {#if naming?.kind === 'layer' && naming.id === l.id}
+              <!-- svelte-ignore a11y_autofocus -->
+              <input class="field rename" bind:value={namingText} autofocus maxlength={MAX_NAME} aria-label="Source name" onclick={(e) => e.stopPropagation()} onblur={() => endNaming(true)} onkeydown={(e) => (e.key === 'Enter' ? endNaming(true) : e.key === 'Escape' && (e.stopPropagation(), endNaming(false)))} />
+            {:else}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <span class="grow" ondblclick={() => ((naming = { kind: 'layer', id: l.id }), (namingText = lname))}>{lname}</span>
+            {/if}
+            {#if l.locked}
+              <span class="acts locked">
+                <button class="icon" aria-label="{lname} is locked: unlock it" onclick={(e) => (e.stopPropagation(), studio.lockLayer(l.id, false))}><Icon name="lock" size={14} /></button>
+              </span>
+            {:else if !naming}
+              <span class="acts">
+                <button class="icon" aria-label="Effects of {lname}" onclick={(e) => (e.stopPropagation(), (effects = { kind: 'video', layer: l.id }))}><Icon name="effect" size={14} /></button>
+                <button class="icon" aria-label="Remove {lname}" onclick={(e) => (e.stopPropagation(), studio.removeLayer(l.id))}><Icon name="trash" size={14} /></button>
+              </span>
+            {/if}
           </div>
         {:else}
           <p class="hint">No video source in this scene.</p>
@@ -340,8 +367,14 @@
           <div class="src" class:off={s.muted} class:wrong={!!s.note} data-reorder="audio" data-id={s.id} oncontextmenu={(e) => audioMenu(e, s)}>
             <span class="grip" use:grip={{ list: 'audio', id: s.id, onmove: (onto) => void studio.moveAudio(s.id, onto) }}><Icon name="grip-vertical" size={16} /></span>
             <Icon name={audioIcon(s)} size={16} />
-            <span class="grow">{s.name}</span>
-            <span class="acts">
+            {#if naming?.kind === 'audio' && naming.id === s.id}
+              <!-- svelte-ignore a11y_autofocus -->
+              <input class="field rename" bind:value={namingText} autofocus maxlength={MAX_NAME} aria-label="Source name" onblur={() => endNaming(true)} onkeydown={(e) => (e.key === 'Enter' ? endNaming(true) : e.key === 'Escape' && (e.stopPropagation(), endNaming(false)))} />
+            {:else}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <span class="grow" ondblclick={() => ((naming = { kind: 'audio', id: s.id }), (namingText = s.name))}>{s.name}</span>
+            {/if}
+            <span class="acts" class:away={!!naming}>
               <button class="icon" aria-label="Effects of {s.name}" onclick={() => (effects = { kind: 'audio', source: s.id })}><Icon name="effect" size={14} /></button>
               <button class="icon" aria-label="Remove {s.name}" onclick={() => studio.removeAudio(s.id)}><Icon name="trash" size={14} /></button>
             </span>
@@ -359,7 +392,7 @@
           <div class="strip" class:out={s.muted}>
             <span class="tname">{s.name}</span>
             <button class="icon" class:off={s.muted} aria-label={s.muted ? `Unmute ${s.name}` : `Mute ${s.name}`} onclick={() => studio.changeAudio(s.id, { muted: !s.muted })}><Icon name={s.muted ? 'muted' : 'volume-max'} size={18} /></button>
-            <Fader level={s.muted ? 0 : meter(studio.levels[s.id])} value={Math.round(s.gain * 100)} label="{s.name} volume" onchange={(v) => studio.changeAudio(s.id, { gain: v / 100 })} />
+            <Fader level={s.muted ? 0 : meter(studio.levels[s.id])} sides={s.mono ? null : s.muted ? [0, 0] : [meter(studio.sides[s.id]?.[0]), meter(studio.sides[s.id]?.[1])]} value={Math.round(s.gain * 100)} label="{s.name} volume" onchange={(v) => studio.changeAudio(s.id, { gain: v / 100 })} />
           </div>
         {:else}
           <p class="hint">{studio.liveSounds.length ? 'Every audio source is hidden here (Settings › Studio › Audio).' : 'No audio source yet. Add one with + in Sources.'}</p>
@@ -392,34 +425,30 @@
     --row: 26px;
     /* The panel put away: the top row with half the space over and under it. */
     --bar: calc(var(--row) + var(--space));
-    position: relative;
-    flex: 1 1 var(--bar);
-    min-height: 120px;
+    position: absolute;
+    inset: 0 0 auto;
+    height: 100%;
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
     overflow: hidden;
-    transition:
-      flex-grow var(--fold-ms) var(--ease),
-      min-height var(--fold-ms) var(--ease);
+    transition: height var(--fold-ms) var(--ease);
   }
-  /* Put away: it closes upward into its top row, and the widgets' panel takes the room. */
+  /* Put away: it closes upward into its top row, off the widgets' panel behind it. */
   .program.folded {
-    flex-grow: 0;
-    min-height: calc(var(--bar) + 2 * var(--border-w));
+    height: calc(var(--bar) + 2 * var(--border-w));
+  }
+  /* The preview and, behind it, the widgets' panel: that one fills what is under the
+     preview's bar and stands still, seen once the preview has closed off it. */
+  .top {
+    position: relative;
+    flex: 1;
+    min-height: 120px;
   }
   .spare {
-    flex: 0 1 0px;
-    min-height: 0;
-    margin-top: 0;
-    overflow: hidden;
-    transition:
-      flex-grow 260ms cubic-bezier(0.33, 1, 0.68, 1),
-      margin-top 260ms cubic-bezier(0.33, 1, 0.68, 1);
-  }
-  .spare.open {
-    flex-grow: 1;
-    margin-top: var(--gap);
+    position: absolute;
+    /* The preview's bar (26px row, 18px round it, its border) and the gap under it. */
+    inset: calc(26px + 18px + 2 * var(--border-w) + var(--gap)) 0 0;
   }
   .spare section {
     height: 100%;
@@ -664,7 +693,6 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .program,
-    .spare,
     .head,
     .pv,
     .views,
@@ -709,7 +737,8 @@
     justify-content: space-between;
     gap: 6px;
     min-height: 34px;
-    padding: var(--pad-1) var(--pad-2) 4px;
+    /* A button at its end is as far from the panel's side as from its top. */
+    padding: var(--pad-1) var(--pad-1) 4px var(--pad-2);
     color: var(--c-subtle);
   }
   .list {
@@ -850,6 +879,22 @@
   .src:hover .acts,
   .acts:focus-within {
     visibility: visible;
+  }
+  /* A locked source's lock is always there: it is how one is told from the others. */
+  .acts.locked {
+    visibility: visible;
+    background: none;
+  }
+  .acts.away {
+    display: none;
+  }
+  /* A source's name while it is typed: the row keeps its height. */
+  .rename {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    min-height: 0;
+    padding: 0 6px;
   }
   .grow {
     flex: 1;

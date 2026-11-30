@@ -8,6 +8,9 @@
    * - Remote desktop: one or more of this PC's screens, each its own stream; the people
    *   switched on control the PC through them. It says who to use it with.
    * - Controls only: nothing shared, for a game whose picture comes some other way.
+   * - Games: the games plugins bring (role `game.app`), which the people of the call open
+   *   together. Nothing of this PC is shared or controlled, so it has no quality and no
+   *   controls: the side says what the game is.
    *
    * On the right, how it goes out (size, frame rate, bitrate) and what people play with.
    * An application or a remote desktop is all that is shared: starting it ends whatever
@@ -16,19 +19,22 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
   import { listWindows, type MonitorInfo, type WindowInfo } from '../../lib/backend';
+  import { gameApps } from '../../lib/gameApps.svelte';
   import { controllerSupport, GAME_BITRATE, GAME_HEIGHTS, GAME_RATES, gameShare, savedChoice, type Controller, type ControllerSupport, type GameChoice, type GameTarget } from '../../lib/gameShare.svelte';
   import { listStudioMonitors, monitorName, sourceName, sourceThumbnail, type SourceRef } from '../../lib/studio';
   import Icon from '../Icon.svelte';
   import Level from '../Level.svelte';
   import Segmented from '../Segmented.svelte';
+  import Switch from '../Switch.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
-  type Tab = 'apps' | 'desktop' | 'controls';
+  type Tab = 'apps' | 'desktop' | 'controls' | 'games';
   const TABS: { id: Tab; label: string }[] = [
     { id: 'apps', label: 'Applications' },
     { id: 'desktop', label: 'Remote desktop' },
     { id: 'controls', label: 'Controls only' },
+    { id: 'games', label: 'Games' },
   ];
   const DISCLAIMER = "Use remote desktop with trusted users. Anchor Watch's developers are not responsible for the consequences of your actions.";
 
@@ -39,6 +45,10 @@
   /** The application picked (its window's id), and the screens picked (their devices), in the order picked. */
   let pickedApp = $state<string | null>(null);
   let pickedScreens = $state<string[]>([]);
+  /** The game picked on the Games tab: `<plugin>/<part>`. */
+  let pickedGame = $state<string | null>(null);
+  const offered = $derived(gameApps.offered);
+  const gamePart = $derived(offered.find((x) => `${x.plugin.id}/${x.part.id}` === pickedGame) ?? null);
   let choice = $state<GameChoice>(savedChoice());
   /** Each card's picture, by its key; undefined while it is on its way. */
   let pictures = $state<Record<string, string | null>>({});
@@ -51,6 +61,7 @@
   const target = $derived.by((): GameTarget | null => {
     if (tab === 'apps') return window_ ? { kind: 'app', source: winRef(window_) } : null;
     if (tab === 'desktop') return pickedScreens.length ? { kind: 'desktop', sources: pickedScreens.map(monRef) } : null;
+    if (tab === 'games') return null;
     return { kind: 'controls' };
   });
   /** What is chosen on this tab, for the tray: a key for its picture, and its name. */
@@ -110,6 +121,12 @@
     }
   }
 
+  function startGame() {
+    if (!gamePart) return;
+    gameApps.start(`${gamePart.plugin.id}/${gamePart.part.id}`);
+    onclose();
+  }
+
   async function stop() {
     await gameShare.stop();
     onclose();
@@ -148,7 +165,25 @@
 
     <div class="main">
       <div class="body">
-        {#if !loaded}
+        {#if tab === 'games'}
+          <div class="grid" role="radiogroup" aria-label="Games">
+            {#each offered as g (`${g.plugin.id}/${g.part.id}`)}
+              {@const id = `${g.plugin.id}/${g.part.id}`}
+              <button class="card" class:chosen={pickedGame === id} role="radio" aria-checked={pickedGame === id} aria-label="{g.part.name} · {g.plugin.name}" onclick={() => (pickedGame = id)} ondblclick={startGame}>
+                <span class="thumb">
+                  <span class="placeholder gameglyph">
+                    {#if g.part.game?.glyph}{@html g.part.game.glyph}{:else}<Icon name="gamepad" size={34} />{/if}
+                  </span>
+                  {#if pickedGame === id}<span class="tick"><Icon name="check" size={16} /></span>{/if}
+                </span>
+                <span class="label">{g.part.name}</span>
+                <span class="sub">{g.plugin.name}</span>
+              </button>
+            {:else}
+              <p class="muted">No games yet. Games come with plugins: add one and turn it on in Settings › System › Plugins.</p>
+            {/each}
+          </div>
+        {:else if !loaded}
           <p class="muted">Looking for what you can share…</p>
         {:else if tab === 'apps'}
           <div class="grid" role="radiogroup" aria-label="Applications">
@@ -172,6 +207,18 @@
         {/if}
       </div>
 
+      {#if tab === 'games'}
+        <section class="side" aria-label="About the game">
+          {#if gamePart}
+            <h3>{gamePart.part.name}</h3>
+            {#if gamePart.part.about}<p>{gamePart.part.about}</p>{/if}
+            <p class="muted">Up to {gamePart.part.game?.most ?? 16} people. From the {gamePart.plugin.name} plugin, version {gamePart.plugin.version}.</p>
+          {:else}
+            <h3>Games</h3>
+          {/if}
+          <p class="muted">A game opens here for you, and everyone in the call whose Anchor Watch has the same plugin on can join it from the call’s widget. Nothing of this PC is shared or controlled, and what is played goes straight between the people in it.</p>
+        </section>
+      {:else}
       <section class="side" aria-label="Quality and controls">
         <h3>Quality</h3>
         <label class="lbl" for="game-size">Resolution</label>
@@ -193,32 +240,24 @@
         />
 
         <h3>Controls</h3>
+        <span class="lbl">Input type</span>
         <Segmented
-          label="What people play with"
+          label="Input type"
           fill
           value={choice.controller}
           onchange={(id) => (choice.controller = id as Controller)}
           options={[
             { id: 'keyboard', label: 'Keyboard and mouse' },
-            { id: 'xbox', label: 'Xbox' },
             { id: 'playstation', label: 'PlayStation' },
+            { id: 'xbox', label: 'XInput' },
           ]}
         />
         {#if choice.controller !== 'keyboard'}
-          <Segmented
-            label="A controller of another kind"
-            fill
-            value={choice.emulate ? 'emulate' : 'pass'}
-            onchange={(id) => (choice.emulate = id === 'emulate')}
-            options={[
-              { id: 'pass', label: 'Pass through' },
-              { id: 'emulate', label: 'Emulate' },
-            ]}
-          />
+          <div class="toggle"><Switch checked={choice.single} label="Emulate single controller" onchange={(on) => (choice.single = on)} /><span>Emulate single controller</span></div>
           {#if pads && !pads.available}
             <p class="problem">{pads.problem ?? 'Controllers need a plugin that makes them on this PC (Settings › System › Plugins). None is on.'}</p>
           {:else}
-            <p class="muted">Each person you switch on is a controller on this PC{choice.emulate ? `, ${choice.controller === 'xbox' ? 'an Xbox' : 'a PlayStation'} one whatever they hold` : ': the kind they hold, where it is an Xbox or a PlayStation one'}. Their keyboard and mouse stay theirs.</p>
+            <p class="muted">{choice.single ? 'Everyone you switch on plays the one controller together.' : 'Each person you switch on is a controller on this PC, in the order you give them in the game share widget.'} Whatever they hold (the other kind of controller, or a keyboard and mouse) is made into {choice.controller === 'xbox' ? 'an XInput' : 'a PlayStation'} controller on their side.</p>
           {/if}
         {:else if tab === 'desktop'}
           <p class="muted">People watch a screen in full screen and click it. Their pointer over the picture is this PC's pointer on that screen, and what they type goes to whatever is in front.</p>
@@ -228,9 +267,10 @@
           <p class="muted">People play in full screen. What they press reaches this PC only while the game is in front, and their mouse stays inside its window.</p>
         {/if}
       </section>
+      {/if}
     </div>
 
-    {#if tab !== 'controls'}
+    {#if tab !== 'controls' && tab !== 'games'}
       <div class="tray" aria-label="Chosen">
         {#each chosen as c (c.key)}
           <div class="mini">
@@ -245,6 +285,13 @@
         {/each}
       </div>
     {/if}
+    {#if tab === 'games'}
+      <footer>
+        <span class="muted grow">{gameApps.inside ? 'Starting a game leaves the one you are in.' : 'You are the game’s host: it ends when you end it or leave the call.'}</span>
+        {#if gameApps.mine}<button class="btn danger" onclick={() => (gameApps.leave(), onclose())}>End {gameApps.mine.name}</button>{/if}
+        <button class="btn primary" disabled={!gamePart} onclick={startGame}><Icon name="gamepad" size={18} />Start</button>
+      </footer>
+    {:else}
     <footer>
       <span class="muted grow">{tab === 'controls' ? 'Nobody’s input is on until you switch it on.' : 'Starting ends whatever else you share. Nobody’s input is on until you switch it on.'}</span>
       {#if gameShare.mine}<button class="btn danger" disabled={gameShare.busy} onclick={stop}>{gameShare.mine.kind === 'desktop' ? 'Stop remote desktop' : 'Stop game share'}</button>{/if}
@@ -253,10 +300,16 @@
         {gameShare.busy ? 'Starting…' : tab === 'desktop' ? `Start remote desktop${pickedScreens.length > 1 ? ` ${pickedScreens.length}` : ''}` : 'Start'}
       </button>
     </footer>
+    {/if}
   </div>
 </div>
 
 <style>
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
   /* The share window's own shapes (`SourcePicker`), with the settings beside the choices. */
   .veil {
     position: fixed;
@@ -421,6 +474,14 @@
     align-items: center;
     justify-content: center;
     color: var(--c-muted);
+  }
+  /* A game's glyph, as large as an icon standing in for a picture. */
+  .gameglyph {
+    color: var(--c-iris);
+  }
+  .gameglyph :global(svg) {
+    width: 44px;
+    height: 44px;
   }
   .placeholder.loading {
     animation: pulse 1.2s ease-in-out infinite;

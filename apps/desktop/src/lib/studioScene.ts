@@ -3,7 +3,8 @@
 // no place sits, how a place follows a changed crop, a place's corners on the screen),
 // and the calls. As everywhere, the calls also run in a plain browser with sample data.
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { mockPicture, type SourceRef } from './studio';
+import { CAPTURE_DEFAULT, type CaptureChoice } from './backend';
+import { mockPicture, sourceName, type SourceRef } from './studio';
 
 /** Where a layer sits on the canvas: everything is a share of the canvas. */
 export interface Place {
@@ -73,7 +74,50 @@ export interface SceneLayer {
   effects: VideoEffectItem[];
   /** For a plugin's source: this layer's own values of the part's settings, by key. */
   values?: Record<string, number>;
+  /** For a screen or a window: how it is captured; none: its kind's usual way (`captureOf`). The Studio's own, apart from what calls use. */
+  capture?: CaptureChoice;
+  /** The name it was given; none: its source's. */
+  name?: string;
+  /** A window added as a game: listed and marked as one. */
+  game?: boolean;
+  /** Not moved, sized or removed until it is unlocked. */
+  locked?: boolean;
+  /**
+   * How large its source's picture was when `place` was set. A source whose picture has
+   * another size now (a window resized, or made full screen) keeps its scale and takes
+   * its new shape: the back end draws it so at once, and the page then keeps the new place.
+   */
+  size?: [number, number];
+  /** Its source was changed for another: once that one's size is known, it is fitted into the frame the old one had. */
+  refit?: boolean;
 }
+
+/** The kinds of source the Studio tells apart: where one is added from, and its icon. */
+export type SourceType = 'desktop' | 'window' | 'game' | 'camera' | 'other';
+
+export function layerType(l: Pick<SceneLayer, 'source' | 'game'>): SourceType {
+  const kind = l.source.kind;
+  return kind === 'display' ? 'desktop' : kind === 'window' ? (l.game ? 'game' : 'window') : kind === 'camera' ? 'camera' : 'other';
+}
+
+/** Whether a layer's source is captured off the screen, and so has a capture method. */
+export const isCaptured = (l: Pick<SceneLayer, 'source'>) => l.source.kind === 'display' || l.source.kind === 'window';
+
+/**
+ * How a Studio source of a kind is captured unless it says otherwise: a screen by DXGI,
+ * a window or a game by WGC, which hands over the window itself (DXGI has to cut it out
+ * of the screen's picture, or print it while it is covered).
+ */
+export const usualCapture = (kind: SourceRef['kind']): CaptureChoice => (kind === 'window' ? { method: 'wgc', outline: false } : CAPTURE_DEFAULT);
+
+/** How a layer's source is captured: its own choice, else its kind's usual way. */
+export const captureOf = (l: Pick<SceneLayer, 'source' | 'capture'>): CaptureChoice => l.capture ?? usualCapture(l.source.kind);
+
+/** A layer's name: the one it was given, else its source's. */
+export const layerName = (l: Pick<SceneLayer, 'source' | 'name'>) => l.name?.trim() || sourceName(l.source);
+
+/** Whether a layer's place follows its source's size (`SceneLayer.size`): the sources whose picture has a size of its own. */
+export const followsSize = (l: Pick<SceneLayer, 'source'>) => ['display', 'window', 'camera', 'external'].includes(l.source.kind);
 
 export interface LayerStatus {
   id: number;
@@ -108,6 +152,19 @@ export function fitPlace(content: Size, canvas: Size): Place {
   const ch = Math.max(1, content.height);
   const scale = Math.min(canvas.width / cw, canvas.height / ch);
   return { x: 0.5, y: 0.5, w: (cw * scale) / canvas.width, h: (ch * scale) / canvas.height, rotation: 0, flipH: false, flipV: false };
+}
+
+/** `place`, set for a picture of size `made`, for one of size `now`: the same scale each way (the back end's `scene::sized`). */
+export function sizedPlace(place: Place, made: [number, number] | undefined, now: [number, number] | null): Place {
+  if (!made || !now || made[0] <= 0 || made[1] <= 0 || (made[0] === now[0] && made[1] === now[1])) return place;
+  return { ...place, w: (place.w * now[0]) / made[0], h: (place.h * now[1]) / made[1] };
+}
+
+/** `place` with the shape of `content`, as large as fits inside it, about the same middle. */
+export function reshaped(place: Place, content: Size, canvas: Size): Place {
+  const [w, h] = [place.w * canvas.width, place.h * canvas.height];
+  const scale = Math.min(w / Math.max(1, content.width), h / Math.max(1, content.height));
+  return { ...place, w: (content.width * scale) / canvas.width, h: (content.height * scale) / canvas.height };
 }
 
 /** What a layer's crops leave of its source's picture, as shares of it: left, top, right, bottom edges. */
@@ -178,7 +235,8 @@ export async function setProgramScene(layers: SceneLayer[], switched = false): P
   await invoke('set_program_scene', { scene: sent(layers), switched });
 }
 
-const sent = (layers: SceneLayer[]) => ({ layers: layers.map((l) => ({ ...l, effects: l.effects.map((e) => ({ ...e, imageName: undefined, preset: undefined, chars: undefined })) })) });
+// So are a layer's name, whether it is a game or locked, and a fit still to be made.
+const sent = (layers: SceneLayer[]) => ({ layers: layers.map((l) => ({ ...l, capture: isCaptured(l) ? captureOf(l) : undefined, name: undefined, game: undefined, locked: undefined, refit: undefined, effects: l.effects.map((e) => ({ ...e, imageName: undefined, preset: undefined, chars: undefined })) })) });
 
 /**
  * The scene picked to go on the program next (null: none is). The back end opens its

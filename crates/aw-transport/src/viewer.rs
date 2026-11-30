@@ -45,6 +45,10 @@ const MEDIA_SILENCE_LIMIT: Duration = Duration::from_secs(3);
 const RESTART_SILENCE_LIMIT: Duration = Duration::from_secs(15);
 /// Joining that has not connected by now will not.
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// A stream that was joined this many times and never once connected has no way through:
+/// both routers are in the way and nobody relays. Trying on would never end, and would
+/// tell the viewer nothing.
+const NO_PATH_TRIES: u32 = 2;
 /// Waits between reconnection attempts; the last one repeats until the viewer leaves.
 const BACKOFF: [Duration; 5] = [
     Duration::from_millis(500),
@@ -94,6 +98,9 @@ pub enum EndReason {
     /// The host moved to a new address. [`WatchSession`] rejoins at once; the app never
     /// sees this.
     Moved,
+    /// Joining was answered, but no connection for the stream itself could be made, try
+    /// after try: the two routers let nothing through to each other, and no friend relays.
+    NoPath,
 }
 
 /// Which channel to watch, and how.
@@ -879,6 +886,9 @@ impl Supervisor {
     fn run(&mut self, first: Watcher) {
         let mut current = Some(first);
         let mut attempt = 0u32;
+        // Connections that were joined and never carried anything, while none ever has.
+        let mut ever_up = false;
+        let mut never = 0u32;
         loop {
             let reason = loop {
                 if self.stop.load(Ordering::Relaxed) {
@@ -900,7 +910,17 @@ impl Supervisor {
             if let Some(dropped) = current.take() {
                 dropped.abandon();
             }
-            if self.media_up.swap(false, Ordering::Relaxed) || at_once {
+            let was_up = self.media_up.swap(false, Ordering::Relaxed);
+            ever_up |= was_up;
+            if !ever_up && reason == EndReason::Lost {
+                never += 1;
+                if never >= NO_PATH_TRIES {
+                    eprintln!("watch: joined {never} times and never connected; giving up");
+                    self.emit(WatchEvent::Ended(EndReason::NoPath));
+                    return;
+                }
+            }
+            if was_up || at_once {
                 attempt = 0;
             }
             match self.rejoin(&mut attempt, at_once) {

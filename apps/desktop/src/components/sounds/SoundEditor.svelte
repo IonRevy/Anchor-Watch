@@ -11,6 +11,10 @@
    * the chat's), its icon (an emoji or a sticker), the part kept (15 s at most, with the
    * play button beside the waveform to hear it) and its volume (up to 200%). Delete (for
    * a button that exists), Cancel and Save sit on the volume's row.
+   *
+   * The part kept is not for good: a button cut from a longer sound keeps that sound on
+   * this PC (never sent to anyone), and opening the button again shows all of it with the
+   * part kept marked, to move or make longer or shorter.
    */
   import { onDestroy, onMount } from 'svelte';
   import Icon from '../Icon.svelte';
@@ -27,6 +31,7 @@
     editSound,
     nameFromFile,
     ownBiteBytes,
+    ownSourceBytes,
     player,
     renderBite,
   } from '../../lib/sounds';
@@ -56,9 +61,18 @@
   let playhead = $state<number | null>(null);
   let preview: AudioBufferSourceNode | null = null;
   let frame = 0;
+  /** The sound shown, as its file was: what the button keeps to be cut from again. */
+  let raw: ArrayBuffer | null = null;
+  /** The app keeps `raw` as this button's source already. */
+  let stored = false;
+  /** The part kept when the editor opened. */
+  let start0 = 0;
+  let end0 = 0;
 
   const length = $derived(end - start);
-  const cropped = $derived(buffer !== null && (start > 0.001 || end < buffer.duration - 0.001));
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.001;
+  const whole = $derived(buffer !== null && start < 0.001 && end > buffer.duration - 0.001);
+  const moved = $derived(!near(start, start0) || !near(end, end0));
 
   onMount(async () => {
     const from = source;
@@ -73,16 +87,34 @@
         gainPct = Math.round(from.bite.gain * 100);
         bytes = await ownBiteBytes(from.bite.id);
       }
-      let decoded: AudioBuffer;
+      // Decoding takes the bytes away: it gets a copy, and these stay to be kept.
+      let decoded: AudioBuffer | null = null;
+      let part = from.kind === 'bite' ? from.bite.source : null;
+      if (from.kind === 'bite' && part) {
+        // The sound it was cut from, with the part kept marked. Should it not open, the
+        // button itself is shown, as one that keeps no source.
+        try {
+          const source = await ownSourceBytes(from.bite.id);
+          decoded = await player.decode(source.slice(0));
+          bytes = source;
+          stored = true;
+        } catch {
+          part = null;
+        }
+      }
       try {
-        decoded = await player.decode(bytes);
+        decoded ??= await player.decode(bytes.slice(0));
       } catch {
         throw new Error(`The sound in ${from.kind === 'file' ? from.file.name : from.bite.name} could not be read. Try an MP3, WAV, M4A, Ogg or FLAC file.`);
       }
       if (decoded.duration < 0.05) throw new Error('That sound is too short to make a button from.');
+      raw = bytes;
       buffer = decoded;
-      start = 0;
-      end = Math.min(decoded.duration, MAX_SECONDS);
+      start = stored && part ? Math.min(part.startMs / 1000, decoded.duration) : 0;
+      end = stored && part ? Math.min(part.endMs / 1000, decoded.duration, start + MAX_SECONDS) : Math.min(decoded.duration, MAX_SECONDS);
+      if (end - start < 0.05) [start, end] = [0, Math.min(decoded.duration, MAX_SECONDS)];
+      start0 = start;
+      end0 = end;
       phase = 'ready';
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -161,8 +193,13 @@
     error = '';
     try {
       let saved: OwnBite;
-      if (editing && !cropped) saved = await editSound(editing.id, details);
-      else saved = await addSound(details, await renderBite(buffer, start, end), editing?.id ?? null);
+      if (editing && !moved) saved = await editSound(editing.id, details);
+      else {
+        // Cut from a longer sound: that sound is kept (sent once), with the part taken.
+        const keep = stored || !whole;
+        const kept = keep ? { crop: { startMs: Math.round(start * 1000), endMs: Math.round(end * 1000) }, source: stored ? null : raw } : null;
+        saved = await addSound(details, await renderBite(buffer, start, end), editing?.id ?? null, kept);
+      }
       onclose(saved);
     } catch (e) {
       error = `Could not save it: ${e instanceof Error ? e.message : String(e)}`;
@@ -191,7 +228,7 @@
       <div class="label-row">
         <span>Part kept</span>
         <span class="muted">
-          {start.toFixed(1)}–{end.toFixed(1)} s · {length.toFixed(1)} s{#if buffer.duration > MAX_SECONDS}&nbsp;of {buffer.duration.toFixed(1)} s{/if}
+          {start.toFixed(1)}–{end.toFixed(1)} s · {length.toFixed(1)} s{#if !whole}&nbsp;of {buffer.duration.toFixed(1)} s{/if}
         </span>
       </div>
       <div class="wave-row">

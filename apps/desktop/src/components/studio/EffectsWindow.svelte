@@ -10,6 +10,10 @@
    *   under it. Each has a grip to drag it to another place, an eye to switch it off
    *   without removing it, and a bin.
    * - Right, the settings of the effect picked on the left.
+   * - Under the effects, what the source comes with: a camera's own settings, and Source,
+   *   which shows the other sources of its kind as pictures to have it show one of those
+   *   instead (`SourceChoice`).
+   * - An audio source has Mono or Stereo at the bottom left, beside Done.
    *
    * Every change is seen or heard at once.
    */
@@ -18,10 +22,9 @@
   import { contextMenu } from '../../lib/menu.svelte';
   import { grip, moved } from '../../lib/reorder';
   import { listShareApps, type ShareApp } from '../../lib/backend';
-  import { sourceName } from '../../lib/studio';
   import { AUDIO_EFFECTS, shown, VIDEO_EFFECTS, type EffectKind, type Param } from '../../lib/studioEffects';
   import { CHARACTER_SETS, saveCharacters, saveTable } from '../../lib/studioLooks';
-  import { layerSnapshot, MAX_EFFECTS, saveMaskImage, type EffectArea, type MaskShape, type VideoEffectItem } from '../../lib/studioScene';
+  import { followsSize, layerName, layerSnapshot, MAX_EFFECTS, saveMaskImage, type EffectArea, type MaskShape, type VideoEffectItem } from '../../lib/studioScene';
   import { studio } from '../../lib/studioState.svelte';
   import type { AudioEffectItem } from '../../lib/studioAudio';
   import { plugins } from '../../lib/plugins.svelte';
@@ -33,6 +36,7 @@
   import Switch from '../Switch.svelte';
   import CameraSettings from './CameraSettings.svelte';
   import Fader from './Fader.svelte';
+  import SourceChoice from './SourceChoice.svelte';
   import SourceSettings from './SourceSettings.svelte';
   import WidgetSettings from './WidgetSettings.svelte';
 
@@ -47,7 +51,7 @@
   /** The ones Add lists: an effect made for one kind of source is offered for that kind only. */
   const offered = $derived(kinds.filter((k) => !k.sources || (sound && k.sources.includes(sound.kind))));
   const items = $derived(((video?.effects ?? sound?.effects ?? []) as unknown) as Item[]);
-  const name = $derived(video ? sourceName(video.source) : (sound?.name ?? ''));
+  const name = $derived(video ? layerName(video) : (sound?.name ?? ''));
 
   let picked = $state<number | null>(null);
   /** What `picked` is for the entry a camera comes with: its own settings (`CameraSettings`). */
@@ -59,6 +63,9 @@
   /** And for the entry a plugin's source comes with (`SourceSettings`). */
   const SOURCE = -3;
   const helper = $derived(video?.source.kind === 'helper' ? video.source : null);
+  /** And for Source, which every source that shows a screen, a window, a camera or a server has (`SourceChoice`). */
+  const CHOICE = -4;
+  const swappable = $derived(video && followsSize(video) ? video : null);
   const item = $derived(items.find((e) => e.id === picked) ?? null);
 
   /**
@@ -119,10 +126,12 @@
     // Plugins' filters after the app's own: the parts whose role is this window's, offered
     // for this kind of source.
     const extra = video ? plugins.forRole('studio.video-filter', video.source.kind) : sound ? plugins.forRole('studio.audio-filter', sound.kind) : [];
+    // By name, A to Z.
+    const byName = <T,>(list: T[], of: (x: T) => string) => [...list].sort((a, b) => of(a).localeCompare(of(b)));
     contextMenu.open(e, [
-      ...offered.map((k) => ({ label: k.name, action: () => add(k) })),
+      ...byName(offered, (k) => k.name).map((k) => ({ label: k.name, action: () => add(k) })),
       ...(extra.length ? [{ label: 'Plugins', heading: true }] : []),
-      ...extra.map(({ plugin, part }) => ({ label: `${part.name} (${plugin.name})`, action: () => addPlugin(plugin.id, part.id, part.values) })),
+      ...byName(extra, (x) => x.part.name).map(({ plugin, part }) => ({ label: `${part.name} (${plugin.name})`, action: () => addPlugin(plugin.id, part.id, part.values) })),
     ]);
   };
 
@@ -258,7 +267,7 @@
   {:else if sound}
     <div class="sound">
       <span class="sname">{sound.name}</span>
-      <Fader level={sound.muted ? 0 : meter(studio.levels[sound.id])} value={Math.round(sound.gain * 100)} label="{sound.name} volume" onchange={(v) => studio.changeAudio(sound.id, { gain: v / 100 })} />
+      <Fader level={sound.muted ? 0 : meter(studio.levels[sound.id])} sides={sound.mono ? null : sound.muted ? [0, 0] : [meter(studio.sides[sound.id]?.[0]), meter(studio.sides[sound.id]?.[1])]} value={Math.round(sound.gain * 100)} label="{sound.name} volume" onchange={(v) => studio.changeAudio(sound.id, { gain: v / 100 })} />
     </div>
   {/if}
 
@@ -280,6 +289,8 @@
         {:else}
           <p class="muted hint">No effects yet. Add lists the ones there are.</p>
         {/each}
+        {#if camera || widget || helper || swappable}
+        <div class="owns">
         {#if camera}
           <!-- The camera's own settings: applied in the camera, so under every effect, and always there. -->
           <div class="effect own"><button class="ename" class:picked={picked === CAMERA} role="option" aria-selected={picked === CAMERA} aria-label="The camera's own settings: always first, and cannot be removed" onclick={() => (picked = CAMERA)}>Camera</button></div>
@@ -292,6 +303,12 @@
           <!-- The source's own settings: what its plugin draws, so under every effect, and always there. -->
           <div class="effect own"><button class="ename" class:picked={picked === SOURCE} role="option" aria-selected={picked === SOURCE} aria-label="{helper.name}'s own settings: always first, and cannot be removed" onclick={() => (picked = SOURCE)}>{helper.name}</button></div>
         {/if}
+        {#if swappable}
+          <!-- What it shows: last of all, and always there. -->
+          <div class="effect own"><button class="ename" class:picked={picked === CHOICE} role="option" aria-selected={picked === CHOICE} aria-label="Source: what {name} shows" onclick={() => (picked = CHOICE)}>Source</button></div>
+        {/if}
+        </div>
+        {/if}
       </div>
     </section>
 
@@ -302,6 +319,8 @@
         <WidgetSettings part={widget.part} name={widget.name} />
       {:else if helper && video && picked === SOURCE}
         <SourceSettings layer={video.id} part={helper.part} name={helper.name} />
+      {:else if swappable && picked === CHOICE}
+        {#key swappable.id}<SourceChoice layer={swappable} />{/key}
       {:else if item && kind}
         <header><span>{kind.name}</span><button class="btn" onclick={() => change(item.id, { ...kind.make() })}>Reset</button></header>
         <div class="settings">
@@ -436,7 +455,20 @@
     </section>
   </div>
 
-  <div class="buttons"><button class="btn primary" onclick={onclose}>Done</button></div>
+  <div class="buttons">
+    {#if sound}
+      <Segmented
+        label="Channels of {sound.name}"
+        value={sound.mono ? 'mono' : 'stereo'}
+        onchange={(id) => void studio.changeAudio(sound.id, { mono: id === 'mono' })}
+        options={[
+          { id: 'mono', label: 'Mono' },
+          { id: 'stereo', label: 'Stereo' },
+        ]}
+      />
+    {/if}
+    <button class="btn primary done" onclick={onclose}>Done</button>
+  </div>
 </Popover>
 
 <style>
@@ -527,13 +559,18 @@
     flex: none;
     border-radius: var(--r-sm);
   }
+  /* What the source comes with, under its effects at the foot of the list. */
+  .owns {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 4px;
+    border-top: var(--border-w) solid var(--border);
+  }
   /* In line with the names above it, which have a grip before them. */
   .own {
-    margin-top: auto;
     padding-left: 16px;
-    border-top: var(--border-w) solid var(--border);
-    border-radius: 0;
-    padding-top: 4px;
   }
   .effect:global([data-dragging]) {
     outline: var(--border-w) dashed var(--c-text);
@@ -630,7 +667,10 @@
   }
   .buttons {
     display: flex;
-    justify-content: flex-end;
+    align-items: center;
+  }
+  .done {
+    margin-left: auto;
   }
   .problem {
     margin: 0;

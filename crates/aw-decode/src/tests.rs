@@ -80,7 +80,23 @@ fn encode(gpu: &Gpu, size: (u32, u32), colors: &[[u8; 3]], first_us: i64) -> Vec
         keyframe_interval_s: 10,
         tuning: Default::default(),
     };
-    let mut encoder = HwEncoder::new(&device, &config, 0).unwrap();
+    // `AW_ENCODER_PROGRAM`: a plugin's encoder program in the hardware encoder's place, so
+    // these tests say whether what it makes decodes to the colors that went in.
+    let mut encoder: aw_encode::h264::Encoder = match std::env::var_os("AW_ENCODER_PROGRAM") {
+        Some(program) => {
+            let program = std::path::PathBuf::from(program);
+            let spec = aw_encode::h264::ProgramSpec {
+                name: "encoder program".into(),
+                folder: program.parent().map(Into::into).unwrap_or_default(),
+                program,
+                settings: Default::default(),
+                priority: "off",
+                log: std::sync::Arc::new(|line| println!("program: {line}")),
+            };
+            aw_encode::h264::ProgramEncoder::new(&device, &config, &spec).unwrap().into()
+        }
+        None => HwEncoder::new(&device, &config, 0).unwrap().into(),
+    };
     let ticks = 10_000_000 / 30;
     let mut stream = Vec::new();
     let mut next = 0;

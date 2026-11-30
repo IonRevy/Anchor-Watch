@@ -29,6 +29,8 @@
   import { app } from '../../lib/app.svelte';
   import { groupMembers, onMembersChanged, Thumbnails, type MemberView } from '../../lib/group';
   import { groupOf, sharedSources, shareSources } from '../../lib/share';
+  import { gameShare } from '../../lib/gameShare.svelte';
+  import { gameMode } from '../../lib/gameView.svelte';
   import { displayName } from '../../lib/social';
   import { sameSource, studioChannels, studioThumbnail, type ChannelView } from '../../lib/studio';
   import { programState } from '../../lib/studioSettings';
@@ -271,7 +273,7 @@
   }
 
   function onkey(e: KeyboardEvent) {
-    if (e.key === 'Escape' && shown && focusOn && active.length > 1 && !document.fullscreenElement && !app.popup) focus = null;
+    if (e.key === 'Escape' && shown && focusOn && active.length > 1 && !document.fullscreenElement && !gameMode.on && !app.popup) focus = null;
   }
 </script>
 
@@ -348,7 +350,8 @@
                   <span class="blank"></span>
                 {/if}
                 {#if i === 0}<span class="who" class:speaking={app.speaking.includes(g.person.id)}>{displayName(g.person)}</span>{/if}
-                <span class="eye"><Icon name="eye" size={30} /></span>
+                <!-- A game share's stream is played, not watched: a gamepad where the eye is. -->
+                <span class="eye"><Icon name={gameShare.of(g.person.id, s.channel) ? 'gamepad' : 'eye'} size={30} /></span>
                 <span class="cname">{s.channelName}</span>
               </button>
             {/each}
@@ -479,8 +482,9 @@
   .group.many::after {
     content: '';
     position: absolute;
-    left: -10px;
-    right: -10px;
+    /* As far from the previews at its sides as under them (the row's padding, less its own line). */
+    left: -14px;
+    right: -14px;
     bottom: 0;
     height: 36px;
     border: 4px solid var(--c-hl-high);

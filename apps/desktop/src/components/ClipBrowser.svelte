@@ -25,6 +25,13 @@
   let confirming = $state<number | null>(null);
 
   const close = () => (app.popup = null);
+
+  /** Adds the clip to the message being written in the chat that is open, and gets out of its way. */
+  function share(c: ClipInfo) {
+    app.clipToShare = { id: c.id, name: c.path.split(/[\\/]/).pop() ?? 'clip.mp4' };
+    app.say('The clip is added to your message in the chat. Send it from there.');
+    close();
+  }
   const norm = (p: string) => p.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
   const parent = (p: string) => norm(p).replace(/\/[^/]*$/, '');
   const keyOf = (f: ClipFolder) => f.key;
@@ -132,6 +139,7 @@
               <span class="cname">{title(c)}</span>
               <span class="muted small">{when(c.createdAt)} · {formatBytes(c.bytes)}</span>
               <div class="acts">
+                <button class="sq" aria-label="Share in the chat" disabled={!c.exists} onclick={() => share(c)}><Icon name="send" size={18} /></button>
                 <button class="sq" aria-label="Show in Explorer" disabled={!c.exists} onclick={() => void showClip(c.id).catch((e) => app.say(String(e)))}><Icon name="folder" size={18} /></button>
                 <button class="sq danger" class:confirm={confirming === c.id} aria-label="Delete" onclick={() => remove(c)}><Icon name="trash" size={18} /></button>
               </div>

@@ -36,6 +36,8 @@ export interface StudioAudioSource {
   /** The six tracks: which it is in. */
   tracks: boolean[];
   effects: AudioEffectItem[];
+  /** One channel: left and right mixed into one. Otherwise the two stay apart, each with its own level. */
+  mono: boolean;
   /** Sound is coming in. */
   available: boolean;
   note: TrackNote | null;
@@ -48,6 +50,7 @@ export interface StudioAudioChange {
   hidden?: boolean;
   tracks?: boolean[];
   effects?: AudioEffectItem[];
+  mono?: boolean;
 }
 
 export const STUDIO_TRACKS = 6;
@@ -62,7 +65,7 @@ export async function studioAudioSources(): Promise<StudioAudioSource[]> {
 export async function addStudioAudio(source: { kind: TrackKind; target: string | null; name: string }): Promise<StudioAudioSource> {
   if (!isTauri()) {
     if (mock.some((s) => s.kind === source.kind && (s.target ?? '').toLowerCase() === (source.target ?? '').toLowerCase())) throw new Error('The Studio has that audio source already.');
-    const added: StudioAudioSource = { id: Math.max(0, ...mock.map((s) => s.id)) + 1, ...source, gain: 1, muted: false, hidden: false, tracks: [true, false, false, false, false, false], effects: [], available: true, note: null };
+    const added: StudioAudioSource = { id: Math.max(0, ...mock.map((s) => s.id)) + 1, ...source, gain: 1, muted: false, hidden: false, tracks: [true, false, false, false, false, false], effects: [], mono: source.kind === 'input', available: true, note: null };
     mock.push(added);
     return structuredClone(added);
   }
@@ -106,6 +109,6 @@ export async function removeStudioAudio(id: number): Promise<void> {
 }
 
 let mock: StudioAudioSource[] = [
-  { id: 1, name: 'Desktop', kind: 'desktop', target: null, gain: 1, muted: false, hidden: false, tracks: [true, false, false, false, false, false], effects: [], available: true, note: null },
-  { id: 2, name: 'Microphone', kind: 'input', target: null, gain: 1, muted: false, hidden: false, tracks: [true, true, false, false, false, false], effects: [], available: true, note: null },
+  { id: 1, name: 'Desktop', kind: 'desktop', target: null, gain: 1, muted: false, hidden: false, tracks: [true, false, false, false, false, false], effects: [], mono: false, available: true, note: null },
+  { id: 2, name: 'Microphone', kind: 'input', target: null, gain: 1, muted: false, hidden: false, tracks: [true, true, false, false, false, false], effects: [], mono: true, available: true, note: null },
 ];

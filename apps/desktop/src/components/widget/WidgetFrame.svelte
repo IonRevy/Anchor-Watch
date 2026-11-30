@@ -59,9 +59,11 @@
   /** The elements to draw: the layout's, with the head (or the tab) the app adds. */
   const tree = $derived.by(() => {
     const kids = new Map(children(bundle.layout));
+    // The live bubble is in the icon's place: a widget that has one has no icon.
+    const live: Element[] = head?.live ? [{ id: 'aw:live', kind: 'dot', tone: 'love', enabled: head.live, label: 'Live' }] : [];
     const icon = (size: 'small' | 'normal'): Element[] =>
       // A picture that is read (a cover) takes no room while there is none.
-      head?.picture ? [{ id: 'aw:icon', kind: 'picture', when: head.picture.startsWith('{') ? head.picture : undefined, source: head.picture, size, round: 'small' }] : head?.glyph ? [{ id: 'aw:icon', kind: 'glyph', glyph: head.glyph, tone: head.tone }] : [];
+      head?.picture ? [{ id: 'aw:icon', kind: 'picture', when: head.picture.startsWith('{') ? head.picture : undefined, source: head.picture, size, round: 'small' }] : head?.glyph ? [{ id: 'aw:icon', kind: 'glyph', glyph: head.glyph, tone: head.tone }] : live;
     if (small) {
       const row = head?.tab ? bundle.layout.element.find((e) => e.id === head.tab) : undefined;
       kids.set('aw:tab', [
@@ -73,16 +75,23 @@
       return { kids, root: { id: 'aw:tab', kind: 'row', gap: 1, align: 'center' } satisfies Element };
     }
     const body = bundle.layout.element.find((e) => e.id === mode(bundle.layout, scope));
-    kids.set('aw:about', [
+    const tools = head?.tools ? bundle.layout.element.find((e) => e.id === head.tools) : undefined;
+    kids.set('aw:titled', [
       { id: 'aw:title', kind: 'text', text: '{aw_title}', weight: 'bold', lines: 1 },
+    ]);
+    kids.set('aw:about', [
+      { id: 'aw:titled', kind: 'row', gap: 1, align: 'center' },
       { id: 'aw:note', kind: 'text', when: '{aw_note}', text: '{aw_note}', tone: 'subtle', size: 'small', lines: 1 },
     ]);
     kids.set('aw:head', [
       ...icon('normal'),
       { id: 'aw:about', kind: 'column', grow: 1, align: 'start' },
+      ...(tools ? [tools] : []),
       { id: 'aw:smaller', kind: 'button', look: 'glyph', glyph: 'aw:smaller', label: 'Smaller', tone: 'subtle', action: FOLD },
     ]);
-    kids.set('aw:whole', [{ id: 'aw:head', kind: 'row', gap: 2, align: 'center' }, ...(body ? [body] : [])]);
+    // A layout with nothing under its top line (a web page's: the page is not the layout's) has no body.
+    const filled = body && (kids.get(body.id)?.length ?? 0) > 0;
+    kids.set('aw:whole', [{ id: 'aw:head', kind: 'row', gap: 2, align: 'center' }, ...(filled ? [body] : [])]);
     return { kids, root: { id: 'aw:whole', kind: 'column', gap: 1, align: 'stretch' } satisfies Element };
   });
 

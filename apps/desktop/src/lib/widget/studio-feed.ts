@@ -11,7 +11,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { shares } from '../plugin-share.svelte';
 import { keptShare } from '../studioScene';
 import { studio } from '../studioState.svelte';
-import { bound, holds, type Scope, type WidgetBundle } from './layout';
+import { bound, holds, toldAt, type Scope, type WidgetBundle } from './layout';
 import { paintWidget, type Sources } from './paint';
 import { studioWidgets } from './studio-settings.svelte';
 
@@ -82,7 +82,7 @@ function tick() {
     }
     if (!f.bundle) continue;
     const own = studioWidgets.of(part);
-    const scope: Scope = { state: s.state, settings: { ...shares.settingsOf(part), ...own.values }, grants: s.widgetGrants, place: 'studio' };
+    const scope: Scope = { state: s.state, settings: { ...shares.settingsOf(part), ...own.values }, grants: s.widgetGrants, place: 'studio', told: s.stamps };
     const wide = Math.min(MOST.width, Math.round(widthOnCanvas(part, f.ratio)));
     let scale = wide > 0 ? Math.max(0.25, wide / own.width) : FIRST_SCALE;
     const settings = JSON.stringify([scope.settings, own.width, own.background, own.border, scale]);
@@ -93,7 +93,9 @@ function tick() {
       if (el.kind !== 'timeline' || !el.at) continue;
       const at = Number(bound(scope, el.at)) || 0;
       const told = f.told.get(el.id);
-      if (!told || told.at !== at) f.told.set(el.id, { at, since: now });
+      // Told again, the same number or not: it moves on from then.
+      const since = toldAt(scope, el.at) ?? now;
+      if (!told || told.at !== at || told.since < since) f.told.set(el.id, { at, since });
       if (el.moving && holds(scope, el.moving)) moving = true;
     }
     const changed = f.version !== s.version || f.settings !== settings;

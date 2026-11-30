@@ -60,6 +60,10 @@ export type RoleName =
   | 'voice.shared-audio'
   | 'studio.audio-source'
   | 'game.controller'
+  | 'game.app'
+  | 'video.h264-encoder'
+  | 'video.hevc-encoder'
+  | 'video.hevc-decoder'
   | 'studio.automation';
 
 /** Something a sharer can let other people do, in the plugin's words. */
@@ -96,7 +100,7 @@ export interface PluginPart {
   id: string;
   name: string;
   about: string | null;
-  kind: 'effect' | 'suppressor' | 'widget' | 'share' | 'controller' | 'automation' | 'source';
+  kind: 'effect' | 'suppressor' | 'widget' | 'share' | 'controller' | 'encoder' | 'decoder' | 'automation' | 'source' | 'game';
   /** This version of the app can use this kind of part here. */
   runs: boolean;
   /** Where the app uses it. */
@@ -116,6 +120,8 @@ export interface PluginPart {
   size: [number, number] | null;
   /** For a share part. */
   share: ShareInfo | null;
+  /** For a game part: its page (a path in the plugin), its glyph (SVG text, made safe) and how many people it takes. */
+  game: { page: string; glyph: string | null; most: number } | null;
 }
 
 /** Something in the Studio a list's row picked: by the Studio's own ids, with its name as it was then. */
@@ -186,8 +192,12 @@ export interface InstalledPlugin {
   description: string;
   /** Who and what it credits, as its licenses ask: shown under the description, each linking to its repository or site. */
   credits: { name: string; url: string; host: string | null }[];
-  /** Loaded from its folder while it is being written, not installed. */
+  /** In developer mode: read from where it is made (its .awp, or the folder of its files), not installed. */
   dev: boolean;
+  /** That file or folder, which its reload reads again. */
+  folder: string | null;
+  /** It can be deleted (an installed file) or taken out of developer mode (a folder added here). */
+  removable: boolean;
   /** Turned on by the user. */
   wanted: boolean;
   /** On and working. */
@@ -217,6 +227,8 @@ export interface RefusedPlugin {
   reason: string;
   /** An installed file, so it can be deleted (not a folder being written). */
   deletable: boolean;
+  /** The folder of a plugin in developer mode: it can be read again, or taken out. */
+  folder: string | null;
 }
 
 interface PluginList_ {
@@ -315,6 +327,27 @@ class Plugins {
 
   async remove(id: string) {
     this.take(await invoke<PluginList_>('remove_plugin', { id }));
+  }
+
+  /**
+   * Developer mode: asks for a plugin's .awp and adds it where it is. The plugin is read
+   * from that file from then on. False when none was chosen.
+   */
+  async addDev(): Promise<boolean> {
+    const folder = await invoke<string | null>('pick_dev_plugin');
+    if (!folder) return false;
+    this.take(await invoke<PluginList_>('add_dev_plugin', { folder }));
+    return true;
+  }
+
+  /** Reads a plugin in developer mode again from its folder. */
+  async reloadDev(folder: string) {
+    this.take(await invoke<PluginList_>('reload_dev_plugin', { folder }));
+  }
+
+  /** Takes a folder out of developer mode; its files stay as they are. */
+  async removeDev(folder: string) {
+    this.take(await invoke<PluginList_>('remove_dev_plugin', { folder }));
   }
 
   /** Deletes an installed file that could not be loaded (out of date, damaged). */

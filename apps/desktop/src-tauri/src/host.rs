@@ -719,6 +719,8 @@ pub struct WindowView {
     width: u32,
     height: u32,
     minimized: bool,
+    /// It looks like a game's window (`games`): the Studio lists it under Game.
+    game: bool,
 }
 
 /// Windows that can be shared, apps' names included.
@@ -726,11 +728,14 @@ pub struct WindowView {
 pub async fn list_windows() -> Result<Vec<WindowView>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let procs = aw_capture::processes::snapshot().map_err(|e| format!("{e:#}"))?;
+        let known = crate::games::known_to_windows();
         Ok(aw_capture::capture::windows(std::process::id())
             .into_iter()
             .map(|w| {
                 let exe = aw_capture::processes::exe_name(&procs, w.pid);
+                let path = aw_capture::processes::exe_path(w.pid);
                 WindowView {
+                    game: crate::games::is_game(&exe, path.as_deref(), &known),
                     id: w.handle.to_string(),
                     app: aw_capture::processes::display_name(w.pid, &exe),
                     title: w.title,

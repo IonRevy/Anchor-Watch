@@ -11,7 +11,17 @@
 // - The noise floor follows the quietest frames: it starts at the first frame heard, drops
 //   at once to a quieter frame and creeps up 2 dB a second otherwise, so a room that gets
 //   noisier is learned within seconds and the gap between two words brings it back down.
-// - A frame is speech when it is well above that floor (12 dB) and not faint (-50 dB).
+// - A frame is sound when it is well above that floor (12 dB) and not faint (-50 dB).
+//   Sound is not yet speech. A hum or a fan that comes and goes (their noise removal
+//   lets it through now and then) is sound too, and counted as speech it would pass for
+//   a very quiet voice and bring the gain up. Two things tell it apart:
+//   - It is steady. The sound of the last second (at least 0.2 s of it, none older than
+//     three seconds) that stays within 6 dB of itself is a hum; a voice swings further
+//     than that from one syllable to the next.
+//   - It is far under their voice. Once their speech loudness is known, sound more than
+//     18 dB below it is not their speech. Should they truly have become that much
+//     quieter (another microphone, a kept gain that no longer fits), three seconds of
+//     such sound that is not steady makes the leveler learn them anew.
 // - The person's speech loudness is the mean power of their speech frames: a plain mean
 //   over the first three seconds heard, then one that forgets with a three second memory.
 // - The gain wanted is what brings that loudness to the target (-23 dB), kept inside
@@ -41,6 +51,12 @@ const FAR_DB = 6;
 const FAR_STEP_DB = 0.2;
 const START_DB = 1.5;
 const STOP_DB = 0.25;
+const STEADY_FRAMES = 100;
+const STEADY_FRAMES_FIRST = 20;
+const STEADY_OLDEST = 300;
+const STEADY_DB = 6;
+const UNDER_VOICE_DB = 18;
+const RELEARN_S = 3;
 
 const toDb = (power) => 10 * Math.log10(power + 1e-12);
 
@@ -57,6 +73,10 @@ class Leveler extends AudioWorkletProcessor {
     this.moving = false;
     this.sinceTold = 0;
     this.spoke = false;
+    // The loudness of the last frames that were sound, and when each was (in frames).
+    this.recent = [];
+    this.at = 0;
+    this.under = 0;
     // A gain kept from the last call with this person: taken up where it was, as if the
     // speech that led to it had just been heard.
     const kept = typeof given.gain === 'number' && given.gain > 0 ? 20 * Math.log10(given.gain) : null;
@@ -72,8 +92,24 @@ class Leveler extends AudioWorkletProcessor {
         this.heard = 0;
         this.power = 0;
         this.moving = false;
+        this.under = 0;
       }
     };
+  }
+
+  /** Whether the sound heard lately is a steady one (a hum), with this frame of it added. */
+  steady(level) {
+    const recent = this.recent;
+    recent.push(this.at, level);
+    while (recent.length > 2 * STEADY_FRAMES || this.at - recent[0] > STEADY_OLDEST) recent.splice(0, 2);
+    let least = Infinity;
+    let most = -Infinity;
+    for (let i = 1; i < recent.length; i += 2) {
+      if (recent[i] < least) least = recent[i];
+      if (recent[i] > most) most = recent[i];
+    }
+    // Too little of it to tell yet: not taken for speech either.
+    return recent.length < 2 * STEADY_FRAMES_FIRST || most - least < STEADY_DB;
   }
 
   /** One frame's worth has been measured: `power` is its mean square. */
@@ -81,7 +117,23 @@ class Leveler extends AudioWorkletProcessor {
     const level = toDb(power);
     if (this.floorDb === null || level < this.floorDb) this.floorDb = Math.max(-90, level);
     else this.floorDb = Math.min(-30, this.floorDb + FLOOR_RISE_DB);
-    const speech = level > this.floorDb + SPEECH_ABOVE_FLOOR_DB && level > FAINT_DB;
+    this.at += 1;
+    let speech = level > this.floorDb + SPEECH_ABOVE_FLOOR_DB && level > FAINT_DB;
+    if (speech) {
+      const hum = this.steady(level);
+      const known = this.heard >= HEARD_FIRST_S;
+      if (known && level < toDb(this.power) - UNDER_VOICE_DB) {
+        speech = false;
+        // Far under their voice and yet not a hum: after a while of it, they are learned anew.
+        if (!hum) this.under += 0.01;
+        if (this.under >= RELEARN_S) {
+          this.under = 0;
+          this.heard = 0;
+          this.power = 0;
+        }
+      } else if (hum) speech = false;
+      else this.under = 0;
+    }
     this.run = speech ? this.run + 1 : 0;
     if (speech) this.spoke = true;
     // The first frame of a burst is often a click or a breath: speech counts from the second.

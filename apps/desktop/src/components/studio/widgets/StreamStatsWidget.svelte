@@ -11,6 +11,9 @@
    * viewers are asked of each service every ten seconds while live, and the back end asks
    * the service itself less often than that (`stream_viewers`).
    *
+   * Left of its title, where a widget's icon is, a bubble is lit, and blinks, while the
+   * stream is live.
+   *
    * It is the app's widget (`WidgetFrame`) with a layout made here from the places.
    */
   import WidgetFrame from '../../widget/WidgetFrame.svelte';
@@ -98,16 +101,16 @@
       });
     }
     return {
-      glyphs: { stats: iconSvg('poll'), twitch: iconSvg('twitch'), youtube: iconSvg('youtube'), kick: iconSvg('kick'), custom: iconSvg('rss'), blank: '<svg viewBox="0 0 24 24"></svg>' },
+      glyphs: { twitch: iconSvg('twitch'), youtube: iconSvg('youtube'), kick: iconSvg('kick'), custom: iconSvg('rss'), blank: '<svg viewBox="0 0 24 24"></svg>' },
       pictures: {},
-      layout: { head: { glyph: 'stats', tone: live ? 'love' : 'subtle', title: 'Stream analytics', note: '{note}', tab: 'tab' }, mode: [{ id: 'full', root: 'main' }], element },
+      layout: { head: { title: 'Stream analytics', live: '{live}', tab: 'tab' }, mode: [{ id: 'full', root: 'main' }], element },
     };
   });
 
   const scope = $derived.by<Scope>(() => {
     const state: Record<string, unknown> = {
       places: places.length > 0,
-      note: live ? '' : 'Not live',
+      live,
       watching: live && asked.length ? `${count(total)} watching` : '',
     };
     for (const s of sections) s.rows.forEach(([, value], j) => (state[`${s.key}-${j}`] = value));

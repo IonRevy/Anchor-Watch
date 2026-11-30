@@ -10,7 +10,8 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="veil" class:panel={at === 'panel'} onclick={onclose}>
   <div class="card" style:width="{width}px" onclick={(e) => e.stopPropagation()}>
-    {@render children()}
+    <!-- What scrolls is inside the card, so the card's rounded corners cut the scroll bar as they cut everything else. -->
+    <div class="inside">{@render children()}</div>
   </div>
 </div>
 
@@ -33,14 +34,25 @@
   .card {
     max-width: 92vw;
     max-height: 86vh;
+    display: flex;
+    overflow: hidden;
+    border: var(--border-w) solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--c-base);
+    box-shadow: 0 20px 50px #000a;
+  }
+  .inside {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
     padding: var(--pad-2);
-    border: var(--border-w) solid var(--border);
-    border-radius: var(--r-lg);
-    background: var(--c-base);
-    box-shadow: 0 20px 50px #000a;
+  }
+  /* The bar keeps clear of the corners. */
+  .inside::-webkit-scrollbar-track {
+    margin: var(--r-md) 0;
   }
 </style>

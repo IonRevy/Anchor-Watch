@@ -21,16 +21,22 @@
    * (the voice chat carries the voice).
    */
   import { onDestroy, onMount } from 'svelte';
-  import { isTauri } from '@tauri-apps/api/core';
+  import { invoke, isTauri } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import { app } from '../../lib/app.svelte';
   import { InputCapture } from '../../lib/gameInput';
   import { gameShare } from '../../lib/gameShare.svelte';
+  import { gameMode, gameView, setVoiceVolume, watchPings } from '../../lib/gameView.svelte';
+  import { combination, hotkeys } from '../../lib/hotkeys.svelte';
+  import GameOverlay from './GameOverlay.svelte';
   import { voice } from '../../lib/rtc';
   import { StreamAudio } from '../../lib/audio';
-  import type { TrackState } from '../../lib/backend';
+  import { hevcNotice, type TrackState } from '../../lib/backend';
+  import { streamNoPath } from '../../lib/social';
   import { StreamDecoder, unbatch } from '../../lib/decoder';
-  import { closePop, focusChannel, onPopClip, onPopClosed, onPopHello, onStreamVolume, openPop, playbackControl, playbackState, retargetChannel, saveClip, sendStreamVolume, stopWatching, watchChannel, type PlaybackControl, type PlaybackView } from '../../lib/group';
+  import { closePop, focusChannel, onPopClip, onPopClosed, onPopHello, onStreamVolume, openPop, playbackControl, playbackState, retargetChannel, saveClip, sendStreamVolume, setPopFullscreen, stopWatching, watchChannel, type PlaybackControl, type PlaybackView } from '../../lib/group';
   import { volumeIcon } from '../../lib/icons';
+  import PluginNotice from '../PluginNotice.svelte';
   import Icon from '../Icon.svelte';
   import ClipStudio from './ClipStudio.svelte';
 
@@ -99,6 +105,76 @@
   let offPop: (() => void) | null = null;
   let offVolume: (() => void)[] = [];
   let closed = false;
+
+  /**
+   * The stream comes in HEVC, which the page's player does not decode: the app decodes it
+   * and draws it itself, in a surface of its own laid over this spot (the back end's
+   * `direct`). The page says where the spot is; nothing of the page shows over the
+   * surface, so it is made smaller while the buttons on the picture are wanted, and
+   * hidden while something else has to show here.
+   */
+  let direct = $state<{ width: number; height: number } | null>(null);
+  let box: HTMLDivElement | undefined = $state();
+  let hovered = $state(false);
+  let offDirect: (() => void) | null = null;
+  let placing = 0;
+  let placedAs = '';
+  /** What the back end said before this view knew which stream is its own. */
+  let early: DirectView[] = [];
+  interface DirectView {
+    sub: number;
+    on: boolean;
+    width: number;
+    height: number;
+    problem: string | null;
+  }
+
+  function directView(v: DirectView) {
+    if (v.on && v.width > 0 && v.height > 0) {
+      direct = { width: v.width, height: v.height };
+      picture = true;
+      ratio = v.width / v.height;
+      note = '';
+    } else {
+      direct = null;
+      if (v.problem) note = `This stream is HEVC, and it could not be shown: ${v.problem}`;
+    }
+  }
+
+  /**
+   * The one sharing would send HEVC, and this PC has nothing to show it with: the plugin
+   * to ask them for (its id). Their share is H.264 for everyone until it is here; "Not
+   * now" puts the notice away for as long as this stream is watched.
+   */
+  let wantsPlugin = $state<string | null>(null);
+  let declined = $state(false);
+  let noticeTimer: ReturnType<typeof setInterval> | null = null;
+  const lookForNotice = () => void hevcNotice(streamer).then((id) => (wantsPlugin = id), () => {});
+
+  /** Room left on the picture for the buttons the page draws there, while they are wanted. */
+  const BAND = 44;
+
+  function placeDirect() {
+    placing = requestAnimationFrame(placeDirect);
+    if (sub === null) return;
+    let shown = !!direct && !!box && !popped && !studio && !overlay && !app.popup && document.visibilityState === 'visible';
+    let [x, y, w, h] = [0, 0, 0, 0];
+    if (shown && box) {
+      const r = box.getBoundingClientRect();
+      // The buttons and the name sit at the picture's top and foot: it makes way for them.
+      const wanted = !game && (filling ? !idle : hovered);
+      const top = wanted ? BAND : 0;
+      const foot = wanted ? (filling ? 2.5 * BAND : BAND) : 0;
+      [x, y, w, h] = [r.left, r.top + top, r.width, r.height - top - foot];
+      // Something else of the page lies over the picture (a menu, a window): it is seen, not the surface.
+      const over = document.elementFromPoint(x + w / 2, y + h / 2);
+      shown = w > 8 && h > 8 && !!over && !!root?.contains(over);
+    }
+    const as = shown ? `${Math.round(x)},${Math.round(y)},${Math.round(w)},${Math.round(h)}` : 'hidden';
+    if (as === placedAs) return;
+    placedAs = as;
+    void invoke('place_direct_view', { sub, x, y, width: w, height: h, shown }).catch(() => {});
+  }
   let sameMachine = false;
   /** Rewound or paused: leaving focus goes back to live. */
   let behind = false;
@@ -108,27 +184,49 @@
 
   // ---- A game share's stream: in full screen, what is pressed here goes to its host
 
-  /** The game share this stream belongs to, and whether the host switched this PC's input on. */
+  /**
+   * The game share this stream belongs to. Such a stream's player is bare: it opens in
+   * full screen, has no button, timeline or volume on it and cannot be popped out; what
+   * there is to do is in its overlay, and the overlay is the only way out of it.
+   */
   const game = $derived(cam ? null : gameShare.of(streamer, channel));
-  const mayPlay = $derived(!cam && gameShare.mayPlay(streamer, channel) && live && !game?.paused);
-  /** The host asked for a controller: it is read, and the keyboard and mouse stay this PC's. */
-  const withPad = $derived(!!game && game.controller !== 'keyboard');
+  /**
+   * Game mode: the player is the whole screen. The window itself is made full screen, and
+   * the player fills it; the page's own full screen is asked for as well, because only in
+   * it does Escape reach the game. The web view ends its own full screen when Escape is
+   * held: the player still fills the screen then, and the next click asks for it again.
+   * Game mode ends from the overlay, or with the share.
+   */
+  let gaming = $state(false);
+  /** The player is the screen: game mode for a game share, the page's full screen for any other stream. */
+  const filling = $derived(game ? gaming : full);
+  /** Which of this PC's inputs the host switched on. */
+  const devices = $derived(cam ? [] : gameShare.devices(streamer, channel));
+  /** Input may go to the host now: something is on, the game is in front there, and the host's overlay is not open. */
+  const mayPlay = $derived(devices.length > 0 && live && !game?.paused && !game?.held);
+  /** The host asked for a controller. */
+  const wantsPad = $derived(!!game && game.controller !== 'keyboard');
   /** Input is going to the host: the pointer is locked to the picture, or a controller is read. */
   let playing = $state(false);
-  let keysLocked = $state(false);
+  /** A controller is what is held here. */
+  let holdsPad = $state(false);
+  /** The game share's overlay is open over the picture: nothing goes to the host meanwhile. */
+  let overlay = $state(false);
+  /** The overlay's keys: the ones bound to it, or the ones it came with if it was left without any (it is the only way out). */
+  const overlayKeys = $derived(hotkeys.keys('gameOverlay') || 'Ctrl+Shift+G');
+  const overlayKey = (e: KeyboardEvent) => !!game && combination(e) === overlayKeys;
   let capture: InputCapture | null = null;
   $effect(() => {
-    if (!full || !mayPlay || !root) return;
+    // Nothing is taken, and so nothing sent, unless it would be handed on.
+    if (!gaming || !mayPlay || !root || !game || overlay) return;
     const c = new InputCapture(
       root,
       (bytes) => voice.sendInput(streamer, bytes),
       () => {
         playing = c.locked;
-        keysLocked = c.keysLocked;
+        holdsPad = c.holdsPad;
       },
-      withPad ? 'pad' : game?.kind === 'desktop' ? 'point' : 'lock',
-      channel,
-      () => canvas ?? null,
+      { want: game.controller, desktop: game.kind === 'desktop', keys: devices.includes('keys'), mouse: devices.includes('mouse'), pad: devices.includes('pad'), channel, picture: () => canvas ?? null, own: overlayKey },
     );
     capture = c;
     c.start();
@@ -136,7 +234,50 @@
       c.stop();
       capture = null;
       playing = false;
+      holdsPad = false;
     };
+  });
+
+  // The overlay: how far away the host is, asked while it is open.
+  let pings = $state<Record<string, number | null>>({});
+  $effect(() => {
+    if (!overlay) return;
+    return watchPings(() => [streamer], (got) => (pings = got));
+  });
+  const overlayView = $derived(game && overlay ? gameView(streamer, game, pings) : null);
+
+  /** The overlay's key, in game mode: it opens the overlay and closes it. Nothing else does. */
+  function gameKey(e: KeyboardEvent) {
+    if (!game || !gaming || e.repeat || !overlayKey(e)) return;
+    e.preventDefault();
+    overlay = !overlay;
+  }
+
+  async function enterGame() {
+    if (gaming) return;
+    gaming = true;
+    gameMode.on = true;
+    // The window first: the page's full screen then leaves it as it is when it ends.
+    if (!PREVIEW) await setPopFullscreen(true).catch(() => {});
+    if (gaming && document.fullscreenElement !== root) await root?.requestFullscreen().catch(() => {});
+    stir();
+  }
+
+  async function leaveGame() {
+    if (!gaming) return;
+    overlay = false;
+    gaming = false;
+    gameMode.on = false;
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    if (PREVIEW) return;
+    // The web view puts the window back as it found it (full screen) a moment after its own ends.
+    await new Promise((r) => setTimeout(r, 150));
+    if (!gaming) await setPopFullscreen(false).catch(() => {});
+  }
+
+  // The share ended: so does game mode.
+  $effect(() => {
+    if (!game && gaming) void leaveGame();
   });
   const span = $derived(play && play.startMs !== null && play.endMs !== null ? Math.max(1, play.endMs - play.startMs) : 0);
   /** Where playback is along the bar, 0 to 1. */
@@ -225,12 +366,28 @@
     const d = new StreamDecoder(canvas);
     decoder = d;
     document.addEventListener('fullscreenchange', onFullChange);
+    // A game share's stream opens in game mode (the click that began watching allows the full screen).
+    if (gameShare.of(streamer, channel) && !cam) void enterGame();
+    if (isTauri()) {
+      const off = await listen<DirectView>('direct-view', (e) => (sub === null ? early.push(e.payload) : e.payload.sub === sub && directView(e.payload)));
+      if (closed) off();
+      else offDirect = off;
+      placing = requestAnimationFrame(placeDirect);
+    }
     try {
       // A game share comes straight from its host: every hop is time between a press and what it does.
       const info = await watchChannel({ streamer, channel, record: !cam, dedicated: !cam && !!gameShare.of(streamer, channel) }, onMedia, (e) => {
         if (e.type === 'connected') note = '';
         if (e.type === 'reconnecting') note = 'Reconnecting…';
-        if (e.type === 'ended') note = e.message ?? 'The stream ended.';
+        // Joined, but no connection for the picture could be made: the routers between the two, and no relay.
+        // The one sharing is who can change that, so they are the one told how.
+        if (e.type === 'ended' && e.reason === 'noPath') {
+          note = `Could not connect to ${name.split(' · ')[0]}'s stream.`;
+          void streamNoPath(streamer).then(
+            () => (note += ' They have been told how to enable screen sharing over the internet.'),
+            () => {},
+          );
+        } else if (e.type === 'ended') note = e.message ?? 'The stream ended.';
         if (e.type === 'state') applyMutes(e.state.tracks);
       });
       if (closed) return void stopWatching(info.sub);
@@ -238,6 +395,7 @@
       if (!cam) audio = new StreamAudio(info.state.tracks.length);
       applyMutes(info.state.tracks);
       timer = setInterval(() => {
+        if (direct) return;
         picture = (d.stats()?.decoded ?? 0) > 0;
         if (picture && canvas && canvas.width && canvas.height) ratio = canvas.width / canvas.height;
       }, 500);
@@ -255,6 +413,11 @@
       }
       offPop = pop;
       sub = info.sub;
+      if (!cam) {
+        lookForNotice();
+        noticeTimer = setInterval(lookForNotice, 4000);
+      }
+      for (const v of early.splice(0)) if (v.sub === info.sub) directView(v);
       // The POP window and this tile show one volume: it starts there as it is here,
       // and a change there is taken here, for when the channel comes back.
       offVolume = [
@@ -275,9 +438,17 @@
 
   onDestroy(() => {
     closed = true;
+    if (gaming) {
+      gameMode.on = false;
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      if (!PREVIEW) setTimeout(() => void setPopFullscreen(false).catch(() => {}), 150);
+    }
     document.removeEventListener('fullscreenchange', onFullChange);
     clearTimeout(idleTimer);
     if (timer) clearInterval(timer);
+    cancelAnimationFrame(placing);
+    if (noticeTimer) clearInterval(noticeTimer);
+    offDirect?.();
     offPop?.();
     for (const off of offVolume) off();
     if (sub !== null) {
@@ -396,6 +567,8 @@
 
   function onFullChange() {
     full = document.fullscreenElement === root;
+    // Escape was held and the web view ended its full screen: the window stays the screen.
+    if (gaming && !full && !PREVIEW) setTimeout(() => gaming && void setPopFullscreen(true).catch(() => {}), 60);
     stir();
   }
 
@@ -403,7 +576,7 @@
   function stir() {
     idle = false;
     clearTimeout(idleTimer);
-    if (full) idleTimer = setTimeout(() => (idle = true), IDLE_MS);
+    if (filling) idleTimer = setTimeout(() => (idle = true), IDLE_MS);
   }
 
   function toggleFull() {
@@ -440,14 +613,36 @@
   </div>
 {/snippet}
 
+<svelte:window onkeydown={gameKey} />
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="view" class:focused class:cam class:full class:idle={full && (idle || (playing && !withPad)) && !studio} bind:this={root} onpointermove={stir} onpointerdown={(e) => (stir(), e.button === 0 && capture?.lock())} onkeydown={stir}>
+<div
+  class="view"
+  class:focused
+  class:cam
+  class:full={filling}
+  class:game={!!game}
+  class:gaming
+  class:idle={filling && (idle || (playing && !holdsPad)) && !studio && !overlay}
+  bind:this={root}
+  onpointerenter={() => (hovered = true)}
+  onpointerleave={() => (hovered = false)}
+  onpointermove={stir}
+  onpointerdown={(e) => {
+    stir();
+    if (e.button !== 0) return;
+    // Back into the page's own full screen if Escape, held, ended it.
+    if (gaming && !overlay && document.fullscreenElement !== root) void root?.requestFullscreen().catch(() => {});
+    capture?.lock();
+  }}
+  onkeydown={stir}
+>
   <div class="fit" style:--ar={ratio}>
-  <div class="stream">
+  <div class="stream" bind:this={box}>
     {#if poster && !picture}
       <img class="poster" class:dim={!PREVIEW} src={poster} alt="" draggable="false" onload={posterLoaded} />
     {/if}
-    <canvas bind:this={canvas} class:shown={picture && !popped}></canvas>
+    <canvas bind:this={canvas} class:shown={picture && !popped && !direct}></canvas>
     {#if cam}
       {#if !shown && sub === null && note && note !== 'Connecting…'}<p class="note small">{note}</p>{/if}
     {:else}
@@ -458,36 +653,64 @@
       {:else if note || !shown}
         <p class="note" class:veil={!!note && shown}>{note || 'Waiting for the picture…'}</p>
       {/if}
-      {#if game && full && !playing}
+      {#if game && gaming && !playing && !overlay}
         <p class="play">
-          {#if !gameShare.mayPlay(streamer, channel)}
+          {#if !devices.length}
             Your input is off. The host switches it on in the game share widget.
+          {:else if game.held}
+            The host has paused input.
           {:else if game.paused}
             The game is not in front on the host's PC: input waits until it is.
           {:else if !live}
             Go back to live to play.
-          {:else if withPad}
-            Press a button on your controller to play.
-          {:else if game.kind === 'desktop'}
-            Click the picture to control this screen. {keysLocked ? 'Hold Esc to leave full screen.' : 'Esc leaves full screen.'}
+          {:else if game.kind === 'desktop' && !wantsPad}
+            Click the picture to control this screen.
+          {:else if wantsPad}
+            Press a button on your controller, or click the picture to play with your keyboard and mouse.
           {:else}
-            Click the picture to play. {keysLocked ? 'Hold Esc to leave full screen.' : 'Esc gives your keyboard and mouse back.'}
+            Click the picture to play; a controller works too.
           {/if}
+          {overlayKeys} opens the overlay, where you leave the game.
         </p>
       {/if}
-      {@const fixed = full || !onfocus}
-      <button class="hit" class:fixed tabindex={fixed ? -1 : 0} aria-label={fixed ? name : focused ? `Leave focus on ${name}` : `Focus on ${name}`} onclick={() => !full && onfocus?.()}></button>
-      <span class="label">{name}</span>
-      <button class="corner tl" aria-label={popped ? 'Bring back from its own window' : 'Pop out'} aria-pressed={popped} disabled={sub === null} onclick={pop}><Icon name="pop-out-player" size={18} /></button>
-      <button class="corner tr" aria-label="Stop watching {name}" onclick={() => onstop?.()}><Icon name="eye-off" size={18} /></button>
-      {#if !focused}
-        <button class="corner bl" aria-label="Clip" disabled={sub === null} onclick={clip}><Icon name="clip" size={18} /></button>
+      {#if game}
+        <!-- A game share's player has nothing on it: out of full screen, a click goes back into it. -->
+        <button class="hit" class:fixed={gaming} tabindex={gaming ? -1 : 0} aria-label={gaming ? name : `Play ${name} in full screen`} onclick={() => void enterGame()}></button>
+      {:else}
+        {@const fixed = full || !onfocus}
+        <button class="hit" class:fixed tabindex={fixed ? -1 : 0} aria-label={fixed ? name : focused ? `Leave focus on ${name}` : `Focus on ${name}`} onclick={() => !full && onfocus?.()}></button>
+        <span class="label">{name}</span>
+        <button class="corner tl" aria-label={popped ? 'Bring back from its own window' : 'Pop out'} aria-pressed={popped} disabled={sub === null} onclick={pop}><Icon name="pop-out-player" size={18} /></button>
+        <button class="corner tr" aria-label="Stop watching {name}" onclick={() => onstop?.()}><Icon name="eye-off" size={18} /></button>
+        {#if !focused}
+          <button class="corner bl" aria-label="Clip" disabled={sub === null} onclick={clip}><Icon name="clip" size={18} /></button>
+        {/if}
+        {@render sound()}
       {/if}
-      {@render sound()}
     {/if}
   </div>
   </div>
-  {#if focused && !cam}
+  {#if wantsPlugin && !declined && !gaming}
+    <PluginNotice from={{ id: streamer, name: name.split(' · ')[0] }} plugin={wantsPlugin} needs="Seeing this share in HEVC" ondone={() => (wantsPlugin = null)} ondismiss={() => (declined = true)} />
+  {/if}
+  {#if overlayView}
+    <GameOverlay
+      title={overlayView.title}
+      status={overlayView.status}
+      players={overlayView.players}
+      controller={overlayView.controller}
+      single={overlayView.single}
+      voices={overlayView.voices}
+      stream={muted ? 0 : volume}
+      keys={overlayKeys}
+      onvolume={setVoiceVolume}
+      onstream={setVolume}
+      onclose={() => (overlay = false)}
+      onleave={() => void leaveGame()}
+      onquit={() => void leaveGame().then(() => onstop?.())}
+    />
+  {/if}
+  {#if focused && !cam && !game}
     <div class="transport">
       <div class="keys">
         <span class="lead">
@@ -573,6 +796,19 @@
     gap: 0;
     padding: 0;
     background: #000;
+  }
+  /* Game mode without the page's own full screen (Escape, held, ended it): the player
+     still covers the window, which is the screen. */
+  .view.gaming:not(:fullscreen) {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    gap: 0;
+    padding: 0;
+    background: #000;
+  }
+  .view.gaming .stream {
+    border-radius: 0;
   }
   .view:fullscreen .transport {
     position: absolute;

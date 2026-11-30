@@ -1915,6 +1915,7 @@ mod tests {
                 icon: "\u{1F4EF}".into(),
                 gain: 1.0,
                 duration_ms: 500,
+                mark: 0,
             },
             b"ogg".to_vec(),
         )]);

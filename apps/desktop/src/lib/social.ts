@@ -1,6 +1,6 @@
 // Friends, groups, chat and presence (src-tauri/src/social.rs). In a plain browser
 // (`npm run dev`) every call answers with sample data, so the layout can be worked on.
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 export type PersonState = 'online' | 'away' | 'offline';
@@ -101,12 +101,244 @@ export interface SocialState {
   blocked: { id: string }[];
 }
 
+/** A small picture of a video a message carries, made by its sender's app: a JPEG file of its own. */
+export interface Thumb {
+  hash: string;
+  size: number;
+  /** The video's own picture size. */
+  width: number;
+  height: number;
+  durationMs: number;
+}
+
 /** One file a message carries. */
 export interface Attached {
   name: string;
   size: number;
   mime: string;
   hash: string;
+  /** For a video: its thumbnail, when its sender's app could make one. */
+  thumb?: Thumb | null;
+}
+
+export const isVideo = (f: { mime: string }) => f.mime.startsWith('video/');
+
+/**
+ * Where the page's player reads a video a message carries, a part at a time: each part
+ * comes from the file if it is here, or is fetched from a member who has it, so the video
+ * plays as it comes (the back end's `clip_response`).
+ */
+export function clipStreamUrl(room: string, hash: string, size: number): string {
+  const hex = Array.from(new TextEncoder().encode(room), (b) => b.toString(16).padStart(2, '0')).join('');
+  return `http://clip.localhost/${hex}/${hash}/${size}`;
+}
+
+/** An HEVC clip being converted as it is watched: where the player reads it, and how the two are kept together. */
+export interface ClipStream {
+  /** What the player's `src` is. */
+  url: string;
+  /** The player that shows it: the converter is told where it is and where it jumps. */
+  attach(video: HTMLVideoElement): void;
+  detach(): void;
+  close(): void;
+}
+
+/** How much of what was watched is kept in the player behind where it is (s), and how often that is seen to (ms). */
+const CLIP_KEPT_S = 20;
+const CLIP_TIDY_MS = 5000;
+
+/**
+ * Starts converting an HEVC clip of a message for the page to play as it comes (the back
+ * end's `clip_stream_open`): its pieces arrive over a channel and are handed to the
+ * player as they do, so it starts with the first one. Rejects, in words, when no plugin
+ * that decodes HEVC is on. `onfail` is told if the conversion stops along the way.
+ */
+export async function openClipStream(room: string, hash: string, size: number, onfail: (why: string) => void): Promise<ClipStream> {
+  const source = new MediaSource();
+  const url = URL.createObjectURL(source);
+  const opened = new Promise<void>((resolve) => source.addEventListener('sourceopen', () => resolve(), { once: true }));
+  let buffer: SourceBuffer | null = null;
+  const queue: ArrayBuffer[] = [];
+  let ended = false;
+  let closed = false;
+  let seconds = 0;
+  let player: HTMLVideoElement | null = null;
+  let timers: ReturnType<typeof setInterval>[] = [];
+  let session: number | null = null;
+  let begun = false;
+
+  /**
+   * Starts the player with its first piece. Left to itself it waits until it holds what
+   * it reckons is enough to play through, which for pieces that come as they are made
+   * was eight seconds of them (measured: five seconds of waiting with video in hand).
+   */
+  const begin = () => {
+    if (begun || !player || !buffer || !buffer.buffered.length) return;
+    begun = true;
+    void player.play().catch(() => {});
+  };
+  /** Hands the player the next piece, when it is ready for one. */
+  const pump = () => {
+    if (closed || !buffer || buffer.updating) return;
+    begin();
+    const next = queue.shift();
+    if (next) {
+      try {
+        buffer.appendBuffer(next);
+      } catch {
+        // The player is full: what was watched is let go, and the piece is tried again.
+        queue.unshift(next);
+        tidy(true);
+      }
+    } else if (ended && source.readyState === 'open') {
+      try {
+        source.endOfStream();
+      } catch {
+        // Not now: it is said again with the next piece.
+      }
+    }
+  };
+  /** Lets go of what lies well behind where the player is. */
+  const tidy = (must = false) => {
+    if (!buffer || buffer.updating || !player) return;
+    const until = player.currentTime - (must ? 2 : CLIP_KEPT_S);
+    if (until > 0 && buffer.buffered.length && buffer.buffered.start(0) < until) buffer.remove(0, until);
+  };
+
+  const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+  const out = new Channel<ArrayBuffer | number[]>();
+  out.onmessage = (message) => {
+    if (closed) return;
+    const bytes = message instanceof ArrayBuffer ? new Uint8Array(message) : new Uint8Array(message);
+    const body = bytes.subarray(1);
+    switch (bytes[0]) {
+      // The kind of video, which the player is opened for.
+      case 2:
+        void opened.then(() => {
+          if (closed || buffer) return;
+          if (seconds > 0) source.duration = seconds;
+          buffer = source.addSourceBuffer(text(body));
+          buffer.addEventListener('updateend', pump);
+          pump();
+        });
+        break;
+      case 0:
+      case 1:
+        queue.push(body.slice().buffer);
+        ended = false;
+        pump();
+        break;
+      case 3:
+        ended = true;
+        pump();
+        break;
+      case 4:
+        onfail(text(body));
+        break;
+    }
+  };
+  let info: { session: number; durationMs: number };
+  try {
+    info = await invoke<{ session: number; durationMs: number }>('clip_stream_open', { room, hash, size, out });
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    throw e;
+  }
+  session = info.session;
+  seconds = info.durationMs / 1000;
+
+  const buffered = (video: HTMLVideoElement) => {
+    for (let i = 0; i < video.buffered.length; i++) if (video.currentTime >= video.buffered.start(i) - 0.1 && video.currentTime < video.buffered.end(i)) return true;
+    return false;
+  };
+  const seeking = () => {
+    if (!player || session === null || buffered(player)) return;
+    // Pieces for where it was are of no use where it is now.
+    queue.length = 0;
+    void invoke('clip_stream_seek', { session, ms: Math.max(0, Math.floor(player.currentTime * 1000)) }).catch(() => {});
+  };
+  const detach = () => {
+    player?.removeEventListener('seeking', seeking);
+    player = null;
+    timers.forEach(clearInterval);
+    timers = [];
+  };
+  return {
+    url,
+    attach(video) {
+      player = video;
+      video.addEventListener('seeking', seeking);
+      begin();
+      timers = [
+        setInterval(() => session !== null && void invoke('clip_stream_at', { session, ms: Math.floor(video.currentTime * 1000) }).catch(() => {}), 1000),
+        setInterval(() => tidy(), CLIP_TIDY_MS),
+      ];
+    },
+    detach,
+    close() {
+      closed = true;
+      detach();
+      if (session !== null) void invoke('clip_stream_close', { session }).catch(() => {});
+      URL.revokeObjectURL(url);
+    },
+  };
+}
+
+/** A thumbnail's longer side, at most, and how long making one may take. */
+const THUMB_SIDE = 480;
+const THUMB_WAIT_MS = 8000;
+
+/**
+ * Makes the thumbnail of a video taken in for a message: a picture from half a second
+ * in, taken in as a file of its own. Null when the page cannot show the video (a kind it
+ * does not decode), in which case the message goes without one.
+ */
+export async function makeVideoThumb(room: string, file: Attached): Promise<Thumb | null> {
+  if (!isTauri()) return null;
+  // A video the page cannot show (HEVC) gets its thumbnail from the back end, which
+  // decodes its first picture with a plugin, if one that can is on.
+  return (await drawVideoThumb(room, file)) ?? (await invoke<Thumb | null>('clip_thumbnail', { hash: file.hash }).catch(() => null));
+}
+
+/** The thumbnail as the page itself draws it; null for a video it does not decode. */
+async function drawVideoThumb(room: string, file: Attached): Promise<Thumb | null> {
+  const video = document.createElement('video');
+  // The picture is drawn onto a canvas and read back, which the back end allows for.
+  video.crossOrigin = 'anonymous';
+  video.muted = true;
+  video.preload = 'auto';
+  const once = (name: string) => new Promise<void>((resolve, reject) => {
+    video.addEventListener(name, () => resolve(), { once: true });
+    video.addEventListener('error', () => reject(new Error('not shown')), { once: true });
+  });
+  try {
+    return await Promise.race([
+      (async () => {
+        const loaded = once('loadeddata');
+        video.src = clipStreamUrl(room, file.hash, file.size);
+        await loaded;
+        if (!video.videoWidth || !video.videoHeight) return null;
+        const seeked = once('seeked');
+        video.currentTime = Math.min(0.5, (video.duration || 1) / 2);
+        await seeked;
+        const scale = Math.min(1, THUMB_SIDE / Math.max(video.videoWidth, video.videoHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+        if (!blob) return null;
+        const staged = await stageChatFile('thumbnail.jpg', 'image/jpeg', await blob.arrayBuffer());
+        return { hash: staged.hash, size: staged.size, width: video.videoWidth, height: video.videoHeight, durationMs: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0 };
+      })(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), THUMB_WAIT_MS)),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    video.removeAttribute('src');
+    video.load();
+  }
 }
 /** One message carries at most this many files. */
 export const MAX_FILES = 10;
@@ -142,7 +374,7 @@ export type Outgoing =
   | { type: 'poll'; title: string; options: string[] }
   | { type: 'vote'; poll: string; choice: number | null }
   /** Files taken in before (`stageChatFile`, `stageChatPath`), with a note that may be empty. */
-  | { type: 'files'; text: string; files: { name: string; mime: string; hash: string }[] }
+  | { type: 'files'; text: string; files: { name: string; mime: string; hash: string; thumb?: { hash: string; width: number; height: number; durationMs: number } }[] }
   /** One of this PC's stickers, by name: it goes as its picture file. */
   | { type: 'sticker'; name: string }
   | { type: 'memo'; base64: string; durationMs: number; peaks: number[] }
@@ -325,6 +557,8 @@ export const sendMessage = (room: string, message: Outgoing, replyTo: string | n
 /** Takes a file the page holds (picked, or pasted from the clipboard) in for the message being written. */
 export const stageChatFile = (name: string, mime: string, bytes: ArrayBuffer) =>
   call<Attached>('stage_chat_file', { name, mime, base64: toBase64(bytes) }, () => ({ name, mime: mime || 'application/octet-stream', size: bytes.byteLength, hash: Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('') }));
+/** The same for a clip in the clip library, by its id. */
+export const stageClip = (id: number) => call<Attached>('stage_clip', { id });
 /** The same for a file dropped on the window, by its path. */
 export const stageChatPath = (path: string) => call<Attached>('stage_chat_path', { path });
 /** A file taken in for a message is not sent after all. */
@@ -337,6 +571,8 @@ export const setAvatar = (base64: string | null) => call<void>('set_avatar', { b
 /** Sets the header: a WebP of at most 1028 x 1028, or null to take it away. */
 export const setHeader = (base64: string | null) => call<void>('set_header', { base64 });
 export const rtcSend = (to: string, data: unknown) => call<void>('rtc_send', { to, data });
+/** Tells the one sharing that their stream could not be connected to from here. */
+export const streamNoPath = (to: string) => call<void>('stream_no_path', { to });
 
 export async function fileBytes(hash: string): Promise<ArrayBuffer> {
   if (!isTauri()) throw new Error('No files in the preview.');
@@ -511,7 +747,7 @@ const mock = (() => {
     state: () => structuredClone(state),
     messages: (room: string) => structuredClone(rooms.get(room) ?? []),
     send(room: string, m: Outgoing, replyTo: string | null): Message {
-      const body: Body = m.type === 'text' ? { type: 'text', text: m.text } : m.type === 'poll' ? { type: 'poll', title: m.title, options: m.options } : m.type === 'vote' ? { type: 'vote', poll: m.poll, choice: m.choice } : m.type === 'files' ? { type: 'files', text: m.text, files: m.files.map((f) => ({ ...f, size: 0 })) } : { type: 'text', text: '(a file)' };
+      const body: Body = m.type === 'text' ? { type: 'text', text: m.text } : m.type === 'poll' ? { type: 'poll', title: m.title, options: m.options } : m.type === 'vote' ? { type: 'vote', poll: m.poll, choice: m.choice } : m.type === 'files' ? { type: 'files', text: m.text, files: m.files.map((f) => ({ ...f, size: 0, thumb: f.thumb ? { ...f.thumb, size: 0 } : null })) } : { type: 'text', text: '(a file)' };
       const msg: Message = { id: Math.random().toString(16).slice(2, 18), room, author: me, ts: Date.now(), body, replyTo: replyTo ?? undefined };
       rooms.set(room, [...(rooms.get(room) ?? []), msg]);
       setTimeout(() => (chatHandlers.forEach((h) => h(room, msg)), waitingHandlers.forEach((h) => h())), 0);

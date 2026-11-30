@@ -311,7 +311,7 @@ fn skip_scaling_list(r: &mut Bits, size: usize) -> Result<()> {
 }
 
 /// Removes emulation prevention bytes (the 3 in 00 00 03).
-fn unescape(data: &[u8]) -> Vec<u8> {
+pub(crate) fn unescape(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut zeros = 0;
     for &b in data {

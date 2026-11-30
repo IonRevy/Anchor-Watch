@@ -36,6 +36,8 @@ class AppState {
   /** Showing the chats list in the channel panel instead of a group's channels. */
   chats = $state(false);
   popup = $state<Popup>(null);
+  /** A clip picked in the clip browser to share in the chat that is open: the composer there takes it. */
+  clipToShare = $state<{ id: number; name: string } | null>(null);
   /** The friend whose card is open next to the profile menu. */
   card = $state<string | null>(null);
   speaking = $state<string[]>([]);
@@ -298,7 +300,8 @@ class AppState {
   say(text: string) {
     this.toast = text;
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => (this.toast = ''), 5000);
+    // Long enough to read: a long notice stays longer.
+    this.toastTimer = setTimeout(() => (this.toast = ''), Math.max(5000, text.length * 75));
   }
 }
 

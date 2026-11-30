@@ -103,6 +103,14 @@ export function codecFromSps(data: Uint8Array): string | null {
   return null;
 }
 
+/** Whether a keyframe starts with HEVC's video parameter set (NAL type 32). */
+export function isHevcKeyframe(data: Uint8Array): boolean {
+  for (let i = 0; i + 4 < data.length && i < 64; i++) {
+    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) return ((data[i + 3] >> 1) & 0x3f) === 32;
+  }
+  return false;
+}
+
 export class StreamDecoder {
   #canvas: HTMLCanvasElement;
   #ctx: CanvasRenderingContext2D;
@@ -157,6 +165,8 @@ export class StreamDecoder {
       this.#keyframes++;
       // A new SPS (the host changed quality or screen) may need a new configuration.
       const codec = codecFromSps(m.data);
+      // HEVC (a Studio recording's) is not something this player decodes.
+      if (!codec && isHevcKeyframe(m.data)) this.#error = 'These pictures are HEVC (H.265), which the app cannot show. The recording itself is not affected.';
       if (codec && codec !== this.#codec) {
         this.#configure(codec);
       } else if (m.jump && this.#decoder && this.#codec) {

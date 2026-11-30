@@ -1,7 +1,11 @@
 //! Plugins as the app sees them (`aw-plugin` reads the files): the installed ones in
-//! `%APPDATA%\Anchor Watch\plugins\<id>.awp`, and in a debug build the folders
-//! `AW_PLUGIN_DEV` names (separated by `;`), which win over an installed copy with the
-//! same id.
+//! `%APPDATA%\Anchor Watch\plugins\<id>.awp`, and the ones in developer mode: plugins
+//! read from where they are made, not copied into the app (`plugins.dev`, added from the
+//! Plugins page: an `.awp` where the developer's build leaves it, or the folder of its
+//! files; in a debug build also the folders `AW_PLUGIN_DEV` names, separated by `;`). One
+//! in developer mode wins over an installed copy with the same id, and is read again
+//! when its row's reload is pressed, so a new build shows without adding it again or
+//! restarting anything.
 //!
 //! The app keeps four things for each, in the settings database, all by plugin id:
 //! - whether it is on (`plugins.on`);
@@ -41,6 +45,8 @@ const PARTS: &str = "plugins.parts";
 const CHECKS: &str = "plugins.checks";
 const LISTS: &str = "plugins.lists";
 const TEXTS: &str = "plugins.texts";
+/// The folders of the plugins in developer mode.
+const DEV: &str = "plugins.dev";
 
 /// What a plugin's check said, for the plugin as it was then.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +85,9 @@ struct Registry {
     cache: Option<PathBuf>,
     plugins: Vec<Plugin>,
     refused: Vec<Refused>,
+    /// Where the plugins in developer mode are, as the user added them: each an `.awp`
+    /// or a folder of a plugin's files.
+    dev: Vec<PathBuf>,
     on: Vec<String>,
     settings: HashMap<String, OwnSettings>,
     part_defaults: HashMap<String, PartDefaults>,
@@ -136,6 +145,7 @@ pub fn init(settings: &Settings) {
         r.lists = settings.get(LISTS).unwrap_or_default();
         r.texts = settings.get(TEXTS).unwrap_or_default();
         r.checks = settings.get(CHECKS).unwrap_or_default();
+        r.dev = settings.get::<Vec<String>>(DEV).unwrap_or_default().into_iter().map(PathBuf::from).collect();
         r.scan();
     });
     // Plugins' audio filters on the Studio's sources (role studio.audio-filter).
@@ -165,11 +175,12 @@ impl Registry {
         for folder in crate::dev_var_str("AW_PLUGIN_DEV").iter().flat_map(|v| v.split(';')).filter(|f| !f.trim().is_empty()) {
             found.push(Plugin::open(Path::new(folder.trim())));
         }
+        found.extend(self.dev.iter().map(|at| open_dev(at)));
         for result in found {
             match result {
                 Ok(plugin) => {
                     if let Some(at) = self.plugins.iter().position(|p| p.id() == plugin.id()) {
-                        if plugin.kind == Kind::Folder {
+                        if plugin.kind == Kind::Folder || self.dev.contains(&plugin.path) {
                             self.plugins[at] = plugin;
                         } else {
                             self.refused.push(Refused {
@@ -196,6 +207,42 @@ impl Registry {
 
     fn plugin(&self, id: &str) -> Option<&Plugin> {
         self.plugins.iter().find(|p| p.id() == id)
+    }
+
+    /// Whether `p` is in developer mode: read from where it is made (a file or folder
+    /// the user added, or a folder `AW_PLUGIN_DEV` names), not installed.
+    fn in_dev(&self, p: &Plugin) -> bool {
+        p.kind == Kind::Folder || self.dev.contains(&p.path)
+    }
+
+    /// Reads the plugin in `folder` again. One that is loaded and still has its id is
+    /// replaced where it is, and only what ran of it starts afresh; anything else (it
+    /// could not be read before or cannot now, or its id changed) is a new look at
+    /// every plugin.
+    fn reload(&mut self, folder: &Path) {
+        let at = self.plugins.iter().position(|p| self.in_dev(p) && p.path == folder);
+        match (at, open_dev(folder)) {
+            (Some(at), Ok(plugin)) if plugin.id() == self.plugins[at].id() => {
+                let id = plugin.id().to_string();
+                println!("plugins: reloaded {id} {} ({})", plugin.manifest.plugin.version, folder.display());
+                self.plugins[at] = plugin;
+                self.helpers.remove(&id);
+                self.problems.retain(|k, _| !k.starts_with(&format!("{id}/")));
+                self.shaders.clear();
+            }
+            _ => self.scan(),
+        }
+    }
+
+    /// Everything kept for plugin `id` goes: it was deleted, or taken out of developer mode.
+    fn forget(&mut self, id: &str) {
+        if let Some(cache) = &self.cache {
+            let _ = std::fs::remove_dir_all(cache.join(id));
+        }
+        self.on.retain(|x| x != id);
+        self.settings.remove(id);
+        self.part_defaults.remove(id);
+        self.checks.remove(id);
     }
 
     /// What the check says now, for the plugin as it is now.
@@ -316,10 +363,12 @@ impl Registry {
                 // which this app does on Windows.
                 let runs = match effect {
                     Some(e) => e.shader.is_some() || (e.helper.is_some() && cfg!(windows)),
-                    // A controller maker is a program the app starts and talks to, which it does on Windows.
+                    // A controller maker is a program the app starts and talks to, which it does on Windows;
+                    // an encoder is one too, lent pictures as a helper is.
                     // An automation's module runs in the back end, the same everywhere.
                     // A source's helper is lent pictures as a helper effect's is: on Windows.
-                    None => matches!(part.kind, "suppressor" | "widget" | "automation") || (matches!(part.kind, "share" | "controller" | "source") && cfg!(windows)),
+                    // A game is a page the app shows in a frame, the same everywhere.
+                    None => matches!(part.kind, "suppressor" | "widget" | "automation" | "game") || (matches!(part.kind, "share" | "controller" | "encoder" | "decoder" | "source") && cfg!(windows)),
                 };
                 let source = m.source.iter().find(|s| s.id == part.id);
                 let share = m.share.iter().find(|s| s.id == part.id).map(|s| ShareView {
@@ -344,6 +393,11 @@ impl Registry {
                     text_values: source.map(|s| self.texts_of(p, s)).unwrap_or_default(),
                     size: source.and_then(|s| s.size),
                     share,
+                    game: m.game.iter().find(|g| g.id == part.id).map(|g| GameView {
+                        page: g.page.clone(),
+                        glyph: p.game_glyph(&g.id).ok().flatten(),
+                        most: g.most(),
+                    }),
                 }
             })
             .collect();
@@ -360,7 +414,9 @@ impl Registry {
                 .iter()
                 .map(|c| CreditView { name: c.name.trim().to_string(), url: c.url.clone(), host: host(&c.url) })
                 .collect(),
-            dev: p.kind == Kind::Folder,
+            dev: self.in_dev(p),
+            folder: self.in_dev(p).then(|| p.path.to_string_lossy().into_owned()),
+            removable: p.kind != Kind::Folder || self.dev.contains(&p.path),
             wanted: self.on.iter().any(|x| x == p.id()),
             on: self.active(p),
             settings: m.plugin.setting.clone(),
@@ -388,6 +444,7 @@ impl Registry {
                     name: r.name.clone().or_else(|| r.id.clone()),
                     reason: r.reason.clone(),
                     deletable: self.installed_file(&r.path),
+                    folder: self.dev.contains(&r.path).then(|| r.path.to_string_lossy().into_owned()),
                 })
                 .collect(),
         }
@@ -427,8 +484,43 @@ impl Registry {
         settings.set(LISTS, &self.lists);
         settings.set(TEXTS, &self.texts);
         settings.set(CHECKS, &self.checks);
+        settings.set(DEV, &self.dev.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>());
         VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// A plugin in developer mode, read from where it is: an `.awp`, or the folder of its
+/// files. One that is gone says so, rather than being taken for a damaged plugin.
+fn open_dev(folder: &Path) -> Result<Plugin, Refused> {
+    if folder.is_file() {
+        if folder.extension().is_some_and(|x| x.eq_ignore_ascii_case("awp")) {
+            return Plugin::open(folder);
+        }
+        return Err(Refused {
+            path: folder.to_path_buf(),
+            id: None,
+            name: None,
+            reason: "it is not an .awp file".into(),
+        });
+    }
+    if !folder.is_dir() {
+        return Err(Refused {
+            path: folder.to_path_buf(),
+            id: None,
+            name: None,
+            reason: "it is not there any more".into(),
+        });
+    }
+    // Asked before anything in it is read: a folder chosen by mistake may be a whole disk.
+    if !folder.join("plugin.toml").is_file() {
+        return Err(Refused {
+            path: folder.to_path_buf(),
+            id: None,
+            name: None,
+            reason: "there is no plugin.toml in it (choose the folder that holds the plugin's files)".into(),
+        });
+    }
+    Plugin::open(folder)
 }
 
 #[derive(Default)]
@@ -512,6 +604,18 @@ pub struct PartView {
     size: Option<[u32; 2]>,
     /// For a share: whose sound it shares, the widget it fills, and its grants and packets.
     share: Option<ShareView>,
+    /// For a game: its page, its glyph and how many people it takes.
+    game: Option<GameView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameView {
+    /// The page, as a path in the plugin (`games/...`): the frame's address ends with it.
+    page: String,
+    /// Its glyph, made safe: SVG text the page colors.
+    glyph: Option<String>,
+    most: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -537,8 +641,13 @@ pub struct PluginView {
     description: String,
     /// Who and what it credits, in its order: shown under the description.
     credits: Vec<CreditView>,
-    /// Loaded from a folder (`AW_PLUGIN_DEV`), not installed.
+    /// In developer mode: loaded from the folder it is written in, not installed.
     dev: bool,
+    /// That folder, which its reload reads again.
+    folder: Option<String>,
+    /// It can be deleted (an installed file) or taken out of developer mode (a folder
+    /// the user added; one `AW_PLUGIN_DEV` names is not the app's to drop).
+    removable: bool,
     /// The user turned it on.
     wanted: bool,
     /// It is on and working.
@@ -580,6 +689,8 @@ pub struct RefusedView {
     reason: String,
     /// It is an installed `.awp`, so Delete can remove it.
     deletable: bool,
+    /// The folder of a plugin in developer mode: it can be read again, or taken out.
+    folder: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1206,12 +1317,54 @@ pub fn set_part_defaults(
     })
 }
 
+/// An installed plugin that is on, as someone who asks for it is told of it and sent it
+/// (`plugin_exchange`): one loaded from a folder while it is being written is not.
+pub struct Shared {
+    pub file: PathBuf,
+    pub name: String,
+    pub version: String,
+    pub page: Option<String>,
+}
+
+pub fn shared(id: &str) -> Option<Shared> {
+    with(|r| {
+        let p = r.plugin(id).filter(|p| r.active(p) && matches!(p.kind, aw_plugin::Kind::Archive))?;
+        Some(Shared {
+            file: p.path.clone(),
+            name: p.manifest.plugin.name.clone(),
+            version: p.manifest.plugin.version.clone(),
+            page: p.manifest.plugin.page.clone(),
+        })
+    })
+}
+
+/// Turns an installed plugin on and runs its check. An error is why it cannot work here;
+/// it is then installed and off.
+pub async fn activate(settings: State<'_, Settings>, id: &str) -> Result<(), String> {
+    set_plugin_on(settings.clone(), id.to_string(), true)?;
+    check_plugins(settings).await?;
+    with(|r| {
+        let p = r.plugin(id).ok_or("It is not installed any more.")?;
+        match r.status(p).blocked {
+            Some(why) => Err(why),
+            None if r.active(p) => Ok(()),
+            None => Err("It did not turn on.".to_string()),
+        }
+    })
+}
+
 /// Installs an `.awp` (its bytes are the request's body), replacing one with the same id.
 #[tauri::command]
 pub fn install_plugin(settings: State<'_, Settings>, request: Request<'_>) -> Result<PluginList, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("The plugin did not arrive as a file.".into());
     };
+    install_bytes(&settings, bytes)?;
+    Ok(plugins_list())
+}
+
+/// Installs the `.awp` that `bytes` is, replacing one with the same id. Gives its id.
+pub fn install_bytes(settings: &Settings, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() as u64 > aw_plugin::archive::MOST {
         return Err("A plugin is at most 64 MB.".into());
     }
@@ -1230,29 +1383,136 @@ pub fn install_plugin(settings: State<'_, Settings>, request: Request<'_>) -> Re
     let at = dir.join(format!("{id}.awp"));
     std::fs::rename(&trial, &at).map_err(|e| format!("Could not save the plugin: {e}"))?;
     println!("plugins: installed {id} {}", plugin.manifest.plugin.version);
-    Ok(with(|r| {
+    with(|r| {
         r.scan();
-        r.save(&settings);
-        r.list(&HashSet::new())
-    }))
+        r.save(settings);
+    });
+    Ok(id)
 }
 
-/// Removes an installed plugin, with everything kept for it.
+/// Windows' Open dialog for a plugin's `.awp`, in front of `owner`. None if cancelled. On
+/// a thread of its own: the dialog needs a single-threaded COM apartment.
+#[cfg(windows)]
+fn plugin_dialog(owner: isize) -> Result<Option<PathBuf>, String> {
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows::core::{HRESULT, w};
+
+    std::thread::spawn(move || unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+        let result = (|| -> windows::core::Result<Option<PathBuf>> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Anchor Watch plugins"), pszSpec: w!("*.awp") }])?;
+            dialog.SetTitle(w!("Add a plugin in developer mode"))?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+            let owner = (owner != 0).then_some(HWND(owner as *mut _));
+            match dialog.Show(owner) {
+                Ok(()) => {}
+                Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = name.to_string();
+            CoTaskMemFree(Some(name.0 as *const _));
+            path.map(|p| Some(PathBuf::from(p))).map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+        })();
+        if com {
+            CoUninitialize();
+        }
+        result.map_err(|e| format!("The Open dialog failed: {e}"))
+    })
+    .join()
+    .unwrap_or_else(|_| Err("The Open dialog failed.".into()))
+}
+
+/// Asks for the `.awp` of a plugin to add in developer mode. None if nothing was chosen.
+#[cfg(windows)]
+#[tauri::command]
+pub async fn pick_dev_plugin(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    tauri::async_runtime::spawn_blocking(move || plugin_dialog(owner).map(|f| f.map(|f| f.to_string_lossy().into_owned())))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Adds the plugin at `folder` (an `.awp`, or the folder of a plugin's files) in
+/// developer mode: it is read from there, where it stays, at every start and whenever
+/// its reload is pressed. What is not a plugin is not added, and says why. Nothing of it
+/// runs yet: like an installed one, it waits to be turned on.
+#[tauri::command]
+pub fn add_dev_plugin(settings: State<'_, Settings>, folder: String) -> Result<PluginList, String> {
+    let folder = PathBuf::from(folder);
+    if with(|r| r.installed_file(&folder)) {
+        return Err("That file is an installed plugin already. Choose the .awp where your build leaves it.".into());
+    }
+    let plugin = open_dev(&folder).map_err(|refused| format!("That cannot be added: {}", refused.reason))?;
+    println!("plugins: {} is in developer mode ({})", plugin.id(), folder.display());
+    with(|r| {
+        if !r.dev.contains(&folder) {
+            r.dev.push(folder);
+        }
+        r.scan();
+        r.save(&settings);
+        Ok(r.list(&HashSet::new()))
+    })
+}
+
+/// Reads a plugin in developer mode again from its folder. What ran of it starts afresh,
+/// and its check is due again when its files changed.
+#[tauri::command]
+pub fn reload_dev_plugin(settings: State<'_, Settings>, folder: String) -> Result<PluginList, String> {
+    let folder = PathBuf::from(folder);
+    with(|r| {
+        let known = r.dev.contains(&folder) || r.plugins.iter().any(|p| p.kind == Kind::Folder && p.path == folder);
+        if !known {
+            return Err("That is not a plugin in developer mode.".into());
+        }
+        r.reload(&folder);
+        r.save(&settings);
+        Ok(r.list(&HashSet::new()))
+    })
+}
+
+/// Takes a folder out of developer mode, with what was kept for its plugin. Its files
+/// are the developer's: nothing in the folder is touched.
+#[tauri::command]
+pub fn remove_dev_plugin(settings: State<'_, Settings>, folder: String) -> Result<PluginList, String> {
+    let folder = PathBuf::from(folder);
+    with(|r| {
+        if !r.dev.contains(&folder) {
+            return Err("That is not a plugin in developer mode.".into());
+        }
+        r.dev.retain(|d| *d != folder);
+        let id = r.plugins.iter().find(|p| p.path == folder).map(|p| p.id().to_string());
+        if let Some(id) = id {
+            r.forget(&id);
+        }
+        r.scan();
+        r.save(&settings);
+        Ok(r.list(&HashSet::new()))
+    })
+}
+
+/// Removes a plugin, with everything kept for it: an installed one's file is deleted; one
+/// in developer mode is taken out of it, its folder left as it is.
 #[tauri::command]
 pub fn remove_plugin(settings: State<'_, Settings>, id: String) -> Result<PluginList, String> {
     with(|r| {
         let p = r.plugin(&id).ok_or("That plugin is not installed.")?;
-        if p.kind == Kind::Folder {
-            return Err("This plugin is loaded from its folder (AW_PLUGIN_DEV), not installed.".into());
+        if r.in_dev(p) {
+            let folder = p.path.clone();
+            if !r.dev.contains(&folder) {
+                return Err("This plugin is loaded from a folder the app was started with (AW_PLUGIN_DEV), so it is not removed here.".into());
+            }
+            r.dev.retain(|d| *d != folder);
+        } else {
+            std::fs::remove_file(&p.path).map_err(|e| format!("Could not remove it: {e}"))?;
         }
-        std::fs::remove_file(&p.path).map_err(|e| format!("Could not remove it: {e}"))?;
-        if let Some(cache) = &r.cache {
-            let _ = std::fs::remove_dir_all(cache.join(&id));
-        }
-        r.on.retain(|x| *x != id);
-        r.settings.remove(&id);
-        r.part_defaults.remove(&id);
-        r.checks.remove(&id);
+        r.forget(&id);
         r.scan();
         r.save(&settings);
         Ok(r.list(&HashSet::new()))
@@ -1276,14 +1536,8 @@ pub fn remove_refused(settings: State<'_, Settings>, file: String) -> Result<Plu
         }
         std::fs::remove_file(&refused.path).map_err(|e| format!("Could not remove it: {e}"))?;
         println!("plugins: deleted {} ({})", refused.path.display(), refused.reason);
-        if let Some(id) = refused.id.as_deref().filter(|id| r.plugin(id).is_none()) {
-            if let Some(cache) = &r.cache {
-                let _ = std::fs::remove_dir_all(cache.join(id));
-            }
-            r.on.retain(|x| x != id);
-            r.settings.remove(id);
-            r.part_defaults.remove(id);
-            r.checks.remove(id);
+        if let Some(id) = refused.id.clone().filter(|id| r.plugin(id).is_none()) {
+            r.forget(&id);
         }
         r.scan();
         r.save(&settings);
@@ -1382,6 +1636,60 @@ pub fn audio_part(part: &str) -> Option<Arc<aw_mixer::plugin::PluginAudioPart>> 
     })
 }
 
+/// When a plugin's encoder stopped mid-stream, until when none is started: the streams
+/// that are on carry on with the system's encoder meanwhile, rather than each starting a
+/// program that may stop again.
+static ENCODERS_REST_UNTIL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+const ENCODER_REST: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The program that encodes H.264 in the hardware encoder's place (role
+/// `video.h264-encoder`), or HEVC for a Studio recording (`video.hevc-encoder`): the
+/// first part with `role` of a plugin that is on and can work here, by its full name,
+/// with what starting it takes. Whether it takes a given card and
+/// stream is the program's to say when it is opened. The app knows no more of it than
+/// that: what encodes is the plugin's business.
+pub fn encoder_program(role: &str) -> Option<(String, aw_encode::h264::ProgramSpec)> {
+    if ENCODERS_REST_UNTIL.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| std::time::Instant::now() < until) {
+        return None;
+    }
+    let (p, part_id, name, path, cache, own) = with(|r| {
+        r.plugins.iter().filter(|p| r.active(p)).find_map(|p| {
+            let unavailable = r.status(p).unavailable;
+            // A decoder is found the same way: the two kinds are both a program for a stream.
+            let e = p.manifest.encoder.iter().chain(&p.manifest.decoder).find(|e| e.role.iter().any(|x| x.name == role) && !unavailable.contains_key(&e.id))?;
+            let path = e.program.get(platform())?.clone();
+            Some((p.clone(), e.id.clone(), e.name.clone(), path, r.cache.clone()?, r.own(p)))
+        })
+    })?;
+    let part = format!("{}/{part_id}", p.id());
+    let program = match p.program(&cache, &path) {
+        Ok(program) => program,
+        Err(e) => {
+            part_problem(&part, &format!("Its program could not be unpacked: {e:#}"));
+            return None;
+        }
+    };
+    let folder = program.parent().map(Path::to_path_buf).unwrap_or(cache);
+    let id = p.id().to_string();
+    Some((
+        part,
+        aw_encode::h264::ProgramSpec {
+            name,
+            program,
+            folder,
+            settings: own,
+            priority: "off",
+            log: Arc::new(move |line| println!("plugin {id}: {line}")),
+        },
+    ))
+}
+
+/// Encoder `part`'s program stopped while it was encoding a stream.
+pub fn encoder_stopped(part: &str, why: &str) {
+    part_problem(part, why);
+    *ENCODERS_REST_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now() + ENCODER_REST);
+}
+
 /// The part that makes a game share's controllers (role `game.controller`): the first
 /// such part of a plugin that is on and can work here, by its full name, with its plugin's
 /// name. The app knows no more of it than that: what a controller is to this PC is the
@@ -1452,6 +1760,30 @@ fn usable(part: &str) -> Result<(Plugin, String), String> {
         }
         Ok((p.clone(), part_id.to_string()))
     })
+}
+
+/// One file of a plugin's game pages (`gamepages.rs`): only under `games/`, only of a
+/// plugin that is on and can work here, and only for the version loaded now.
+pub fn game_file(id: &str, fingerprint: &str, file: &str) -> Result<Vec<u8>, String> {
+    let plugin = with(|r| {
+        let p = r.plugin(id).ok_or("That plugin is not installed.")?;
+        if !r.active(p) || p.fingerprint != fingerprint || p.manifest.game.is_empty() || !file.starts_with("games/") {
+            return Err("That plugin has no such page now.".to_string());
+        }
+        Ok(p.clone())
+    })?;
+    plugin.read(file).map_err(|e| format!("{e:#}"))
+}
+
+/// The folder game `part` (`<plugin>/<game>`) keeps its files in (`gamepages.rs`): only
+/// for a game of a plugin that is on. It may not be there yet.
+pub fn game_files_dir(part: &str) -> Result<PathBuf, String> {
+    let (plugin, game) = usable(part)?;
+    if !plugin.manifest.game.iter().any(|g| g.id == game) {
+        return Err("That is not a game.".into());
+    }
+    let base = with(|r| r.dir.clone()).and_then(|d| d.parent().map(Path::to_path_buf)).ok_or("There is no folder to keep a game's files in.")?;
+    Ok(base.join("game-files").join(plugin.id()).join(game))
 }
 
 /// A part's WebAssembly module, for the page to run: a suppressor whose role is

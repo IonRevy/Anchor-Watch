@@ -9,14 +9,19 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 aw-proto = { path = "../aw-proto" }
+# An encoder that is a plugin's program: what is said to it.
+aw-plugin = { path = "../aw-plugin" }
 opus = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
+    # Sharing a picture with an encoder program (CreateSharedHandle).
+    "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_Variant",

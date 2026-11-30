@@ -64,6 +64,22 @@ pub const MAX_FILES: usize = 10;
 pub const PICTURE_BURST: usize = 10;
 pub const PICTURE_BURST_MS: f64 = 30_000.0;
 
+/// A video's thumbnail is a JPEG of at most this many bytes.
+pub const MAX_THUMB: u64 = 512 << 10;
+
+/// A small picture of a video a message carries, made by its sender: a file of its own
+/// (a JPEG), fetched and shown like a picture, with what the video's tile says of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Thumb {
+    pub hash: String,
+    pub size: u64,
+    /// The video's own picture size.
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u32,
+}
+
 /// One file a message carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Attached {
@@ -71,6 +87,9 @@ pub struct Attached {
     pub size: u64,
     pub mime: String,
     pub hash: String,
+    /// For a video: its thumbnail, when its sender's app could make one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<Thumb>,
 }
 
 impl Attached {
@@ -136,10 +155,19 @@ impl Body {
         match self {
             Body::Files { files, .. } => files
                 .iter()
-                .map(|f| Carried {
-                    hash: &f.hash,
-                    size: f.size,
-                    download: !(f.is_picture() && f.size < SHOWN_PICTURE_MAX),
+                .flat_map(|f| {
+                    let file = Carried {
+                        hash: &f.hash,
+                        size: f.size,
+                        download: !(f.is_picture() && f.size < SHOWN_PICTURE_MAX),
+                    };
+                    // A video's thumbnail comes by itself, as a picture does.
+                    let thumb = f.thumb.as_ref().map(|t| Carried {
+                        hash: &t.hash,
+                        size: t.size,
+                        download: false,
+                    });
+                    std::iter::once(file).chain(thumb)
                 })
                 .collect(),
             Body::Memo { size, hash, .. } => vec![Carried {
@@ -268,6 +296,9 @@ impl Message {
                         || f.name.chars().count() > MAX_FILE_NAME
                         || f.mime.len() > MAX_MIME
                         || f.size > MAX_FILE_CLAIM
+                        || f.thumb.as_ref().is_some_and(|t| {
+                            !is_hash(&t.hash) || t.size == 0 || t.size > MAX_THUMB || t.width > 16384 || t.height > 16384
+                        })
                 }) {
                     bail!("malformed file message");
                 }
@@ -924,6 +955,7 @@ mod tests {
             size,
             mime: "video/mp4".into(),
             hash: hash.into(),
+            thumb: None,
         };
         let files = |files: Vec<Attached>| Body::Files {
             text: String::new(),
@@ -1021,6 +1053,7 @@ mod tests {
                 size: 10,
                 mime: mime.into(),
                 hash: "a".repeat(64),
+                thumb: None,
             };
             // A file that is no picture rides along and is not counted.
             let mut files = vec![file("image/png"); n];

@@ -1,6 +1,10 @@
 <script lang="ts" module>
+  import type { IconName } from '../lib/icons';
+
   export interface MenuItem {
     label: string;
+    /** Shown before its name. When any row has one, every row keeps the room for one. */
+    icon?: IconName;
     action?: () => void;
     danger?: boolean;
     /** A heading row (not clickable). */
@@ -23,11 +27,13 @@
    * chooses, Tab closes it, and what had the keyboard before gets it back.
    */
   import { onMount } from 'svelte';
+  import Icon from './Icon.svelte';
 
   let { x, y, items, onclose }: { x: number; y: number; items: MenuItem[]; onclose: () => void } = $props();
 
   let el: HTMLDivElement | undefined = $state();
   let pos = $state({ x: 0, y: 0 });
+  const icons = $derived(items.some((i) => i.icon));
 
   /** The rows that can be chosen, top to bottom. */
   const rows = (menu: HTMLElement | undefined) => [...(menu?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]') ?? [])];
@@ -160,6 +166,7 @@
           item.action?.();
         }}
       >
+        {#if icons}<span class="glyph">{#if item.icon}<Icon name={item.icon} size={18} />{/if}</span>{/if}
         <span class="label">{item.label}</span>{#if item.checked}<span class="check" aria-hidden="true">•</span>{/if}
       </button>
     {/if}
@@ -201,6 +208,13 @@
   .label {
     flex: 1;
     min-width: 0;
+  }
+  .glyph {
+    flex: none;
+    display: flex;
+    width: 18px;
+    height: 18px;
+    color: var(--c-subtle);
   }
   /* A row with a number box: the row's name, then the box, which is dragged sideways. */
   .number {

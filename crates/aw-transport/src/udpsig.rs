@@ -61,8 +61,18 @@ pub const FRAGMENT: usize = 1150;
 const MAX_REPLY: usize = 4 * 1024 * 1024;
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_FRAGMENTS: usize = MAX_REPLY.div_ceil(FRAGMENT);
-/// Fragments in flight at once, per message.
+/// Fragments in flight at once, per message: what a message starts with, and the most
+/// it grows to. It grows as fragments are acknowledged and is halved when one is lost
+/// (as TCP does), so a file's pieces go as fast as the way between the two carries and
+/// make room when it is full. A fixed 32 was 37 KB a round trip: 800 KB a second of
+/// file at 25 ms, however fast the line (Chris measured that, 2026-11-25).
 const WINDOW: usize = 32;
+const MAX_WINDOW: usize = 512;
+/// The next message to an address starts with the window the last one reached, up to
+/// this (a burst of this many datagrams at once is what a home router still takes),
+/// when that was no longer ago than `WINDOW_KEPT`.
+const KEPT_WINDOW: usize = 128;
+const WINDOW_KEPT: Duration = Duration::from_secs(10);
 /// Unacknowledged fragments are sent again after these waits, then every two seconds.
 const RESEND: [Duration; 4] = [
     Duration::from_millis(250),
@@ -150,10 +160,19 @@ struct Sending {
     started: Instant,
     next_resend: Instant,
     resends: usize,
+    /// How many are acknowledged.
+    acked_count: usize,
+    /// Fragments that may be in flight at once now.
+    window: f64,
+    /// Up to here the window doubles each round trip; past it, it grows by one.
+    threshold: f64,
+    /// A loss among the fragments before this one has been answered already (the
+    /// window was halved for it): one burst of losses halves it once.
+    cut_before: usize,
 }
 
 impl Sending {
-    fn new(to: SocketAddr, fragments: Vec<Vec<u8>>, now: Instant) -> Self {
+    fn new(to: SocketAddr, fragments: Vec<Vec<u8>>, now: Instant, window: usize) -> Self {
         let n = fragments.len();
         Self {
             to,
@@ -164,15 +183,25 @@ impl Sending {
             started: now,
             next_resend: now + RESEND[0],
             resends: 0,
+            acked_count: 0,
+            window: window.clamp(WINDOW, MAX_WINDOW) as f64,
+            threshold: MAX_WINDOW as f64,
+            cut_before: 0,
         }
     }
 
     fn done(&self) -> bool {
-        self.acked.iter().all(|a| *a)
+        self.acked_count == self.acked.len()
     }
 
-    fn acked_count(&self) -> usize {
-        self.acked.iter().filter(|a| **a).count()
+    /// A fragment was lost: half the window, once for the fragments sent so far.
+    fn lost(&mut self, index: usize) {
+        if index < self.cut_before {
+            return;
+        }
+        self.cut_before = self.sent;
+        self.threshold = (self.window / 2.0).max(WINDOW as f64);
+        self.window = self.threshold;
     }
 
     /// Takes an acknowledgement in. Progress means the other side is there, so the
@@ -184,20 +213,27 @@ impl Sending {
             return;
         }
         self.acked[index] = true;
+        self.acked_count += 1;
         self.resends = 0;
         self.next_resend = now + RESEND[0];
+        self.window = if self.window < self.threshold { self.window + 1.0 } else { self.window + 1.0 / self.window }.min(MAX_WINDOW as f64);
+        let mut lost = None;
         for i in 0..index.min(self.sent) {
             if !self.acked[i] && !self.hurried[i] {
                 self.hurried[i] = true;
+                lost = Some(i);
                 send(&self.fragments[i], self.to);
             }
+        }
+        if let Some(i) = lost {
+            self.lost(i);
         }
     }
 
     /// Sends the fragments that may go now: those not yet sent within the window, which
     /// grows as fragments are acknowledged.
     fn advance(&mut self, send: &dyn Fn(&[u8], SocketAddr)) {
-        let limit = (self.acked_count() + WINDOW).min(self.fragments.len());
+        let limit = (self.acked_count + self.window as usize).min(self.fragments.len());
         while self.sent < limit {
             send(&self.fragments[self.sent], self.to);
             self.sent += 1;
@@ -206,6 +242,9 @@ impl Sending {
 
     /// Sends again every fragment sent before and not acknowledged.
     fn resend(&mut self, send: &dyn Fn(&[u8], SocketAddr), now: Instant) {
+        if self.sent > 0 {
+            self.lost(self.sent - 1);
+        }
         for i in 0..self.sent {
             if !self.acked[i] {
                 self.hurried[i] = false;
@@ -252,9 +291,19 @@ struct State {
     challenged: HashMap<SocketAddr, (Cookie, Instant)>,
     /// Addresses that showed their cookie, and when; their requests are taken in.
     proven: HashMap<SocketAddr, Instant>,
+    /// The window the last message to an address ended with, and when.
+    windows: HashMap<SocketAddr, (usize, Instant)>,
 }
 
 impl State {
+    /// The window a message to `to` starts with: what the last one reached, if lately.
+    fn window_for(&self, to: SocketAddr, now: Instant) -> usize {
+        match self.windows.get(&to) {
+            Some((window, at)) if now.duration_since(*at) < WINDOW_KEPT => (*window).min(KEPT_WINDOW),
+            _ => WINDOW,
+        }
+    }
+
     /// Whether `from` has shown a cookie lately. Expired entries fall out.
     fn is_proven(&mut self, from: SocketAddr, now: Instant) -> bool {
         match self.proven.get(&from) {
@@ -439,7 +488,8 @@ impl UdpSignal {
         // straight back finds it.
         let mut state = self.state.lock().unwrap();
         let cookie = state.cookies.get(&to).copied();
-        let mut sending = Sending::new(to, request_fragments(id, &message, cookie), now);
+        let window = state.window_for(to, now);
+        let mut sending = Sending::new(to, request_fragments(id, &message, cookie), now, window);
         sending.advance(&self.sender());
         state.pending.insert(
             id,
@@ -516,11 +566,19 @@ impl UdpSignal {
             }
             return;
         }
+        let mut learned = None;
         if let Some(s) = state.outgoing.get_mut(&(from, id)) {
+            let was_done = s.done();
             s.ack(index, &self.sender(), now);
             if !s.done() {
                 s.advance(&self.sender());
+            } else if !was_done && s.fragments.len() > WINDOW {
+                // A message that filled its window says what the way to there carries.
+                learned = Some(s.window as usize);
             }
+        }
+        if let Some(window) = learned {
+            state.windows.insert(from, (window, now));
         }
     }
 
@@ -535,7 +593,7 @@ impl UdpSignal {
         let Some(p) = state.pending.get_mut(&id) else {
             return;
         };
-        if p.sending.to != from || p.sending.acked_count() > 0 {
+        if p.sending.to != from || p.sending.acked_count > 0 {
             return;
         }
         state.cookies.insert(from, cookie);
@@ -543,7 +601,10 @@ impl UdpSignal {
         for f in &mut p.sending.fragments {
             with_cookie(f, &cookie);
         }
+        // Sent again because it now has its cookie, not because anything was lost.
+        let (window, threshold) = (p.sending.window, p.sending.threshold);
         p.sending.resend(&self.sender(), now);
+        (p.sending.window, p.sending.threshold, p.sending.cut_before) = (window, threshold, 0);
     }
 
     fn on_reply(&self, from: SocketAddr, id: Id, index: usize, count: usize, payload: &[u8]) {
@@ -726,7 +787,8 @@ impl UdpSignal {
         if state.outgoing.len() >= MAX_OUTGOING {
             evict_oldest(&mut state.outgoing, |s| s.started);
         }
-        let mut sending = Sending::new(to, fragments(REPLY, id, &message), now);
+        let window = state.window_for(to, now);
+        let mut sending = Sending::new(to, fragments(REPLY, id, &message), now, window);
         sending.advance(&self.sender());
         state.outgoing.insert((to, id), sending);
     }
@@ -741,6 +803,7 @@ impl UdpSignal {
         state
             .challenged
             .retain(|_, (_, at)| now.duration_since(*at) < ASSEMBLY_LIMIT);
+        state.windows.retain(|_, (_, at)| now.duration_since(*at) < WINDOW_KEPT);
         let send = self.sender();
         state.outgoing.retain(|_, s| {
             if now.duration_since(s.started) >= REPLY_KEEP {
@@ -982,6 +1045,51 @@ mod tests {
             .call(b_addr, "K7Q4MZ", "node", &big, Duration::from_secs(20))
             .unwrap();
         assert_eq!(status, 200);
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Like `pump`, with everything arriving `delay` late: a way across the internet.
+    fn slow_pump(socket: &UdpSocket, signal: Arc<UdpSignal>, stop: Arc<AtomicBool>, delay: Duration) {
+        let socket = socket.try_clone().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Datagram>();
+        thread::spawn(move || {
+            for d in rx {
+                if let Some(left) = (d.at + delay).checked_duration_since(Instant::now()) {
+                    thread::sleep(left);
+                }
+                signal.receive(&d);
+            }
+        });
+        crate::rtc::spawn_reader(socket, stop, "test pump", move |d| tx.send(d).is_ok()).unwrap();
+    }
+
+    #[test]
+    fn pieces_of_a_file_go_faster_than_one_small_window_a_round_trip() {
+        // 20 ms each way. A 256 KB piece is about 300 fragments: at 32 a round trip
+        // that was ten round trips a piece, 1.6 s for four of them.
+        let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b_addr = b.local_addr().unwrap();
+        let sa = UdpSignal::new(a.try_clone().unwrap());
+        let sb = UdpSignal::new(b.try_clone().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        slow_pump(&a, sa.clone(), stop.clone(), Duration::from_millis(20));
+        slow_pump(&b, sb.clone(), stop.clone(), Duration::from_millis(20));
+        sb.set_handler(echo_handler(256 * 1024));
+        ticking(vec![sa.clone(), sb.clone()], stop.clone());
+        let ask = json!({ "code": "K7Q4MZ", "id": "Chris_000" });
+        // The cookie round is not what is measured.
+        sa.call(b_addr, "K7Q4MZ", "bite", &ask, Duration::from_secs(20)).unwrap();
+        let started = Instant::now();
+        for _ in 0..4 {
+            let (status, body) = sa.call(b_addr, "K7Q4MZ", "bite", &ask, Duration::from_secs(20)).unwrap();
+            assert_eq!(status, 200);
+            let blob: Blob = serde_json::from_slice(&body).unwrap();
+            assert_eq!(blob.bytes().unwrap().len(), 256 * 1024);
+        }
+        let took = started.elapsed();
+        println!("four 256 KB pieces at a 40 ms round trip in {took:?}");
+        assert!(took < Duration::from_millis(1300), "{took:?}");
         stop.store(true, Ordering::Relaxed);
     }
 

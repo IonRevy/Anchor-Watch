@@ -79,7 +79,13 @@ pub async fn web_widget_show(app: AppHandle, id: String, url: String, place: Pla
         .get_window("main")
         .ok_or_else(|| "The main window is gone.".to_string())?;
     window
-        .add_child(WebviewBuilder::new(&label, WebviewUrl::External(link)), at, size)
+        // The same browser arguments as the app's other views: views that share the
+        // app's browser data must agree on them, or the new one is not made at all.
+        .add_child(
+            WebviewBuilder::new(&label, WebviewUrl::External(link)).additional_browser_args(crate::popout::BROWSER_ARGS),
+            at,
+            size,
+        )
         .map_err(|e| format!("The page could not be opened: {e}"))?;
     OPEN.lock()
         .unwrap()

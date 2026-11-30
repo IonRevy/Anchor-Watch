@@ -21,12 +21,12 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { app } from './app.svelte';
-import { hostProfile, outputStatuses, outputSummary, type OutputStatus, type TargetStatus, type TrackKind } from './backend';
+import { hostProfile, outputStatuses, outputSummary, type CaptureChoice, type OutputStatus, type TargetStatus, type TrackKind } from './backend';
 import { StreamDecoder, unbatch } from './decoder';
 import { moved } from './reorder';
-import { addChannel, listStudioMonitors, removeChannel, sameSource, startChannelPreview, stopChannelPreview, studioChannels, type SourceRef } from './studio';
+import { addChannel, listStudioMonitors, removeChannel, sameSource, sourceName, startChannelPreview, stopChannelPreview, studioChannels, type SourceRef } from './studio';
 import { addStudioAudio, moveStudioAudio, removeStudioAudio, setStudioAudioScene, studioAudioSources, updateStudioAudio, type AudioEffectItem, type StudioAudioChange, type StudioAudioSource } from './studioAudio';
-import { fitPlace, keptShare, MAX_LAYERS, paintMockScene, programLayers, recrop, setNextScene, setProgramScene, type LayerStatus, type Place, type SceneLayer, type Size, type VideoEffectItem } from './studioScene';
+import { fitPlace, followsSize, isCaptured, keptShare, MAX_LAYERS, paintMockScene, programLayers, recrop, reshaped, setNextScene, setProgramScene, sizedPlace, type LayerStatus, type Place, type SceneLayer, type Size, type VideoEffectItem } from './studioScene';
 import {
   PREVIEW_DEFAULT,
   programState,
@@ -110,6 +110,8 @@ class Studio {
   audio = $state<StudioAudioSource[]>([]);
   /** Each audio source's loudness now, in dB, by its id. */
   levels = $state<Record<number, number>>({});
+  /** The same for its left and its right channel. */
+  sides = $state<Record<number, [number, number]>>({});
   /** How each layer of the scene on the program is doing, by its id. */
   status = $state<Record<number, LayerStatus>>({});
   /** The canvas the program draws on. */
@@ -239,6 +241,7 @@ class Studio {
     this.selected = null;
     this.next = null;
     this.levels = {};
+    this.sides = {};
     void setNextScene(null).catch(() => {});
     void stopChannelPreview();
     // A stream or recording carries on with the Studio closed; otherwise the program goes.
@@ -269,6 +272,41 @@ class Studio {
     if (!view) return;
     if (view.width > 0 && view.height > 0 && (view.width !== this.canvas.width || view.height !== this.canvas.height)) this.canvas = { width: view.width, height: view.height };
     this.status = Object.fromEntries(view.layers.map((l) => [l.id, l]));
+    this.#settle();
+  }
+
+  /** The size of a layer's source's picture now, for a source whose place follows it; null before its first picture. */
+  #sourceSize(l: Layer): [number, number] | null {
+    const s = this.status[l.id];
+    return followsSize(l) && s && s.width > 0 && s.height > 0 ? [s.width, s.height] : null;
+  }
+
+  /**
+   * Keeps what the sources' sizes have changed: a place set for another size of picture
+   * becomes the place it is drawn at now, and a source that took another's place is
+   * fitted into the frame the other had.
+   */
+  #settle() {
+    let changed = false;
+    const scenes = this.saved.scenes.map((s) => {
+      if (s.id !== this.saved.active && s.id !== this.next) return s;
+      const layers = s.layers.map((l) => {
+        const now = this.#sourceSize(l);
+        if (!l.place || !now) return l;
+        if (l.refit) {
+          const [left, top, right, bottom] = keptShare(l.effects);
+          changed = true;
+          return { ...l, refit: undefined, size: now, place: reshaped(l.place, { width: now[0] * (right - left), height: now[1] * (bottom - top) }, this.canvas) };
+        }
+        if (l.size && l.size[0] === now[0] && l.size[1] === now[1]) return l;
+        changed = true;
+        return { ...l, size: now, place: sizedPlace(l.place, l.size, now) };
+      });
+      return { ...s, layers };
+    });
+    if (!changed) return;
+    this.#setScenes(scenes);
+    this.#send();
   }
 
   async loadAudio() {
@@ -334,7 +372,10 @@ class Studio {
         for (const m of unbatch(message)) decoder.push(m);
       },
       (e) => {
-        if (e.type === 'studioLevel') this.levels = { ...this.levels, [e.source]: e.peakDb };
+        if (e.type === 'studioLevel') {
+          this.levels = { ...this.levels, [e.source]: e.peakDb };
+          this.sides = { ...this.sides, [e.source]: [e.leftDb, e.rightDb] };
+        }
         if (e.type === 'studioAudioNote') this.audio = this.audio.map((s) => (s.id === e.source ? { ...s, note: e.note, available: e.note === null } : s));
         if (e.type === 'videoEnded' && e.channel === id && e.error) this.note = e.error;
       },
@@ -465,7 +506,7 @@ class Studio {
    * `size` is for an element: its own size in canvas pixels, which it starts at in the
    * middle (no larger than the canvas); without one a layer is as large as fits.
    */
-  addLayer(source: SourceRef, size?: [number, number] | null): boolean {
+  addLayer(source: SourceRef, size?: [number, number] | null, game = false, capture?: CaptureChoice): boolean {
     // A plugin's source can be in a scene more than once (two goals): each layer is one of its own.
     if (this.edited.layers.length >= MAX_LAYERS || (source.kind !== 'helper' && this.edited.layers.some((l) => sameSource(l.source, source)))) return false;
     const id = Math.max(0, ...this.saved.scenes.flatMap((s) => s.layers.map((l) => l.id))) + 1;
@@ -475,9 +516,47 @@ class Studio {
       const scale = Math.min(1, this.canvas.width / size[0], this.canvas.height / size[1]);
       place = { x: 0.5, y: 0.5, w: (size[0] * scale) / this.canvas.width, h: (size[1] * scale) / this.canvas.height, rotation: 0, flipH: false, flipV: false };
     }
-    this.#edit(this.edited.id, (s) => ({ ...s, layers: [{ id, source: added, on: true, place, effects: [] }, ...s.layers] }));
+    this.#edit(this.edited.id, (s) => ({ ...s, layers: [{ id, source: added, on: true, place, effects: [], ...(game && source.kind === 'window' ? { game: true } : {}), ...(capture && isCaptured({ source }) ? { capture } : {}) }, ...s.layers] }));
     this.selected = id;
     return true;
+  }
+
+  /** Names a layer; no name, or its source's own, and it goes by its source's again. */
+  renameLayer(id: number, name: string) {
+    const tidy = name.trim().slice(0, MAX_NAME);
+    this.#layer(id, (l) => ({ ...l, name: tidy && tidy !== sourceName(l.source) ? tidy : undefined }));
+  }
+
+  /** Locks a layer where it is, or lets it go. */
+  lockLayer(id: number, locked: boolean) {
+    this.#layer(id, (l) => ({ ...l, locked: locked || undefined }));
+  }
+
+  /**
+   * Has a layer show another source of its kind: its name, effects and place stay, and
+   * the new picture is fitted into the frame the old one had. False when the scene has
+   * that source already.
+   */
+  setLayerSource(id: number, source: SourceRef, game = false): boolean {
+    if (this.edited.layers.some((l) => l.id !== id && sameSource(l.source, source))) return false;
+    this.#layer(id, (l) => ({ ...l, source, game: (game && source.kind === 'window') || undefined, refit: l.place ? true : undefined }));
+    // The new source's size comes with its first picture.
+    for (const ms of [300, 800]) setTimeout(() => void this.#look(), ms);
+    return true;
+  }
+
+  /** Has a screen or a window captured another way from now on; its picture comes back in a moment. */
+  setLayerCapture(id: number, capture: CaptureChoice) {
+    this.#layer(id, (l) => (isCaptured(l) ? { ...l, capture } : l));
+    for (const ms of [300, 800]) setTimeout(() => void this.#look(), ms);
+  }
+
+  /** Gives a layer its picture's own shape again, as large as fits the frame it has. */
+  resetAspect(id: number) {
+    const l = this.layer(id);
+    const size = l && this.sizeOf(l);
+    const place = l && this.placeOf(l);
+    if (size && place) this.place(id, reshaped(place, size, this.canvas));
   }
 
   /**
@@ -531,14 +610,14 @@ class Studio {
 
   /** Where a layer is: its own place, or where one with none is put. Null before its first picture. */
   placeOf(l: Layer): Place | null {
-    if (l.place) return l.place;
+    if (l.place) return sizedPlace(l.place, l.size, this.#sourceSize(l));
     const size = this.sizeOf(l);
     return size ? fitPlace(size, this.canvas) : null;
   }
 
   /** Puts a layer somewhere; null: as large as fits the canvas, in the middle. */
   place(id: number, place: Place | null) {
-    this.#layer(id, (l) => ({ ...l, place }));
+    this.#layer(id, (l) => ({ ...l, place, size: place ? (this.#sourceSize(l) ?? l.size) : undefined, refit: undefined }));
   }
 
   /**
@@ -574,7 +653,10 @@ class Studio {
       const before = keptShare(l.effects);
       const after = keptShare(effects);
       const changed = before.some((v, i) => Math.abs(v - after[i]) > 1e-6);
-      return { ...l, effects, place: l.place && changed ? recrop(l.place, before, after, this.canvas) : l.place };
+      // The place as it is drawn now, should its source's size have changed since it was set.
+      const now = this.#sourceSize(l);
+      const at = l.place ? sizedPlace(l.place, l.size, now) : null;
+      return { ...l, effects, place: at && changed ? recrop(at, before, after, this.canvas) : at, size: at ? (now ?? l.size) : undefined };
     });
   }
 

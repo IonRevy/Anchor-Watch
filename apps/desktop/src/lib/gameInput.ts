@@ -7,13 +7,16 @@
 //
 // The pointer is locked to the picture (it then gives the mouse's own movement, as a
 // mouse plugged into the host would), and keys go to the host only while it is. The
-// keyboard is locked too where the web view can, so Escape and the like reach the game;
-// full screen is then left by holding Escape, as the web view itself says.
+// keyboard is locked too where the web view can, so Escape and the like reach the game.
+// (The web view ends its own full screen when Escape is held; the player stays the
+// screen all the same, and is left only from its overlay: `StreamView`.)
 //
-// When the host asked for a controller, it is the controller that is read instead, as the
-// web view lays every controller out (the "standard" layout: an Xbox pad's A and a
-// PlayStation pad's cross are the same button), and every packet carries all of it as it
-// is now. The mouse and keyboard stay this PC's own.
+// When the host asked for a controller, every packet carries all of one as it is now, in
+// the layout the web view gives every controller (the "standard" one: an Xbox pad's A and
+// a PlayStation pad's cross are the same button). It is the controller held here, or one
+// made of the keyboard and mouse; and where the keyboard and mouse were asked for, a
+// controller held here is made into those (see the end of this file). An input the host
+// switched off is not sent at all, and with none on nothing is taken or sent.
 //
 // In a remote desktop the pointer is not locked: where it is over the picture is where
 // the host's pointer goes on that screen, and every packet says where that is now. The
@@ -224,14 +227,186 @@ export class InputState {
   }
 }
 
-type KeyboardLock = { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void };
+// ---- Making what the host asked for of what is held here
+//
+// The host asks for one thing: the keyboard and mouse, an XInput controller or a
+// PlayStation one. Whoever holds that sends it as it is. Whoever holds something else
+// sends the same thing, made here of what they hold, so the host's PC never has to know:
+//
+// - A controller of the other kind: the web view lays every controller out the same way,
+//   so it is passed on as it stands, without what the kind asked for has no place for (an
+//   XInput controller has no touchpad to press).
+// - A controller where the keyboard and mouse were asked for: `PadAsKeys`.
+// - The keyboard and mouse where a controller was asked for: `KeysAsPad`.
+//
+// The two tables below are what a key or a button stands for: the usual places in a game
+// played either way (move with the left stick or WASD, look with the right stick or the
+// mouse, the triggers the mouse's buttons).
 
-/** How input is taken: the pointer locked to the picture (a game), a controller read, or the pointer followed over the picture (a remote desktop). */
-export type CaptureMode = 'lock' | 'pad' | 'point';
+/** Scan codes used by the tables, by name. */
+const K = { W: 0x11, A: 0x1e, S: 0x1f, D: 0x20, Space: 0x39, Ctrl: 0x1d, C: 0x2e, R: 0x13, F: 0x21, Q: 0x10, E: 0x12, Tab: 0x0f, Esc: 0x01, Shift: 0x2a, V: 0x2f, Up: 0xe048, Down: 0xe050, Left: 0xe04b, Right: 0xe04d } as const;
+
+/** A controller's buttons in the standard layout, by number. */
+const B = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, Back: 8, Start: 9, L3: 10, R3: 11, Up: 12, Down: 13, Left: 14, Right: 15, Touchpad: 17 } as const;
+
+/** Each controller button's key, where the keyboard and mouse were asked for. */
+const BUTTON_KEY: [number, number][] = [
+  [B.A, K.Space],
+  [B.B, K.Ctrl],
+  [B.X, K.R],
+  [B.Y, K.F],
+  [B.LB, K.Q],
+  [B.RB, K.E],
+  [B.Back, K.Tab],
+  [B.Start, K.Esc],
+  [B.L3, K.Shift],
+  [B.R3, K.V],
+  [B.Up, K.Up],
+  [B.Down, K.Down],
+  [B.Left, K.Left],
+  [B.Right, K.Right],
+];
+/** Each key's controller button, where a controller was asked for: the same pairs the other way, and C beside Ctrl. */
+const KEY_BUTTON = new Map<number, number>([...BUTTON_KEY.map(([button, key]) => [key, button] as [number, number]), [K.C, B.B]]);
+
+/** How far a stick or trigger is pushed before it counts as a key held, and how far back before it is let go. */
+const PUSHED = 0.5;
+const LET_GO = 0.35;
+/** The right stick as the mouse: this many counts a second pushed all the way, less (by the square) pushed part of the way. */
+const LOOK_SPEED = 1600;
+/** A stick this close to its middle is at rest. */
+const DEAD = 0.14;
+/** The mouse as the right stick: this many counts in one reading push it all the way. */
+const FULL_LOOK = 14;
 
 /**
- * Takes the keyboard and mouse over `target` (or reads the controller) and sends what
- * they do with `send`, from `start` to `stop`.
+ * A controller as the keyboard and mouse: the left stick is W, A, S and D, the right
+ * stick moves the mouse, the triggers are its buttons (right: the left button), and each
+ * button is a key. Tells `state` what that makes happen; true when anything did.
+ */
+export class PadAsKeys {
+  private keys = new Set<number>();
+  private buttons = new Set<number>();
+
+  private hold<T>(held: Set<T>, what: T, down: boolean, tell: (what: T, down: boolean) => void): boolean {
+    if (down === held.has(what)) return false;
+    if (down) held.add(what);
+    else held.delete(what);
+    tell(what, down);
+    return true;
+  }
+
+  /** `pad`: as it stands now (null: none, everything is let go). `ms`: how long since it was last read. `keys`, `mouse`: which of the two is switched on. */
+  read(pad: PadState | null, ms: number, state: InputState, on: { keys: boolean; mouse: boolean }): boolean {
+    let changed = false;
+    const key = (code: number, down: boolean) => (changed = this.hold(this.keys, code, down && on.keys, (c, d) => state.key(c, d)) || changed);
+    const button = (n: number, down: boolean) => (changed = this.hold(this.buttons, n, down && on.mouse, (b, d) => state.button(b, d)) || changed);
+    // Pushed past one mark it is held; back under a lower one it is let go, so it does not flutter between.
+    const past = (held: boolean, v: number) => v > (held ? LET_GO : PUSHED);
+    const p = pad ?? NO_PAD;
+    const [lx, ly] = [p.lx / 32767, p.ly / 32767];
+    key(K.W, past(this.keys.has(K.W), -ly));
+    key(K.S, past(this.keys.has(K.S), ly));
+    key(K.A, past(this.keys.has(K.A), -lx));
+    key(K.D, past(this.keys.has(K.D), lx));
+    for (const [b, code] of BUTTON_KEY) key(code, (p.buttons & (1 << b)) !== 0);
+    button(0, past(this.buttons.has(0), p.rt / 255));
+    button(2, past(this.buttons.has(2), p.lt / 255));
+    if (pad && on.mouse) {
+      const curve = (v: number) => (Math.abs(v) < DEAD ? 0 : Math.sign(v) * ((Math.abs(v) - DEAD) / (1 - DEAD)) ** 2);
+      const [dx, dy] = [curve(p.rx / 32767), curve(p.ry / 32767)];
+      if (dx || dy) {
+        state.move((dx * LOOK_SPEED * ms) / 1000, (dy * LOOK_SPEED * ms) / 1000);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+}
+
+/**
+ * The keyboard and mouse as a controller: W, A, S and D are the left stick, the mouse
+ * moves the right stick (as far as the mouse is fast, back to rest when it stops), its
+ * buttons are the triggers, and each key is a button.
+ */
+export class KeysAsPad {
+  private keys = new Set<number>();
+  private buttons = new Set<number>();
+  private dx = 0;
+  private dy = 0;
+  private rx = 0;
+  private ry = 0;
+
+  key(code: number, down: boolean) {
+    if (down) this.keys.add(code);
+    else this.keys.delete(code);
+  }
+
+  button(n: number, down: boolean) {
+    if (down) this.buttons.add(n);
+    else this.buttons.delete(n);
+  }
+
+  move(dx: number, dy: number) {
+    this.dx += dx;
+    this.dy += dy;
+  }
+
+  /** Everything is let go. */
+  rest() {
+    this.keys.clear();
+    this.buttons.clear();
+    this.dx = this.dy = this.rx = this.ry = 0;
+  }
+
+  /** The controller this makes now, of `kind`. Called once for each reading: the mouse's movement since the last is used up. */
+  state(kind: PadKind): PadState {
+    let buttons = 0;
+    for (const code of this.keys) {
+      const b = KEY_BUTTON.get(code);
+      if (b !== undefined) buttons |= 1 << b;
+    }
+    const axis = (less: number, more: number) => (this.keys.has(more) ? 1 : 0) - (this.keys.has(less) ? 1 : 0);
+    let [lx, ly] = [axis(K.A, K.D), axis(K.W, K.S)];
+    // Two keys at once push the stick to its rim, not past it.
+    if (lx && ly) [lx, ly] = [lx * Math.SQRT1_2, ly * Math.SQRT1_2];
+    // The stick follows the mouse's speed, eased so a slow hand is not a twitching stick.
+    const toward = (now: number, moved: number) => now * 0.55 + Math.max(-1, Math.min(1, moved / FULL_LOOK)) * 0.45;
+    this.rx = toward(this.rx, this.dx);
+    this.ry = toward(this.ry, this.dy);
+    this.dx = this.dy = 0;
+    const stick = (v: number) => (Math.abs(v) < 0.02 ? 0 : Math.round(Math.max(-1, Math.min(1, v)) * 32767));
+    return { kind, buttons, lt: this.buttons.has(2) ? 255 : 0, rt: this.buttons.has(0) ? 255 : 0, lx: stick(lx), ly: stick(ly), rx: stick(this.rx), ry: stick(this.ry) };
+  }
+}
+
+/** A controller as the kind asked for: itself, said to be that kind, without what that kind has no place for. */
+export function padAs(pad: PadState, kind: 1 | 2): PadState {
+  return { ...pad, kind, buttons: kind === 1 ? pad.buttons & ~(1 << B.Touchpad) : pad.buttons };
+}
+
+type KeyboardLock = { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void };
+
+/** What a capture is told: what the host asked for, and which of this PC's inputs it switched on. */
+export interface CaptureOptions {
+  /** What the host asked for. */
+  want: 'keyboard' | 'xbox' | 'playstation';
+  /** A remote desktop: the pointer is followed over the picture, not locked to it. */
+  desktop: boolean;
+  /** The inputs switched on. One that is off sends nothing at all. */
+  keys: boolean;
+  mouse: boolean;
+  pad: boolean;
+  /** For a remote desktop: which of the host's channels the picture is, and the element that shows it. */
+  channel: number;
+  picture: () => Element | null;
+  /** A key press that is the app's own while playing (the overlay's): it is not sent, and is left for the page. */
+  own: (e: KeyboardEvent) => boolean;
+}
+
+/**
+ * Takes what is held here over `target` and sends what the host asked for with `send`,
+ * from `start` to `stop`.
  */
 export class InputCapture {
   private state = new InputState();
@@ -239,25 +414,36 @@ export class InputCapture {
   private due: ReturnType<typeof setTimeout> | null = null;
   private beat: ReturnType<typeof setInterval> | null = null;
   private reading: ReturnType<typeof setInterval> | null = null;
+  private readAt = 0;
   private running = false;
-  /** Input is going to the host: the pointer is locked to the picture, or a controller is being read. */
+  private asKeys = new PadAsKeys();
+  private asPad = new KeysAsPad();
+  /** The pointer is this capture's: locked to the picture, or (a remote desktop) taken with a click. */
+  private pointer = false;
+  /** A controller is held here and being read. */
+  private padHeld = false;
+  /** Input is going to the host: the pointer is the game's, or a controller is being read. */
   locked = false;
-  /** The keyboard is locked too: Escape goes to the game, and holding it leaves full screen. */
-  keysLocked = false;
+  /** A controller is what is held here (it is read); else the keyboard and mouse are. */
+  holdsPad = false;
 
   constructor(
     private target: HTMLElement,
     private send: (bytes: Uint8Array) => void,
     private onchange: () => void,
-    private mode: CaptureMode = 'lock',
-    /** For `point`: which of the host's channels the picture is, and the element that shows it. */
-    private channel = 0,
-    private picture: () => Element | null = () => null,
+    private options: CaptureOptions,
   ) {}
 
-  /** The host asked for a controller: it is read, and the keyboard and mouse are left alone. */
-  private get pad() {
-    return this.mode === 'pad';
+  /** A controller was asked for. */
+  private get wantsPad() {
+    return this.options.want !== 'keyboard';
+  }
+  private get kind(): 1 | 2 {
+    return this.options.want === 'playstation' ? 2 : 1;
+  }
+  /** The pointer is followed over the picture (a remote desktop played with the keyboard and mouse). */
+  private get points() {
+    return this.options.desktop && !this.wantsPad;
   }
   /** A click that only took control is not the host's: it is swallowed, down and up. */
   private swallow = false;
@@ -265,12 +451,6 @@ export class InputCapture {
   start() {
     if (this.running) return;
     this.running = true;
-    if (this.pad) {
-      this.reading = setInterval(() => this.readPad(), PAD_MS);
-      this.beat = setInterval(() => this.locked && this.flush(true), BEAT_MS);
-      window.addEventListener('blur', this.onBlur);
-      return;
-    }
     const o = { capture: true } as const;
     document.addEventListener('pointerlockchange', this.onLock);
     document.addEventListener('keydown', this.onKey, o);
@@ -281,41 +461,59 @@ export class InputCapture {
     // The mouse's every report where the web view gives them, else one for each picture drawn.
     document.addEventListener('onpointerrawupdate' in document ? 'pointerrawupdate' : 'mousemove', this.onMove as EventListener, o);
     window.addEventListener('blur', this.onBlur);
-    if (this.mode === 'point') document.addEventListener('mousemove', this.onPoint, o);
+    if (this.points) document.addEventListener('mousemove', this.onPoint, o);
     this.beat = setInterval(() => this.locked && this.flush(true), BEAT_MS);
+    // A controller held here is read whatever was asked for: passed on, or made keys of.
+    this.readAt = performance.now();
+    this.reading = setInterval(() => this.readPad(), PAD_MS);
     const keyboard = (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
-    keyboard
-      ?.lock?.()
-      .then(() => {
-        this.keysLocked = this.running;
-        this.onchange();
-      })
-      .catch(() => {});
+    // Escape and the like go to the game, not to the web view.
+    keyboard?.lock?.().catch(() => {});
     // A game's pointer is asked for at once; a remote desktop's is taken with a click on the picture.
-    if (this.mode === 'lock') this.lock();
+    if (!this.points) this.lock();
   }
 
-  /** The controller as it is now: sent when it changed, and whether there is one is told. */
+  private settle() {
+    const locked = this.pointer || this.padHeld;
+    if (locked === this.locked && this.padHeld === this.holdsPad) return;
+    this.locked = locked;
+    this.holdsPad = this.padHeld;
+    this.onchange();
+  }
+
+  /**
+   * The controller as it is now. Where one was asked for it is passed on (as the kind
+   * asked for), or, with none held, made of the keyboard and mouse; where the keyboard
+   * and mouse were asked for it is made into those.
+   */
   private readPad() {
-    const state = document.hasFocus() ? newestPad() : null;
-    const changed = this.state.pad(state);
-    if (!!state !== this.locked) {
-      this.locked = !!state;
-      this.onchange();
+    const now = performance.now();
+    const ms = Math.min(50, now - this.readAt);
+    this.readAt = now;
+    const held = document.hasFocus() ? newestPad() : null;
+    const was = this.padHeld;
+    this.padHeld = !!held;
+    if (was !== this.padHeld) this.settle();
+    if (this.wantsPad) {
+      if (!this.options.pad) return;
+      // The keyboard and mouse stand in only while the pointer is the game's.
+      const stands = held ? padAs(held, this.kind) : this.pointer ? this.asPad.state(this.kind) : null;
+      if (this.state.pad(stands)) this.flush(true);
+    } else if (!this.points && this.asKeys.read(held, ms, this.state, this.options)) {
+      this.flush(true);
     }
-    if (changed) this.flush(true);
   }
 
   /** Asks for the pointer: at the start, and again on a click after it was let go. */
   lock() {
-    if (this.pad || !this.running) return;
-    if (this.mode === 'point') {
+    if (!this.running) return;
+    if (this.points) {
       // Nothing to lock: from this click on, the pointer over the picture is the host's.
-      if (this.locked) return;
-      this.locked = true;
+      if (this.pointer) return;
+      this.pointer = true;
       this.swallow = true;
       this.flush(true);
-      this.onchange();
+      this.settle();
       return;
     }
     if (document.pointerLockElement === this.target) return;
@@ -332,11 +530,13 @@ export class InputCapture {
   stop() {
     if (!this.running) return;
     this.running = false;
+    this.asKeys.read(null, 0, this.state, this.options);
+    this.asPad.rest();
     this.letGo();
     if (this.reading) clearInterval(this.reading);
     this.reading = null;
     // The controller at rest, said once more: the host lets go of it.
-    if (this.pad && this.state.pad(null)) this.send(this.state.packet());
+    if (this.wantsPad && this.state.pad(null)) this.send(this.state.packet());
     document.removeEventListener('pointerlockchange', this.onLock);
     document.removeEventListener('keydown', this.onKey, true);
     document.removeEventListener('keyup', this.onKey, true);
@@ -350,10 +550,9 @@ export class InputCapture {
     if (this.due) clearTimeout(this.due);
     this.beat = this.due = null;
     (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard?.unlock?.();
-    this.keysLocked = false;
     if (document.pointerLockElement === this.target) document.exitPointerLock();
     document.removeEventListener('mousemove', this.onPoint, true);
-    this.locked = false;
+    this.pointer = this.padHeld = this.locked = this.holdsPad = false;
   }
 
   /** Whatever is held is let go at the host too, now. */
@@ -375,47 +574,63 @@ export class InputCapture {
   }
 
   private onLock = () => {
-    if (this.mode !== 'lock') return;
+    if (this.points) return;
     const locked = document.pointerLockElement === this.target;
-    if (locked === this.locked) return;
-    this.locked = locked;
+    if (locked === this.pointer) return;
+    this.pointer = locked;
     if (locked) this.flush(true);
-    else this.letGo();
-    this.onchange();
+    else {
+      this.asPad.rest();
+      this.letGo();
+    }
+    this.settle();
   };
 
   private onBlur = () => {
+    this.asKeys.read(null, 0, this.state, this.options);
+    this.asPad.rest();
     this.letGo();
-    if (this.pad && this.state.pad(null)) this.flush(true);
+    if (this.wantsPad && this.state.pad(null)) this.flush(true);
   };
 
   private onKey = (e: KeyboardEvent) => {
-    if (!this.locked) return;
+    // The app's own key while playing: not the game's, and what is held is let go for it.
+    if (this.options.own(e)) {
+      this.asPad.rest();
+      this.letGo();
+      return;
+    }
+    if (!this.pointer) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     const code = scanCode(e.code);
     if (code === undefined) return;
+    if (this.wantsPad) return this.asPad.key(code, e.type === 'keydown');
+    if (!this.options.keys) return;
     this.state.key(code, e.type === 'keydown');
     this.flush(true);
   };
 
   private onButton = (e: MouseEvent) => {
-    if (!this.locked) return;
+    if (!this.pointer) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (this.swallow) {
       if (e.type === 'mouseup') this.swallow = false;
       return;
     }
-    if (this.mode === 'point') this.aim(e);
+    if (this.wantsPad) return this.asPad.button(e.button, e.type === 'mousedown');
+    if (!this.options.mouse) return;
+    if (this.points) this.aim(e);
     this.state.button(e.button, e.type === 'mousedown');
     this.flush(true);
   };
 
   private onWheel = (e: WheelEvent) => {
-    if (!this.locked) return;
+    if (!this.pointer) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (this.wantsPad || !this.options.mouse) return;
     const legacy = e as WheelEvent & { wheelDeltaX?: number; wheelDeltaY?: number };
     this.state.turn(legacy.wheelDeltaY ?? -e.deltaY * 1.2, -(legacy.wheelDeltaX ?? -e.deltaX * 1.2));
     this.flush(true);
@@ -423,20 +638,22 @@ export class InputCapture {
 
   /** Where the pointer is over the picture, as the host is told it. */
   private aim(e: MouseEvent) {
-    const r = this.picture()?.getBoundingClientRect();
+    const r = this.options.picture()?.getBoundingClientRect();
     if (!r || r.width < 1 || r.height < 1) return;
-    this.state.point(this.channel, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+    this.state.point(this.options.channel, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
   }
 
   private onPoint = (e: MouseEvent) => {
-    if (!this.locked) return;
+    if (!this.pointer || !this.options.mouse) return;
     this.aim(e);
     this.flush(false);
   };
 
   private onMove = (e: MouseEvent) => {
-    if (!this.locked || this.mode !== 'lock') return;
+    if (!this.pointer || this.points) return;
     const ratio = window.devicePixelRatio || 1;
+    if (this.wantsPad) return this.asPad.move(e.movementX * ratio, e.movementY * ratio);
+    if (!this.options.mouse) return;
     this.state.move(e.movementX * ratio, e.movementY * ratio);
     this.flush(false);
   };

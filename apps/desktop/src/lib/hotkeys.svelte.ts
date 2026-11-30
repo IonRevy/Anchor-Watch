@@ -1,7 +1,8 @@
 /**
  * The app's key binds: the list Settings › System › Hot keys shows and changes, and the
  * handler that does what a pressed key is bound to. They work while the main window has
- * the keyboard, not from other apps. What the user changed is kept in this web view's
+ * the keyboard, not from other apps; the game share's overlay is the one that does from
+ * anywhere, while this PC hosts a game share (`overlay.rs`). What the user changed is kept in this web view's
  * storage; everything else is the default.
  */
 import { app } from './app.svelte';
@@ -26,6 +27,7 @@ export const BINDS: Bind[] = [
   { id: 'share', mode: 'Voice chat', what: 'Share your screen', kind: 'keys', default: 'Ctrl+Shift+S' },
   { id: 'leave', mode: 'Voice chat', what: 'Leave the call', kind: 'keys', default: 'Ctrl+Shift+H' },
   { id: 'soundboard', mode: 'Voice chat', what: 'Open the sound board', kind: 'keys', default: 'Ctrl+Shift+B' },
+  { id: 'gameOverlay', mode: 'Game share', what: 'Open or close the overlay while playing or hosting', kind: 'keys', default: 'Ctrl+Shift+G' },
 ];
 
 const KEY = 'aw.hotkeys';

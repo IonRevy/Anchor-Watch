@@ -2,7 +2,7 @@
   /**
    * POP (pop out player): one watched channel in a small window kept on top of other
    * apps. The window is the picture and nothing else: no frame; it is dragged by the
-   * picture and keeps the picture's shape when resized. It takes the channel's frames
+   * picture, resized by its edges and corners, and keeps the picture's shape while it is. It takes the channel's frames
    * over from the main window (retarget_channel) and plays its picture and sound;
    * closing it (the X) gives the channel back to its tile in the main window.
    *
@@ -14,6 +14,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import Icon from '../components/Icon.svelte';
+  import ResizeEdges from '../components/ResizeEdges.svelte';
   import VolumeSlider from '../components/VolumeSlider.svelte';
   import { StreamAudio } from '../lib/audio';
   import { volumeIcon } from '../lib/icons';
@@ -217,6 +218,8 @@
 </script>
 
 <svelte:window onkeydown={onkey} />
+
+<ResizeEdges />
 
 <main class="pop" class:waiting={!shown} class:full>
   <canvas bind:this={canvas} class:shown={picture}></canvas>

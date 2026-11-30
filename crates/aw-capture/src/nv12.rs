@@ -143,6 +143,8 @@ impl Nv12Converter {
             let bt709_limited = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
                 _bitfield: (1 << 2) | (1 << 4),
             };
+            // No driver "enhancements" (sharpening, noise reduction, upscaling): what is shared is what is on the screen.
+            video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, MAIN, false);
             video_context.VideoProcessorSetStreamColorSpace(&processor, MAIN, &rgb_full);
             video_context.VideoProcessorSetOutputColorSpace(&processor, &bt709_limited);
 

@@ -17,6 +17,7 @@
   import { listCameras, type CameraInfo } from '../lib/studio';
   import { app } from '../lib/app.svelte';
   import Icon from './Icon.svelte';
+  import { gameApps } from '../lib/gameApps.svelte';
   import { gameShare } from '../lib/gameShare.svelte';
 
   let {
@@ -84,9 +85,9 @@
   <div class="top" transition:slide={{ duration: 260, easing: cubicOut }}>
   <div class="actions">
     <button class="act leave" aria-label="Leave the call" onclick={() => app.leaveVoice()}><Icon name="phone-off" size={26} /></button>
-    <button class="act" class:on={cameraOn} disabled={cameraBusy} aria-label={cameraOn ? 'Stop your camera' : 'Share your camera'} onclick={camera}><Icon name={cameraOn ? 'video-off' : 'video'} size={26} /></button>
+    <button class="act" class:on={cameraOn} disabled={cameraBusy} aria-label={cameraOn ? 'Stop your camera' : 'Share your camera'} onclick={camera}><Icon name={cameraOn ? 'camera-off' : 'camera'} size={26} /></button>
     <button class="act" class:on={screenOn} aria-label="Share your screen" onclick={onshare}><Icon name="screen-share" size={26} /></button>
-    <button class="act" class:on={!!gameShare.mine} aria-label={gameShare.mine ? 'Game share: on' : 'Game share'} onclick={ongame}><Icon name="gamepad" size={26} /></button>
+    <button class="act" class:on={!!gameShare.mine || !!gameApps.mine} aria-label={gameShare.mine || gameApps.mine ? 'Game share: on' : 'Game share'} onclick={ongame}><Icon name="gamepad" size={26} /></button>
     <button class="act" data-sound-toggle aria-label="Sound board" onclick={() => (app.popup = { kind: 'soundboard' })}><Icon name="megaphone" size={26} /></button>
   </div>
   <hr />

@@ -8,6 +8,8 @@
 //! network delivered it and its audio and video line up as they were captured.
 
 pub use aw_proto::h264;
+pub mod demux;
+pub mod fmp4;
 pub mod mix;
 pub mod mp4;
 

@@ -344,7 +344,7 @@ fn start_watching(
     } else {
         None
     };
-    let playback = Arc::new(new_playback(recording, &media));
+    let playback = Arc::new(new_playback(recording, &media, crate::direct::Direct::new(app, sub)));
     let outlet = Outlet {
         media,
         playback: Arc::new(Mutex::new(playback.clone())),
@@ -414,9 +414,15 @@ fn start_watching(
 fn new_playback(
     recording: Option<(Arc<Cache>, i64)>,
     media: &Arc<Mutex<Channel<InvokeResponseBody>>>,
+    direct: Arc<crate::direct::Direct>,
 ) -> Playback {
     let media = media.clone();
     Playback::start(recording, move |message| {
+        // HEVC pictures are decoded and drawn by the app itself (`direct`): the page's
+        // player shows none.
+        if direct.take(&message) {
+            return;
+        }
         let _ = media.lock().unwrap().send(InvokeResponseBody::Raw(message));
     })
 }
@@ -503,6 +509,7 @@ fn event_sink(outlet: Outlet, events: Channel<Value>) -> impl FnMut(WatchEvent) 
                 EndReason::Lost | EndReason::Moved => {
                     json!({ "type": "ended", "reason": "lost" })
                 }
+                EndReason::NoPath => json!({ "type": "ended", "reason": "noPath" }),
                 EndReason::Refused(message) => {
                     json!({ "type": "ended", "reason": "refused", "message": message })
                 }

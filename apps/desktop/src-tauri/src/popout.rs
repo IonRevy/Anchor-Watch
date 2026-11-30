@@ -15,8 +15,11 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 /// The same as the main window's (tauri.conf.json): every window shares one WebView2
 /// environment, which takes one set of arguments. Tauri's defaults, plus sound that may
-/// start without a click first (a friend's sound bite, a POP window's channel).
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
+/// start without a click first (a friend's sound bite, a POP window's channel), plus
+/// everything that keeps a page at full speed while its window is behind another or
+/// minimized: the call, and a game share's input on its way to the game in front, run in
+/// the main window's page while the user is in a game.
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling --autoplay-policy=no-user-gesture-required --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows";
 
 /// The narrowest a POP window gets, in physical pixels.
 const MIN_WIDTH: i32 = 200;

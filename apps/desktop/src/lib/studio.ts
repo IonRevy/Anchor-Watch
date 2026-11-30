@@ -76,7 +76,7 @@ export type StudioEvent =
   | { type: 'level'; track: number; peakDb: number; rmsDb: number }
   | { type: 'trackNote'; track: number; note: TrackNote | null }
   /** One of the Studio's own audio sources: the same two. */
-  | { type: 'studioLevel'; source: number; peakDb: number; rmsDb: number }
+  | { type: 'studioLevel'; source: number; peakDb: number; rmsDb: number; leftDb: number; rightDb: number }
   | { type: 'studioAudioNote'; source: number; note: TrackNote | null }
   /** The channel's window closed; its last picture keeps going out. */
   | { type: 'sourceLost'; channel: number }

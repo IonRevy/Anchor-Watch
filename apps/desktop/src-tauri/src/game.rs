@@ -92,6 +92,33 @@ pub enum Controller {
     Playstation,
 }
 
+/// Which of a person's inputs the host switched on: the keyboard and the mouse each by
+/// itself when those are played with, the controller when controllers are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct Allow {
+    #[serde(default)]
+    keys: bool,
+    #[serde(default)]
+    mouse: bool,
+    #[serde(default)]
+    pad: bool,
+}
+
+impl Allow {
+    fn any(self) -> bool {
+        self.keys || self.mouse || self.pad
+    }
+
+    /// Whether something to hand to Windows is of an input that is on: a key is the
+    /// keyboard's, everything else the mouse's.
+    fn takes(self, act: &Act) -> bool {
+        match act {
+            Act::Down(Held::Key(_)) | Act::Up(Held::Key(_)) => self.keys,
+            _ => self.mouse,
+        }
+    }
+}
+
 /// Something held down: a key by its scan code, a mouse button by its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Held {
@@ -211,8 +238,6 @@ struct Person {
     heard: Option<Instant>,
     /// Their controller as it is now; None while they hold none, or went quiet.
     pad: Option<PadInput>,
-    /// The kind of controller they last held: theirs stays on this PC while they are switched on.
-    pad_kind: Option<u8>,
     /// Where they last pointed.
     point: Option<(u32, u16, u16)>,
 }
@@ -245,9 +270,6 @@ impl Inputs {
         person.heard = Some(now);
         person.number = p.number;
         person.pad = p.pad;
-        if let Some(pad) = p.pad {
-            person.pad_kind = Some(pad.kind);
-        }
         let moved = |to: i32, from: &mut i32| {
             let by = to.wrapping_sub(*from);
             *from = to;
@@ -392,13 +414,23 @@ impl Pads {
         Self { part, maker, slots: Default::default(), problem: None }
     }
 
-    /// Makes the controllers on this PC what `wanted` says: one for each entry (who plays
-    /// it, its kind, how it stands), the others gone. One that changes kind is another
-    /// controller. Each is told how it stands only when that changed.
+    /// Makes the controllers on this PC what `wanted` says, in its order: the first entry
+    /// (who plays it, its kind, how it stands) is this PC's first controller, and so on;
+    /// the others are gone. Windows numbers controllers as they are plugged in, so one that
+    /// is not where it should be goes with every one after it, and they are made again in
+    /// order. One that changes kind is another controller. Each is told how it stands only
+    /// when that changed.
     fn set(&mut self, wanted: &[(Option<String>, PadKind, Report)]) {
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if slot.as_ref().is_some_and(|s| !wanted.iter().any(|(who, kind, _)| *who == s.who && *kind == s.kind)) {
-                *slot = None;
+        let crowded = wanted.len() > MOST_PADS;
+        let wanted = &wanted[..wanted.len().min(MOST_PADS)];
+        let right = (0..MOST_PADS)
+            .take_while(|&i| match (&self.slots[i], wanted.get(i)) {
+                (Some(s), Some((who, kind, _))) => s.who == *who && s.kind == *kind,
+                _ => false,
+            })
+            .count();
+        for i in (right..MOST_PADS).rev() {
+            if self.slots[i].take().is_some() {
                 match &self.maker {
                     Maker::Program(c) => c.unplug(i as u32),
                     Maker::Dry => {
@@ -407,25 +439,16 @@ impl Pads {
                 }
             }
         }
-        let mut crowded = false;
-        for (who, kind, report) in wanted {
-            let at = match self.slots.iter().position(|s| s.as_ref().is_some_and(|s| s.who == *who)) {
-                Some(at) => at,
-                None => {
-                    let Some(free) = self.slots.iter().position(Option::is_none) else {
-                        crowded = true;
-                        continue;
-                    };
-                    self.slots[free] = Some(Slot { who: who.clone(), kind: *kind, told: Report::default() });
-                    match &self.maker {
-                        Maker::Program(c) => c.plug(free as u32, *kind),
-                        Maker::Dry => {
-                            INJECTED.fetch_add(1, Ordering::Relaxed);
-                        }
+        for (at, (who, kind, report)) in wanted.iter().enumerate() {
+            if self.slots[at].is_none() {
+                self.slots[at] = Some(Slot { who: who.clone(), kind: *kind, told: Report::default() });
+                match &self.maker {
+                    Maker::Program(c) => c.plug(at as u32, *kind),
+                    Maker::Dry => {
+                        INJECTED.fetch_add(1, Ordering::Relaxed);
                     }
-                    free
                 }
-            };
+            }
             let slot = self.slots[at].as_mut().unwrap();
             if slot.told != *report {
                 slot.told = *report;
@@ -461,11 +484,16 @@ impl Pads {
 }
 
 struct Game {
+    /// What the host asked for. Everyone sends that: whoever holds something else has
+    /// their own page make it of what they hold, so nothing is translated here.
     controller: Controller,
-    /// A controller of another kind is made the kind chosen; else each is the kind it is.
-    emulate: bool,
     /// Everyone plays as one controller.
-    shared: bool,
+    single: bool,
+    /// The people who play, in the host's order: with controllers, the first is this PC's
+    /// first controller, and so on.
+    order: Vec<String>,
+    /// The host has its overlay open: nobody's input is taken until it is closed.
+    held: bool,
     /// The controllers, when controllers were asked for.
     pads: Option<Pads>,
     /// The app played, as a window source names it (executable, title). None: controls only, or remote desktop.
@@ -475,7 +503,8 @@ struct Game {
     /// Where each of those screens is on the desktop, and when that was last looked up.
     places: Vec<(u32, RECT)>,
     measured: Option<Instant>,
-    allowed: HashSet<String>,
+    /// What the host switched on, by person.
+    allowed: HashMap<String, Allow>,
     inputs: Inputs,
     /// The app's window, and when it was last looked for.
     window: Option<isize>,
@@ -547,31 +576,31 @@ impl Game {
             .collect()
     }
 
+    /// Input is handed on now: the game is in front and the host's overlay is not open.
+    fn live(&self) -> bool {
+        self.front && !self.held
+    }
+
     /// The controllers this PC should have now, and how each stands: one for each person
-    /// switched on who holds (or held) a controller, or one for all of them. While the game
-    /// is not in front they are at rest.
-    fn wanted_pads(&self, front: bool) -> Vec<(Option<String>, PadKind, Report)> {
+    /// whose controller is switched on, in the host's order (anyone it has not placed yet
+    /// after those, by name), or one for all of them. Each is the kind the host asked for,
+    /// there from the moment the person is switched on, whatever they hold. While input is
+    /// not handed on (`live`) they are at rest.
+    fn wanted_pads(&self, live: bool) -> Vec<(Option<String>, PadKind, Report)> {
         let chosen = if self.controller == Controller::Playstation { PadKind::Playstation } else { PadKind::Xbox };
-        let mut players: Vec<(&String, &Person)> = self.inputs.people.iter().filter(|(id, p)| self.allowed.contains(*id) && p.pad_kind.is_some()).collect();
-        players.sort_by(|a, b| a.0.cmp(b.0));
-        let stands = |p: &Person| if front { p.pad.map(|pad| pad.report).unwrap_or_default() } else { Report::default() };
+        let on = |id: &String| self.allowed.get(id).is_some_and(|a| a.pad);
+        let mut players: Vec<&String> = self.order.iter().filter(|id| on(id)).collect();
+        let mut unplaced: Vec<&String> = self.allowed.keys().filter(|id| on(id) && !self.order.contains(id)).collect();
+        unplaced.sort();
+        players.extend(unplaced);
+        let stands = |id: &String| if live { self.inputs.people.get(id).and_then(|p| p.pad).map(|pad| pad.report).unwrap_or_default() } else { Report::default() };
         if players.is_empty() {
             return Vec::new();
         }
-        if self.shared {
-            return vec![(None, chosen, together(players.iter().map(|(_, p)| stands(p))))];
+        if self.single {
+            return vec![(None, chosen, together(players.iter().map(|id| stands(id))))];
         }
-        players
-            .into_iter()
-            .map(|(id, p)| {
-                let kind = match (self.emulate, p.pad_kind) {
-                    (false, Some(1)) => PadKind::Xbox,
-                    (false, Some(2)) => PadKind::Playstation,
-                    _ => chosen,
-                };
-                (Some(id.clone()), kind, stands(p))
-            })
-            .collect()
+        players.into_iter().map(|id| (Some(id.clone()), chosen, stands(id))).collect()
     }
 
     /// Brings the controllers on this PC in line with who plays now.
@@ -739,8 +768,9 @@ fn watch() {
                 g.looked = Some(now);
             }
             let (front, _) = g.in_front();
-            let acts = if front { g.inputs.quiet(now, QUIET) } else { g.inputs.release_all() };
             g.front = front;
+            let live = g.live();
+            let acts = if live { g.inputs.quiet(now, QUIET) } else { g.inputs.release_all() };
             if g.controller == Controller::Keyboard {
                 inject(&acts, None);
             }
@@ -756,7 +786,7 @@ fn watch() {
                     g.lost = pads.problem.clone();
                 }
             }
-            g.sync_pads(front);
+            g.sync_pads(live);
         }
     });
     if spawned.is_err() {
@@ -810,13 +840,13 @@ pub struct Screen {
 /// Starts taking input: for an application (only while it is in front), for the screens of
 /// a remote desktop, or for whatever is in front (controls only). Nobody's input is on
 /// until the host switches it on. With a controller asked for, the plugin that makes
-/// controllers is started; `emulate` says whether a controller of another kind is made the
-/// kind chosen.
+/// controllers is started, and every controller it makes is of that kind; `single`: one
+/// controller that everyone plays together, for a game that takes only one.
 ///
 /// None of these commands runs on the app's main thread (`async`): they wait for the
 /// share's lock, and the thread that draws the window must never wait for anything.
 #[tauri::command(async)]
-pub fn game_start(target: Target, controller: Controller, emulate: Option<bool>) -> Result<(), String> {
+pub fn game_start(target: Target, controller: Controller, single: Option<bool>) -> Result<(), String> {
     let pads = match controller {
         Controller::Keyboard => None,
         _ if dry() => Some(Pads::new("dry/dry".into(), Maker::Dry)),
@@ -839,7 +869,7 @@ pub fn game_start(target: Target, controller: Controller, emulate: Option<bool>)
     let mut game = GAME.lock().unwrap();
     let acts = game.as_mut().map(|g| g.inputs.release_all()).unwrap_or_default();
     inject(&acts, None);
-    *game = Some(Game { controller, emulate: emulate.unwrap_or(true), shared: false, pads, lost: None, app, screens, places: Vec::new(), measured: None, allowed: HashSet::new(), inputs: Inputs { desktop, ..Inputs::default() }, window, looked, front: false });
+    *game = Some(Game { controller, single: single.unwrap_or(false), order: Vec::new(), held: false, pads, lost: None, app, screens, places: Vec::new(), measured: None, allowed: HashMap::new(), inputs: Inputs { desktop, ..Inputs::default() }, window, looked, front: false });
     drop(game);
     watch();
     Ok(())
@@ -847,40 +877,64 @@ pub fn game_start(target: Target, controller: Controller, emulate: Option<bool>)
 
 /// Stops taking input; whatever anyone held is let go.
 #[tauri::command(async)]
-pub fn game_stop() {
+pub fn game_stop(app: tauri::AppHandle) {
+    crate::overlay::end(&app);
     let ended = GAME.lock().unwrap().take();
     if let Some(mut g) = ended {
         inject(&g.inputs.release_all(), None);
     }
 }
 
-/// Switches a person's input on or off. Off lets go of what they hold.
+/// Says which of a person's inputs are on. Switching any of them off lets go of what the
+/// person holds.
 #[tauri::command(async)]
-pub fn game_allow(peer: String, on: bool) -> Result<(), String> {
+pub fn game_allow(peer: String, allow: Allow) -> Result<(), String> {
     let mut game = GAME.lock().unwrap();
     let g = game.as_mut().ok_or("No game is shared.")?;
-    if on {
-        g.allowed.insert(peer);
+    let was = g.allowed.get(&peer).copied().unwrap_or_default();
+    if allow.any() {
+        g.allowed.insert(peer.clone(), allow);
     } else {
         g.allowed.remove(&peer);
+    }
+    if (was.keys && !allow.keys) || (was.mouse && !allow.mouse) || (was.pad && !allow.pad) {
         let acts = g.inputs.release(&peer);
         if g.controller == Controller::Keyboard {
             inject(&acts, None);
         }
     }
-    let front = g.front;
-    g.sync_pads(front);
+    let live = g.live();
+    g.sync_pads(live);
     Ok(())
 }
 
-/// Everyone plays as one controller, or each as their own.
+/// The people who play, in the host's order: whose controller is this PC's first, second
+/// and so on. Controllers that are no longer where they should be are made again in order.
 #[tauri::command(async)]
-pub fn game_shared(on: bool) -> Result<(), String> {
+pub fn game_order(order: Vec<String>) -> Result<(), String> {
     let mut game = GAME.lock().unwrap();
     let g = game.as_mut().ok_or("No game is shared.")?;
-    g.shared = on;
-    let front = g.front;
-    g.sync_pads(front);
+    g.order = order.into_iter().take(64).collect();
+    let live = g.live();
+    g.sync_pads(live);
+    Ok(())
+}
+
+/// The host opened its overlay (or closed it): while it is open nobody's input is taken,
+/// whatever anyone held is let go and the controllers are at rest.
+#[tauri::command(async)]
+pub fn game_hold(on: bool) -> Result<(), String> {
+    let mut game = GAME.lock().unwrap();
+    let g = game.as_mut().ok_or("No game is shared.")?;
+    g.held = on;
+    if on {
+        let acts = g.inputs.release_all();
+        if g.controller == Controller::Keyboard {
+            inject(&acts, None);
+        }
+    }
+    let live = g.live();
+    g.sync_pads(live);
     Ok(())
 }
 
@@ -912,9 +966,11 @@ pub fn game_status() -> GameStatus {
     }
 }
 
-/// One packet of a person's input, as their page sent it and this PC's page passed it on.
-/// Header `x-peer` names the person: the page knows whose connection it came on. Anything
-/// not let in is dropped without a word; this is called hundreds of times a second.
+/// A person's input, as their page sent it and this PC's page passed it on: every packet
+/// that came from them since the page's last call, oldest first, each after two bytes of
+/// its length. (One call at a time for each person: calls side by side would queue up in
+/// the web view and could overtake one another.) Header `x-peer` names the person: the
+/// page knows whose connection it came on. Anything not let in is dropped without a word.
 #[tauri::command(async)]
 pub fn game_input(request: Request<'_>) {
     let Some(peer) = request.headers().get("x-peer").and_then(|v| v.to_str().ok()) else {
@@ -923,6 +979,26 @@ pub fn game_input(request: Request<'_>) {
     let InvokeBody::Raw(bytes) = request.body() else {
         return;
     };
+    for packet in packets(bytes) {
+        take_input(peer, packet);
+    }
+}
+
+/// The packets in one call's body. One that says it is longer than what is left ends it.
+fn packets(mut bytes: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    while bytes.len() >= 2 {
+        let len = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+        if bytes.len() < 2 + len {
+            break;
+        }
+        out.push(&bytes[2..2 + len]);
+        bytes = &bytes[2 + len..];
+    }
+    out
+}
+
+fn take_input(peer: &str, bytes: &[u8]) {
     let Some(packet) = parse(bytes) else {
         return;
     };
@@ -930,18 +1006,21 @@ pub fn game_input(request: Request<'_>) {
     let Some(g) = game.as_mut() else {
         return;
     };
-    if !g.allowed.contains(peer) {
+    // Nobody's input is taken while the host's overlay is open; nor that of someone with nothing switched on.
+    let Some(allow) = g.allowed.get(peer).copied().filter(|_| !g.held) else {
         return;
-    }
+    };
     let now = Instant::now();
     let (front, window) = g.in_front();
     g.front = front;
-    let acts = g.inputs.take(peer, &packet, now);
+    let mut acts = g.inputs.take(peer, &packet, now);
     if g.controller != Controller::Keyboard {
         // Controllers were asked for: the keyboard and mouse are not passed on.
         g.inputs.release_all();
         g.sync_pads(front);
     } else if front {
+        // Of the keyboard and the mouse, only the one that is on.
+        acts.retain(|a| allow.takes(a));
         let acts = g.placed(acts, now);
         inject(&acts, window);
     } else {
@@ -1002,7 +1081,7 @@ mod tests {
         assert_eq!(within(screen, 0, 0), (-1920, 0));
         assert_eq!(within(screen, 65535, 65535), (-1, 1079));
         assert_eq!(within(screen, 32768, 32768), (-960, 540));
-        let mut g = game(Controller::Keyboard, true);
+        let mut g = game(Controller::Keyboard);
         g.screens = vec![(7, "one".into())];
         g.places = vec![(7, screen)];
         g.measured = Some(now);
@@ -1032,18 +1111,20 @@ mod tests {
         parse(&b).unwrap()
     }
 
-    fn game(controller: Controller, emulate: bool) -> Game {
+    fn game(controller: Controller) -> Game {
+        let on = Allow { keys: true, mouse: true, pad: true };
         Game {
             controller,
-            emulate,
-            shared: false,
+            single: false,
+            order: Vec::new(),
+            held: false,
             pads: Some(Pads::new("dry/dry".into(), Maker::Dry)),
             lost: None,
             app: None,
             screens: Vec::new(),
             places: Vec::new(),
             measured: None,
-            allowed: ["a", "b", "c"].iter().map(|s| s.to_string()).collect(),
+            allowed: ["a", "b", "c"].iter().map(|s| (s.to_string(), on)).collect(),
             inputs: Inputs::default(),
             window: None,
             looked: None,
@@ -1052,40 +1133,71 @@ mod tests {
     }
 
     #[test]
-    fn each_person_is_a_controller_of_the_kind_asked_for_or_their_own() {
+    fn each_person_switched_on_is_a_controller_of_the_kind_asked_for_in_the_hosts_order() {
         let now = Instant::now();
-        let mut g = game(Controller::Xbox, true);
+        let mut g = game(Controller::Xbox);
         g.inputs.take("a", &with_pad(1, 1, 2, 0b1, 100), now);
         g.inputs.take("b", &with_pad(1, 1, 1, 0b10, -200), now);
-        // Someone with the keyboard only is no controller; someone not switched on neither.
-        g.inputs.take("c", &packet(1, 1, (0, 0), 0, &[]), now);
+        // Someone switched on has a controller before they send anything; someone not switched on has none.
         g.inputs.take("z", &with_pad(1, 1, 1, 0b1, 0), now);
         let wanted = g.wanted_pads(true);
-        assert_eq!(wanted.len(), 2);
-        assert_eq!((wanted[0].0.as_deref(), wanted[0].1, wanted[0].2.buttons, wanted[0].2.lx, wanted[0].2.rt), (Some("a"), PadKind::Xbox, 0b1, 100, 9));
-        assert_eq!((wanted[1].0.as_deref(), wanted[1].1, wanted[1].2.buttons), (Some("b"), PadKind::Xbox, 0b10));
-        // Passed through: each the kind they hold; another kind is the one chosen.
-        g.emulate = false;
-        g.inputs.take("c", &with_pad(1, 2, 3, 0, 0), now);
-        let kinds: Vec<PadKind> = g.wanted_pads(true).iter().map(|w| w.1).collect();
-        assert_eq!(kinds, [PadKind::Playstation, PadKind::Xbox, PadKind::Xbox]);
-        // Not in front: they stay, at rest.
+        assert_eq!(wanted.len(), 3);
+        // Whatever each holds, the controller is the kind asked for.
+        assert!(wanted.iter().all(|w| w.1 == PadKind::Xbox));
+        assert_eq!((wanted[0].0.as_deref(), wanted[0].2.buttons, wanted[0].2.lx, wanted[0].2.rt), (Some("a"), 0b1, 100, 9));
+        assert_eq!((wanted[1].0.as_deref(), wanted[1].2.buttons), (Some("b"), 0b10));
+        assert_eq!((wanted[2].0.as_deref(), wanted[2].2), (Some("c"), Report::default()));
+        // The host's order is the controllers': whoever it has not placed comes after, by name.
+        g.order = vec!["c".into(), "z".into(), "a".into()];
+        let who: Vec<_> = g.wanted_pads(true).into_iter().map(|w| w.0.unwrap()).collect();
+        assert_eq!(who, ["c", "a", "b"]);
+        g.order.clear();
+        // Not handed on (the game not in front, or the host's overlay open): they stay, at rest.
         assert!(g.wanted_pads(false).iter().all(|w| w.2 == Report::default()));
+        g.held = true;
+        assert!(!g.live());
+        g.held = false;
         // Everyone as one: the buttons of all, each stick as far as whoever pushes it most.
-        g.shared = true;
+        g.single = true;
         let one = g.wanted_pads(true);
         assert_eq!(one.len(), 1);
         assert_eq!((one[0].0.as_deref(), one[0].1, one[0].2.buttons, one[0].2.lx), (None, PadKind::Xbox, 0b11, -200));
         // Gone quiet: their controller stays and is at rest.
-        g.shared = false;
+        g.single = false;
         g.inputs.quiet(now + QUIET, QUIET);
         let quiet = g.wanted_pads(true);
         assert_eq!(quiet.len(), 3);
         assert!(quiet.iter().all(|w| w.2 == Report::default()));
-        // Switched off: it goes.
+        // Switched off: it goes. With only the keyboard on, there is none either.
         g.allowed.remove("a");
         g.inputs.release("a");
-        assert_eq!(g.wanted_pads(true).len(), 2);
+        g.allowed.insert("b".into(), Allow { keys: true, mouse: false, pad: false });
+        assert_eq!(g.wanted_pads(true).len(), 1);
+    }
+
+    #[test]
+    fn the_keyboard_and_the_mouse_are_switched_on_each_by_itself() {
+        let keys = Allow { keys: true, mouse: false, pad: false };
+        let mouse = Allow { keys: false, mouse: true, pad: false };
+        assert!(keys.takes(&Act::Down(W)) && keys.takes(&Act::Up(W)));
+        assert!(!keys.takes(&Act::Move(1, 1)) && !keys.takes(&Act::Down(Held::Button(0))) && !keys.takes(&Act::Wheel(120)));
+        assert!(mouse.takes(&Act::Move(1, 1)) && mouse.takes(&Act::Down(Held::Button(0))) && mouse.takes(&Act::Point(1, 2, 3)));
+        assert!(!mouse.takes(&Act::Down(W)));
+        assert!(!Allow::default().any() && keys.any());
+    }
+
+    #[test]
+    fn controllers_out_of_order_are_made_again_in_order() {
+        let mut pads = Pads::new("dry/dry".into(), Maker::Dry);
+        let p = |who: &str| (Some(who.to_string()), PadKind::Xbox, Report::default());
+        pads.set(&[p("b")]);
+        // Someone placed before them: both are this PC's first and second in that order.
+        pads.set(&[p("a"), p("b")]);
+        let who: Vec<_> = pads.slots.iter().flatten().map(|s| s.who.clone().unwrap()).collect();
+        assert_eq!(who, ["a", "b"]);
+        // The first leaves: the second becomes the first.
+        pads.set(&[p("b")]);
+        assert_eq!((pads.slots[0].as_ref().unwrap().who.as_deref(), pads.slots[1].is_none()), (Some("b"), true));
     }
 
     #[test]
@@ -1121,6 +1233,13 @@ mod tests {
 
     const W: Held = Held::Key(0x11);
     const UP: Held = Held::Key(0xE048);
+
+    #[test]
+    fn a_call_carries_packets_in_order_and_stops_at_one_cut_short() {
+        let body = [&[3u8, 0][..], b"abc", &[1, 0], b"z", &[9, 0], b"cut"].concat();
+        assert_eq!(packets(&body), vec![&b"abc"[..], &b"z"[..]]);
+        assert!(packets(&[5]).is_empty());
+    }
 
     #[test]
     fn a_packet_is_read_whole_or_not_at_all() {

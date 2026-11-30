@@ -17,12 +17,12 @@
    * Send has nothing left to read); one taken off again is let go there. A sticker is not
    * one of these: pressing it sends it.
    */
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { app } from '../../lib/app.svelte';
   import { MIC_RATE, openMicrophone, suppressorChoice, type Microphone } from '../../lib/microphone';
   import { loadVoiceSettings } from '../../lib/rtc';
-  import { fileBytes, formatBytes, isPicture, llmPrefix, llmSettings, MAX_FILES, sendMessage, SHOWN_PICTURE_MAX, stageChatFile, stageChatPath, toBase64, unstageChatFile, type Attached } from '../../lib/social';
+  import { fileBytes, formatBytes, isPicture, isVideo, llmPrefix, llmSettings, makeVideoThumb, MAX_FILES, sendMessage, SHOWN_PICTURE_MAX, stageChatFile, stageChatPath, stageClip, toBase64, unstageChatFile, type Attached, type Thumb } from '../../lib/social';
   import { stickers } from '../../lib/stickers.svelte';
   import Icon from '../Icon.svelte';
   import Waveform, { resample } from './Waveform.svelte';
@@ -50,8 +50,8 @@
   let timer: ReturnType<typeof setInterval> | null = null;
   let player: HTMLAudioElement | null = null;
 
-  /** A file waiting to be sent: `file` once the back end has taken it in, `url` a picture to show for it. */
-  type Pending = { key: number; name: string; picture: boolean; file: Attached | null; url: string | null };
+  /** A file waiting to be sent: `file` once the back end has taken it in, `url` a picture to show for it, `thumb` a video's thumbnail. */
+  type Pending = { key: number; name: string; picture: boolean; file: Attached | null; url: string | null; thumb: Thumb | null };
   let pending = $state<Pending[]>([]);
   let nextKey = 0;
 
@@ -75,13 +75,23 @@
   /** Adds one file: shown at once, usable once `take` (the back end taking it in) is done. */
   async function add(name: string, picture: boolean, url: string | null, take: () => Promise<Attached>) {
     const key = nextKey++;
-    pending = [...pending, { key, name, picture, file: null, url }];
+    pending = [...pending, { key, name, picture, file: null, url, thumb: null }];
     const mine = () => pending.find((p) => p.key === key);
     try {
       const file = await take();
+      // A video goes with a thumbnail, made before the file counts as ready to send.
+      const thumb = isVideo(file) ? await makeVideoThumb(room, file) : null;
       const p = mine();
       // Taken off again while it was being taken in.
-      if (!p) return void release(file.hash);
+      if (!p) {
+        if (thumb) release(thumb.hash);
+        return void release(file.hash);
+      }
+      p.thumb = thumb;
+      if (thumb && !p.url && isTauri()) {
+        const bytes = await fileBytes(thumb.hash).catch(() => null);
+        if (bytes && mine()) mine()!.url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+      }
       p.file = file;
       p.name = file.name;
       p.picture = isPicture(file);
@@ -125,7 +135,19 @@
     pending = pending.filter((x) => x.key !== p.key);
     if (p.url) URL.revokeObjectURL(p.url);
     if (p.file) release(p.file.hash);
+    if (p.thumb) release(p.thumb.hash);
   }
+
+  // A clip picked in the clip browser to share here.
+  $effect(() => {
+    const clip = app.clipToShare;
+    if (!clip) return;
+    untrack(() => {
+      app.clipToShare = null;
+      if (room_for(1)) void add(clip.name, false, null, () => stageClip(clip.id));
+      input?.focus();
+    });
+  });
 
   /** Files on the clipboard are added to the message; text is pasted as ever. */
   function paste(e: ClipboardEvent) {
@@ -154,7 +176,7 @@
         }
       }
       if (pending.length) {
-        const files = pending.map((p) => ({ name: p.file!.name, mime: p.file!.mime, hash: p.file!.hash }));
+        const files = pending.map((p) => ({ name: p.file!.name, mime: p.file!.mime, hash: p.file!.hash, ...(p.thumb ? { thumb: { hash: p.thumb.hash, width: p.thumb.width, height: p.thumb.height, durationMs: p.thumb.durationMs } } : {}) }));
         await sendMessage(room, { type: 'files', text: t, files }, replyTo?.id ?? null);
         // Sent: the files are the message's now, and stay with the back end.
         for (const p of pending) if (p.url) URL.revokeObjectURL(p.url);

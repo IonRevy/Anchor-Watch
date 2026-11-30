@@ -22,8 +22,9 @@ use opus::{Channels, Decoder};
 use serde::Serialize;
 
 use crate::h264;
+use aw_proto::hevc;
 use crate::mix::{self, Mixer};
-use crate::mp4::{AudioConfig, AvcEntry, Mp4Writer};
+use crate::mp4::{AudioConfig, AvcEntry, HevcEntry, Mp4Writer};
 
 const VIDEO_TIMESCALE: u32 = 90_000;
 const RATE: f64 = 48_000.0;
@@ -37,6 +38,7 @@ pub const MIN_CLIP_MS: f64 = 500.0;
 pub const MAX_CLIP_MS: f64 = 10.0 * 60_000.0;
 /// The rewind cache dropped part of the clip between the two passes.
 const MOVED_ON: &str = "The rewind cache moved on while the clip was being saved; try again.";
+const TWO_KINDS: &str = "The recording changes between H.264 and HEVC, which one file cannot hold.";
 
 pub struct ClipRequest {
     pub session: i64,
@@ -214,6 +216,9 @@ pub fn export(cache: &Arc<Cache>, request: &ClipRequest) -> Result<ClipResult> {
     // every picture and packet from here would be matched with another one's timing.
     let mut reader = cache.reader(session, keyframe.position);
     let mut entry = None;
+    // What the pictures are, told from a keyframe's parameter sets: H.264, or the HEVC a
+    // Studio recording can be made in. A recording is one or the other throughout.
+    let mut is_hevc = None;
     let mut pending: Option<(Vec<u8>, f64, bool, u32)> = None;
     let (mut width, mut height) = (0, 0);
     for i in 0..timings.len() {
@@ -226,6 +231,9 @@ pub fn export(cache: &Arc<Cache>, request: &ClipRequest) -> Result<ClipResult> {
         if let Some(n) = video_slot[i] {
             let keyframe = record.is_keyframe();
             if keyframe && let Some((sps, pps)) = h264::parameter_sets(&record.data) {
+                if is_hevc.replace(false) == Some(true) {
+                    bail!(TWO_KINDS);
+                }
                 let (w, h) = h264::picture_size(&sps)?;
                 if width == 0 {
                     (width, height) = (w, h);
@@ -239,6 +247,15 @@ pub fn export(cache: &Arc<Cache>, request: &ClipRequest) -> Result<ClipResult> {
                         height: h,
                     },
                 )?);
+            } else if keyframe && let Some((vps, sps, pps)) = hevc::parameter_sets(&record.data) {
+                if is_hevc.replace(true) == Some(false) {
+                    bail!(TWO_KINDS);
+                }
+                let about = hevc::Sps::parse(&sps)?;
+                if width == 0 {
+                    (width, height) = (about.width, about.height);
+                }
+                entry = Some(writer.video_entry(video_track, HevcEntry { vps, sps, pps, about })?);
             }
             let Some(entry) = entry else {
                 bail!(
@@ -249,7 +266,8 @@ pub fn export(cache: &Arc<Cache>, request: &ClipRequest) -> Result<ClipResult> {
             if let Some((data, previous, sync, entry)) = pending.take() {
                 writer.write_sample(video_track, &data, ticks(time - previous), sync, entry)?;
             }
-            pending = Some((h264::to_sample(&record.data), time, keyframe, entry));
+            let sample = if is_hevc == Some(true) { hevc::to_sample(&record.data) } else { h264::to_sample(&record.data) };
+            pending = Some((sample, time, keyframe, entry));
         } else if let Some((track, heard)) = audio_slot[i]
             && let Ok(frames) = decoders[track].decode_float(&record.data, &mut decoded, false)
         {
@@ -393,6 +411,38 @@ mod tests {
     use crate::probe;
 
     const T0: f64 = 1_790_000_000_000.0;
+
+    /// A still program that is only recorded is repeated four times a second, not at the
+    /// frame rate: the repeats (which carry no capture time, and all show the picture
+    /// before them) sit in order between the pictures that do, and each picture with a
+    /// capture time keeps it.
+    #[test]
+    fn sparse_repeats_of_a_still_picture_keep_the_new_pictures_times() {
+        let timing = |arrival: f64, captured: f64| Timing {
+            position: Position { segment: 0, offset: 0 },
+            stream: STREAM_VIDEO,
+            arrival: T0 + arrival + 9.0,
+            captured: if captured.is_nan() { captured } else { T0 + captured },
+        };
+        let mut timings = vec![timing(0.0, 0.0)];
+        // Half a second at the frame rate, then four a second for five seconds.
+        timings.extend((3..30).map(|n| timing(n as f64 * 1000.0 / 60.0, f64::NAN)));
+        timings.extend((1..=20).map(|n| timing(500.0 + n as f64 * 250.0, f64::NAN)));
+        timings.push(timing(5600.0, 5600.0));
+        timings.push(timing(5616.7, 5616.7));
+        let times = presentation(timings.iter());
+        assert_eq!(times.len(), timings.len());
+        assert_eq!(times[0], T0);
+        assert_eq!(times[times.len() - 2], T0 + 5600.0);
+        assert_eq!(times[times.len() - 1], T0 + 5616.7);
+        assert!(times.windows(2).all(|w| w[1] > w[0]), "always increasing");
+        // Repeats alone at the end (the recording stopped on a still picture) go by when
+        // they arrived.
+        let mut tail = vec![timing(0.0, 0.0)];
+        tail.extend((1..=8).map(|n| timing(n as f64 * 250.0, f64::NAN)));
+        let times = presentation(tail.iter());
+        assert!((times[8] - (T0 + 2000.0)).abs() < 0.001, "{}", times[8] - T0);
+    }
     /// The network delivers pictures 12 ms after capture, give or take 4.
     fn arrival(captured: f64, n: u64) -> f64 {
         captured + 12.0 + ((n * 7919) % 9) as f64 - 4.0
@@ -447,6 +497,11 @@ mod tests {
     /// tracks: Desktop is silent but for a click at 3.5 s, Microphone a quiet tone. Every
     /// tenth picture is a repeat with no capture time.
     fn record(name: &str) -> Rig {
+        record_as(name, false)
+    }
+
+    /// The same, in H.264 or (`hevc`) with HEVC's parameter sets and NAL units.
+    fn record_as(name: &str, hevc: bool) -> Rig {
         let dir = std::env::temp_dir().join(format!("aw-clip-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let limits = Limits {
@@ -467,12 +522,16 @@ mod tests {
             let captured = T0 + n as f64 * 1000.0 / 60.0;
             let key = n % 120 == 0;
             let mut data = Vec::new();
-            if key {
-                data.extend([0, 0, 0, 1]);
-                data.extend(&sps);
-                data.extend([0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80]);
+            if hevc {
+                data = if key { aw_proto::hevc::testing::keyframe(0) } else { aw_proto::hevc::testing::picture(0) };
+            } else {
+                if key {
+                    data.extend([0, 0, 0, 1]);
+                    data.extend(&sps);
+                    data.extend([0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80]);
+                }
+                data.extend([0, 0, 0, 1, if key { 0x65 } else { 0x41 }]);
             }
-            data.extend([0, 0, 0, 1, if key { 0x65 } else { 0x41 }]);
             data.extend((n as u32).to_be_bytes());
             records.push(Record {
                 time_ms: arrival(captured, n),
@@ -561,6 +620,35 @@ mod tests {
         let runs = u32_at(&data, stts.body.start + 4);
         assert!(runs <= 2, "{runs} different durations");
         assert_eq!(u32_at(&data, stts.body.start + 12), 1500);
+    }
+
+    #[test]
+    fn an_hevc_recording_is_copied_with_its_three_parameter_sets() {
+        use aw_proto::hevc::testing::{PPS_720, SPS_720, VPS_720};
+        let rig = record_as("hevc", true);
+        let (result, path) = rig.clip("hevc", T0 + 2500.0, T0 + 4500.0, vec![], true);
+        assert_eq!((result.width, result.height), (1280, 720));
+        let (data, atoms) = top(&path);
+        let moov = atoms.iter().find(|a| a.kind == "moov").unwrap();
+        let stsd = moov.all("trak")[0].find("mdia/minf/stbl/stsd").unwrap();
+        let body = &data[stsd.body.clone()];
+        assert_eq!(&body[12..16], b"hvc1", "one HEVC sample description");
+        assert_eq!(u32_at(body, 4), 1);
+        let at = body.windows(4).position(|w| w == b"hvcC").unwrap() + 4;
+        // Version 1, Main profile, its compatibility and constraints, level 4.
+        assert_eq!(&body[at..at + 13], &[1, 1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 120]);
+        // 4:2:0, 8 bits, one layer that nests, 4-byte lengths, three arrays.
+        assert_eq!(&body[at + 16..at + 23], &[0xfd, 0xf8, 0xf8, 0, 0, 0x0f, 3]);
+        let mut at = at + 23;
+        for (kind, set) in [(32u8, VPS_720), (33, SPS_720), (34, PPS_720)] {
+            assert_eq!(body[at], 0x80 | kind);
+            assert_eq!(&body[at + 1..at + 5], &[0, 1, 0, set.len() as u8]);
+            assert_eq!(&body[at + 5..at + 5 + set.len()], set);
+            at += 5 + set.len();
+        }
+        // A sample is its slice alone, after its length: no parameter sets among them.
+        let mdat = atoms.iter().find(|a| a.kind == "mdat").unwrap();
+        assert_eq!(&data[mdat.body.start..mdat.body.start + 6], &[0, 0, 0, 6, 0x26, 0x01]);
     }
 
     #[test]

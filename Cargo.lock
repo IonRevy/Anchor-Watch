@@ -280,6 +280,7 @@ dependencies = [
  "anyhow",
  "aw-capture",
  "aw-decode",
+ "aw-plugin",
  "aw-proto",
  "opus",
  "windows",

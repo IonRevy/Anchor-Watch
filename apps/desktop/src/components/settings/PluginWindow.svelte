@@ -12,6 +12,7 @@
    * and under them Delete, which asks for a second click.
    */
   import { app } from '../../lib/app.svelte';
+  import { gameApps } from '../../lib/gameApps.svelte';
   import { gameShare } from '../../lib/gameShare.svelte';
   import WebWidgetsSettings from './WebWidgetsSettings.svelte';
   import { BUILT_IN, plugins, type InstalledPlugin, type MissingDependency, type PluginPart, type PluginRole, type PluginSetting } from '../../lib/plugins.svelte';
@@ -77,7 +78,10 @@
     { kind: 'widget', title: 'Widgets', uses: 'What each widget starts with. The widget’s own buttons change it after that.' },
     { kind: 'share', title: 'Shares', uses: 'What each share starts with.' },
     { kind: 'controller', title: 'Controllers', uses: 'What each starts with.' },
+    { kind: 'encoder', title: 'Encoders', uses: 'What each starts with.' },
+    { kind: 'decoder', title: 'Decoders', uses: 'What each starts with.' },
     { kind: 'automation', title: 'Automations', uses: 'What each starts with.' },
+    { kind: 'game', title: 'Games', uses: 'What each starts with.' },
     { kind: 'source', title: 'Sources', uses: 'What a new one of each starts with, and its texts. Each layer changes its own values in the Studio’s Effects window; a text is the same on every layer.' },
   ];
 
@@ -113,6 +117,14 @@
         return 'An audio source in the Studio';
       case 'game.controller':
         return 'The controllers people play with in your game share, when you ask for Xbox or PlayStation controllers';
+      case 'game.app':
+        return 'A game in the game share window’s Games tab, for the people in your call';
+      case 'video.hevc-decoder':
+        return 'Shows HEVC (H.265) that comes in: a share in a call, a clip in a chat';
+      case 'video.hevc-encoder':
+        return 'HEVC (H.265) for the Studio’s recordings, chosen in Settings › Studio › Output';
+      case 'video.h264-encoder':
+        return 'The video encoder for screen shares, game shares and the Studio, in place of Windows’ own, on the graphics cards it takes';
       case 'studio.automation':
         return 'Beside the Studio while it is open or a stream is sent: it is told what happens on your stream and acts on it';
     }
@@ -145,6 +157,10 @@
     }
     if (part.roles.some((r) => r.name === 'chat.widget') && shares.chat.some((s) => s.widget === name)) found.push('Over the chat in your call');
     if (part.kind === 'automation' && p.on) found.push(studio.streaming || app.studio ? 'Listening to your stream now' : 'It listens once the Studio is open or a stream is sent');
+    if (part.kind === 'game') {
+      for (const g of Object.values(gameApps.games)) if (g.part === name) found.push(g.host === app.me?.id ? 'Your game in the call now' : `${app.person(g.host)?.name ?? 'Someone'}’s game in your call`);
+    }
+    if (part.kind === 'encoder' && p.on) found.push('Every stream this PC starts on a graphics card it takes');
     if (part.roles.some((r) => r.name === 'game.controller') && gameShare.mine && gameShare.mine.controller !== 'keyboard') found.push('Your game share now');
     return found;
   }
@@ -173,7 +189,7 @@
     try {
       await plugins.remove(p.id);
       shares.forget(p.id);
-      app.say(`${p.name} was deleted.`);
+      app.say(p.dev ? `${p.name} was taken out of developer mode.` : `${p.name} was deleted.`);
     } catch (e) {
       fail(e);
     }
@@ -356,8 +372,12 @@
       {/if}
 
       <div class="buttons">
-        {#if plugin.dev}
-          <span class="muted small grow">Loaded from its folder (AW_PLUGIN_DEV): it is not installed, so there is nothing to delete here.</span>
+        {#if plugin.dev && plugin.removable}
+          <!-- In developer mode: taken out of the app, its folder left as it is. -->
+          <button class="btn danger" onclick={() => void remove(plugin)}>{confirming ? 'Click again to remove' : 'Remove from developer mode'}</button>
+          <span class="muted small grow">{plugin.folder}</span>
+        {:else if plugin.dev}
+          <span class="muted small grow">Loaded from a folder the app was started with (AW_PLUGIN_DEV), so it is not removed here.</span>
         {:else}
           <button class="btn danger" onclick={() => void remove(plugin)}>{confirming ? 'Click again to delete' : 'Delete plugin'}</button>
           <span class="grow"></span>

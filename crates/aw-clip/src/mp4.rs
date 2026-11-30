@@ -27,6 +27,51 @@ pub struct AvcEntry {
     pub height: u32,
 }
 
+/// One HEVC sample description: parameter sets, and what the sequence parameter set says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HevcEntry {
+    pub vps: Vec<u8>,
+    pub sps: Vec<u8>,
+    pub pps: Vec<u8>,
+    pub about: aw_proto::hevc::Sps,
+}
+
+/// A video track's sample description, of either kind the app records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoEntry {
+    Avc(AvcEntry),
+    Hevc(HevcEntry),
+}
+
+impl From<AvcEntry> for VideoEntry {
+    fn from(entry: AvcEntry) -> Self {
+        Self::Avc(entry)
+    }
+}
+
+impl From<HevcEntry> for VideoEntry {
+    fn from(entry: HevcEntry) -> Self {
+        Self::Hevc(entry)
+    }
+}
+
+impl VideoEntry {
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Avc(e) => (e.width, e.height),
+            Self::Hevc(e) => (e.about.width, e.about.height),
+        }
+    }
+
+    /// The parameter sets, each with what it is called in a refusal.
+    fn sets(&self) -> Vec<(&[u8], &'static str)> {
+        match self {
+            Self::Avc(e) => vec![(&e.sps, "sequence"), (&e.pps, "picture")],
+            Self::Hevc(e) => vec![(&e.vps, "video"), (&e.sps, "sequence"), (&e.pps, "picture")],
+        }
+    }
+}
+
 pub struct AudioConfig {
     /// Shown by players that list tracks.
     pub name: String,
@@ -38,7 +83,7 @@ pub struct AudioConfig {
 }
 
 enum Kind {
-    Video { entries: Vec<AvcEntry> },
+    Video { entries: Vec<VideoEntry> },
     Audio(AudioConfig),
 }
 
@@ -119,21 +164,24 @@ impl Mp4Writer {
     }
 
     /// The sample description to use from now on (1-based); a new one if it differs.
-    pub fn video_entry(&mut self, track: usize, entry: AvcEntry) -> Result<u32> {
+    pub fn video_entry(&mut self, track: usize, entry: impl Into<VideoEntry>) -> Result<u32> {
+        let entry = entry.into();
         let Kind::Video { entries } = &mut self.tracks[track].kind else {
             bail!("track {track} is not video");
         };
-        // The avcC box writes each parameter set's length and the picture size in two
-        // bytes, so anything bigger would come out as a different number and the file
-        // would not play. The parameter sets came over the network, so check first.
-        if entry.sps.len() < 4 || entry.sps.len() > usize::from(u16::MAX) {
-            bail!("the stream's sequence parameter set cannot be written to an MP4");
+        // The avcC and hvcC boxes write each parameter set's length and the picture
+        // size in two bytes, so anything bigger would come out as a different number
+        // and the file would not play. The parameter sets came over the network, so
+        // check first.
+        for (set, name) in entry.sets() {
+            let least = if name == "sequence" { 4 } else { 1 };
+            if set.len() < least || set.len() > usize::from(u16::MAX) {
+                bail!("the stream's {name} parameter set cannot be written to an MP4");
+            }
         }
-        if entry.pps.is_empty() || entry.pps.len() > usize::from(u16::MAX) {
-            bail!("the stream's picture parameter set cannot be written to an MP4");
-        }
-        if !(1..=u32::from(u16::MAX)).contains(&entry.width)
-            || !(1..=u32::from(u16::MAX)).contains(&entry.height)
+        let (width, height) = entry.size();
+        if !(1..=u32::from(u16::MAX)).contains(&width)
+            || !(1..=u32::from(u16::MAX)).contains(&height)
         {
             bail!("the stream's picture size cannot be written to an MP4");
         }
@@ -229,7 +277,7 @@ fn write_trak(
 ) {
     let media_duration: u64 = track.samples.iter().map(|s| s.duration as u64).sum();
     let (width, height) = match &track.kind {
-        Kind::Video { entries } => entries.first().map_or((0, 0), |e| (e.width, e.height)),
+        Kind::Video { entries } => entries.first().map_or((0, 0), VideoEntry::size),
         Kind::Audio(_) => (0, 0),
     };
     let is_audio = matches!(track.kind, Kind::Audio(_));
@@ -311,7 +359,7 @@ fn write_stbl(b: &mut Vec<u8>, track: &Track) {
         Kind::Video { entries } => {
             u32_(b, entries.len() as u32);
             for entry in entries {
-                write_avc1(b, entry);
+                write_video(b, entry);
             }
         }
         Kind::Audio(config) => {
@@ -377,13 +425,19 @@ fn write_stbl(b: &mut Vec<u8>, track: &Track) {
     });
 }
 
-fn write_avc1(b: &mut Vec<u8>, entry: &AvcEntry) {
-    bx(b, b"avc1", |b| {
+fn write_video(b: &mut Vec<u8>, entry: &VideoEntry) {
+    let (width, height) = entry.size();
+    let kind = match entry {
+        VideoEntry::Avc(_) => b"avc1",
+        // Its parameter sets are in the box, not among the samples.
+        VideoEntry::Hevc(_) => b"hvc1",
+    };
+    bx(b, kind, |b| {
         b.extend_from_slice(&[0; 6]);
         u16_(b, 1); // data reference index
         b.extend_from_slice(&[0; 16]);
-        u16_(b, entry.width as u16);
-        u16_(b, entry.height as u16);
+        u16_(b, width as u16);
+        u16_(b, height as u16);
         u32_(b, 0x0048_0000); // 72 dpi
         u32_(b, 0x0048_0000);
         u32_(b, 0);
@@ -395,6 +449,10 @@ fn write_avc1(b: &mut Vec<u8>, entry: &AvcEntry) {
         b.extend_from_slice(&name);
         u16_(b, 0x0018); // depth
         u16_(b, 0xffff);
+        let entry = match entry {
+            VideoEntry::Avc(entry) => entry,
+            VideoEntry::Hevc(entry) => return write_hvcc(b, entry),
+        };
         bx(b, b"avcC", |b| {
             let sps = &entry.sps;
             b.push(1); // configuration version
@@ -411,6 +469,32 @@ fn write_avc1(b: &mut Vec<u8>, entry: &AvcEntry) {
                 b.extend_from_slice(&[0xfd, 0xf8, 0xf8, 0]);
             }
         });
+    });
+}
+
+fn write_hvcc(b: &mut Vec<u8>, entry: &HevcEntry) {
+    let s = &entry.about;
+    bx(b, b"hvcC", |b| {
+        b.push(1); // configuration version
+        b.push(s.profile_space << 6 | u8::from(s.high_tier) << 5 | (s.profile_idc & 0x1f));
+        u32_(b, s.compatibility);
+        b.extend_from_slice(&s.constraints);
+        b.push(s.level_idc);
+        u16_(b, 0xf000); // no minimum spatial segmentation
+        b.push(0xfc); // no parallelism said
+        b.push(0xfc | (s.chroma_format_idc & 3));
+        b.push(0xf8 | (s.bit_depth_luma_minus8 & 7));
+        b.push(0xf8 | (s.bit_depth_chroma_minus8 & 7));
+        u16_(b, 0); // no average frame rate said
+        // No constant frame rate said, the layers, whether they nest, 4-byte NAL lengths.
+        b.push((s.temporal_layers & 7) << 3 | u8::from(s.temporal_id_nested) << 2 | 3);
+        b.push(3); // three arrays: VPS, SPS, PPS
+        for (kind, set) in [(aw_proto::hevc::NAL_VPS, &entry.vps), (aw_proto::hevc::NAL_SPS, &entry.sps), (aw_proto::hevc::NAL_PPS, &entry.pps)] {
+            b.push(0x80 | kind); // all of this kind are here
+            u16_(b, 1);
+            u16_(b, set.len() as u16);
+            b.extend_from_slice(set);
+        }
     });
 }
 

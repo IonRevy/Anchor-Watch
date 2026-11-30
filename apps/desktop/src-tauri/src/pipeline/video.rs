@@ -38,12 +38,12 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Result, anyhow, bail};
 use aw_capture::clock::{Clock, TICKS_PER_SEC, ticks_to_duration};
 use aw_canvas::Filter;
-use aw_capture::capture::{Capture, CaptureOptions, Target};
+use aw_capture::capture::{Capture, CaptureOptions, Method, Target};
 use aw_capture::gpu::{self, Gpu, GpuPriority, Vendor};
 use aw_capture::nv12::{Nv12Converter, ScaleQuality};
-use aw_encode::h264::{
+use aw_encode::h264::{Codec, 
     Encoder, EncoderAdapter, EncoderConfig, EncoderDevice, EncoderEvent, EncoderInfo,
-    HwEncoder, SwEncoder, Tuning, list_encoders,
+    HwEncoder, ProgramEncoder, SwEncoder, Tuning, list_encoders,
 };
 use aw_encode::mf::MediaFoundation;
 use aw_file::CameraReader;
@@ -280,6 +280,10 @@ pub struct VideoSettings {
     pub scale: ScaleQuality,
     pub keyframe_interval_s: u32,
     pub tuning: Tuning,
+    /// A channel shared in a call only: what it is to be encoded as, as things stand
+    /// (HEVC while everyone watching shows it). Asked every second; another answer is
+    /// another encoder, starting on a keyframe.
+    pub codec: Option<Box<dyn Fn() -> Codec + Send>>,
     /// The Studio's program only: what it has that a shared channel has not.
     pub program: Option<ProgramHooks>,
 }
@@ -295,6 +299,9 @@ pub struct VideoSettings {
 pub struct ProgramHooks {
     /// Whether anything takes the program's own pictures now.
     pub taken: Box<dyn Fn() -> bool + Send>,
+    /// Whether something that takes them needs a steady rate: a stream to a service.
+    /// A recording, a viewer in a call and a look do not; each picture has its own time.
+    pub steady: Box<dyn Fn() -> bool + Send>,
     pub preview: Arc<PreviewOptions>,
     /// Counts the changes to how the program is encoded that need only another encoder
     /// (the bitrate, the rate control, the keyframe interval): the sources, the canvas
@@ -325,6 +332,12 @@ impl Default for PreviewOptions {
 
 /// The Studio's canvas when none is given.
 const DEFAULT_CANVAS: (u32, u32) = (1920, 1080);
+
+/// A share whose picture has not changed for this long repeats it only every
+/// [`STILL_REPEAT`] (in the clock's ticks).
+const STILL_AFTER: i64 = TICKS_PER_SEC / 2;
+/// A viewer takes a stream with no pictures for three seconds for a lost one.
+const STILL_REPEAT: i64 = TICKS_PER_SEC / 4;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -609,6 +622,13 @@ fn encode_loop(
     result
 }
 
+/// An H.264 encoder for a clip being converted (`clip_convert`), on `gpu`: what a share
+/// on that card would be encoded with.
+pub(crate) fn clip_encoder(gpu: &Gpu, config: &EncoderConfig) -> Result<Encoder> {
+    let plan = Encoders::here().plan(&EncoderChoice::Automatic);
+    open_encoder(gpu, config, plan).map(|(encoder, _)| encoder)
+}
+
 /// The planned encoder on `gpu`'s device, or the software one if a hardware encoder will
 /// not start, with the note to show.
 fn open_encoder(
@@ -623,6 +643,69 @@ fn open_encoder(
     };
     let mut note = plan.note;
     let mut refused = None;
+    // HEVC (a Studio recording's, when Settings › Studio › Output asks for it) is made
+    // only by a plugin's encoder: the app has none of its own. One that is not there, or
+    // will not take this stream, leaves the recording to be made in H.264, with a word
+    // why. One that stops later ends the stream: a recording cannot change from one to
+    // the other halfway.
+    let h264 = EncoderConfig {
+        tuning: Tuning { codec: Codec::H264, ..config.tuning },
+        ..*config
+    };
+    if config.tuning.codec == Codec::Hevc {
+        let why = match crate::plugins::encoder_program("video.hevc-encoder") {
+            Some((part, mut spec)) => {
+                spec.priority = gpu_priority(gpu);
+                match ProgramEncoder::new(&device, config, &spec) {
+                    Ok(mut encoder) => {
+                        crate::plugins::part_fine(&part);
+                        encoder.fallback = Some(Box::new(move |why: &str| {
+                            crate::plugins::part_problem(&part, why);
+                            Err(anyhow::anyhow!("the HEVC encoder stopped, and what it made cannot be carried on in H.264"))
+                        }));
+                        return Ok((encoder.into(), note));
+                    }
+                    Err(e) => {
+                        crate::plugins::part_problem(&part, &format!("It did not encode a {}×{} HEVC stream: {e:#}", config.width, config.height));
+                        format!("the HEVC encoder would not start ({e:#})")
+                    }
+                }
+            }
+            None => "no plugin that encodes HEVC is on".to_string(),
+        };
+        note = Some(format!("This is encoded in H.264: {why}."));
+    }
+    let config = &h264;
+    // A plugin's encoder (role `video.h264-encoder`) in the hardware encoder's place,
+    // when one is on and its program takes this card and stream. The app does not know
+    // which cards a plugin is for: the program says, and one that refuses or stops
+    // leaves the stream to the hardware encoder.
+    if let Some((index, _)) = &plan.hardware
+        && let Some((part, mut spec)) = crate::plugins::encoder_program("video.h264-encoder")
+    {
+        spec.priority = gpu_priority(gpu);
+        match ProgramEncoder::new(&device, config, &spec) {
+            Ok(mut encoder) => {
+                crate::plugins::part_fine(&part);
+                let (device, luid, card) = (gpu.device.clone(), gpu.adapter_luid, gpu.adapter_name.clone());
+                let (config, index) = (*config, *index);
+                encoder.fallback = Some(Box::new(move |why: &str| {
+                    crate::plugins::encoder_stopped(&part, why);
+                    let device = EncoderDevice {
+                        device: &device,
+                        adapter_luid: luid,
+                        adapter_name: &card,
+                    };
+                    match HwEncoder::new(&device, &config, index) {
+                        Ok(encoder) => Ok(encoder.into()),
+                        Err(_) => SwEncoder::new(&device, &config).map(Into::into),
+                    }
+                }));
+                return Ok((encoder.into(), note));
+            }
+            Err(e) => crate::plugins::part_problem(&part, &format!("It did not encode a {}×{} stream: {e:#}", config.width, config.height)),
+        }
+    }
     if let Some((index, name)) = plan.hardware {
         match HwEncoder::new(&device, config, index) {
             Ok(encoder) => return Ok((encoder.into(), note)),
@@ -645,6 +728,54 @@ fn open_encoder(
     }
 }
 
+/// The capture method a person chose: DXGI (Desktop Duplication, which draws nothing on
+/// the screen) or WGC (Windows Graphics Capture).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureMethod {
+    #[default]
+    Dxgi,
+    Wgc,
+}
+
+/// How a screen or a window is captured: what is shared in a call has one choice
+/// (Settings › Voice and Video › Video, `tracks`), and each of the Studio's sources its
+/// own (`scene::Layer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CaptureChoice {
+    pub method: CaptureMethod,
+    /// WGC only: Windows' yellow border is wanted. Not wanted, Windows is asked to leave
+    /// it out, which Windows 11 does and Windows 10 cannot.
+    pub outline: bool,
+}
+
+impl CaptureChoice {
+    pub fn options(self, fps: u32) -> CaptureOptions {
+        CaptureOptions {
+            fps,
+            method: match self.method {
+                CaptureMethod::Dxgi => Method::Dxgi,
+                CaptureMethod::Wgc => Method::Wgc,
+            },
+            outline: self.outline,
+        }
+    }
+}
+
+/// How far ahead of other programs' work on the card the app has put its own, as an
+/// encoder's program is told.
+fn gpu_priority(gpu: &Gpu) -> &'static str {
+    if gpu.priority.starts_with("class realtime") {
+        "realtime"
+    } else if gpu.priority.starts_with("class high") {
+        "high"
+    } else {
+        "off"
+    }
+}
+
+/// A share's capture, by the method chosen for calls.
 fn open_capture(gpu: &Gpu, source: VideoSource, fps: u32) -> Result<Capture> {
     let target = match source {
         VideoSource::Display(index) => Target::Monitor(index),
@@ -653,7 +784,7 @@ fn open_capture(gpu: &Gpu, source: VideoSource, fps: u32) -> Result<Capture> {
             bail!("only a monitor or a window is captured")
         }
     };
-    Capture::open(gpu, target, CaptureOptions { fps })
+    Capture::open(gpu, target, crate::tracks::share_capture().options(fps))
 }
 
 /// The main picture: captured, from a camera, or from an external source.
@@ -829,7 +960,7 @@ impl Parts {
                 bitrate_kbps: ((self.bitrate_kbps as f64 * share * rate) as u32).clamp(600, 8000),
                 profile: Tuning::default().profile,
                 keyframe_interval_s: 10,
-                tuning: Tuning::default(),
+                tuning: Tuning::live(),
             };
             let (encoder, _) = open_encoder(&self.gpu, &config, self.plan.clone())?;
             let interval = TICKS_PER_SEC / fps as i64;
@@ -881,11 +1012,16 @@ fn pump(
     let mut have_picture = matches!(p.main, Main::Scene(_));
     let mut fresh: Option<SystemTime> = None;
     let mut last_pickup = SystemTime::now();
+    // When the last picture that was not a repeat went to the encoder.
+    let mut last_fresh = clock.now();
     let mut lost = false;
 
     // The Studio's program: encoded only while something takes it, with a preview apart.
     let hooks = settings.program.as_ref();
     let mut taken = hooks.is_none();
+    // What a shared channel is encoded as now, and when that was last asked about.
+    let mut codec = settings.tuning.codec;
+    let mut codec_asked = 0i64;
     let mut retuned = hooks.map_or(0, |h| h.retune.load(Ordering::Relaxed));
     // Counts the drawings of the canvas, and which of them the program's converter holds.
     let mut drawn: u64 = 0;
@@ -910,6 +1046,18 @@ fn pump(
             key_small = true;
         }
 
+        if let Some(asked) = &settings.codec
+            && now >= codec_asked + TICKS_PER_SEC
+        {
+            codec_asked = now;
+            let wanted = asked();
+            if wanted != codec {
+                codec = wanted;
+                p.retune(p.bitrate_kbps, settings.keyframe_interval_s, Tuning { codec, ..settings.tuning })?;
+                in_flight.clear();
+                last_submit = now - interval;
+            }
+        }
         if let Some(h) = hooks {
             let wanted = (h.taken)();
             if wanted && !taken {
@@ -1028,11 +1176,35 @@ fn pump(
         }
 
         // New pictures go to the encoder at once, capped a little above the frame rate.
-        // An unchanged screen repeats its last picture so the stream keeps a steady rate.
+        // The Studio's program, while it is sent to a service, repeats its last picture
+        // whenever no new one came, at the full rate: a service wants a steady one. A
+        // share does not owe anyone a rate, nor does the program while it is only
+        // recorded or looked at (a recording keeps each picture's own time),
+        // and encoding costs the card the same whether a picture changed or not (20% of
+        // its encoder for 1080p60 either way, 2% at four a second), so a share repeats
+        // a picture only once none has come for three intervals (a film at 24 pictures a
+        // second is sent as 24, not padded to 60); then at the full rate for half a
+        // second, in which the encoder sharpens what it sent in a hurry; and after that
+        // four times a second, enough to tell a viewer the stream is alive. A keyframe
+        // asked for (someone joined) does not wait. A capture that hands over pictures
+        // nothing changed in (Windows Graphics Capture) compares them itself, so those
+        // do not count as new here either.
         if taken && have_picture && p.encoder.wants_input() {
             let new_frame_ok = fresh.is_some() && now >= last_submit + interval * 9 / 10;
-            let repeat_due = now >= last_submit + interval;
+            let since_fresh = now - last_fresh;
+            let repeat_due = if hooks.as_ref().is_some_and(|h| (h.steady)()) || key {
+                now >= last_submit + interval
+            } else if since_fresh < interval * 3 {
+                false
+            } else if since_fresh < STILL_AFTER {
+                now >= last_submit + interval
+            } else {
+                now >= last_submit + interval.max(STILL_REPEAT)
+            };
             if new_frame_ok || repeat_due {
+                if fresh.is_some() {
+                    last_fresh = now;
+                }
                 if std::mem::take(&mut key) {
                     p.encoder.force_keyframe();
                 }
@@ -1130,6 +1302,16 @@ fn pump(
             let wait = wake_at - clock.now();
             if wait > 0 {
                 thread::sleep(ticks_to_duration(wait));
+            } else if let Main::Capture(capture) = &p.main {
+                // A still screen, between two repeats: a picture is overdue and there is
+                // none to send. Waits for the screen to change, a few milliseconds at a
+                // time, so the first new picture goes out as soon as it would have.
+                capture.wait(Duration::from_millis(4));
+            } else {
+                // A still scene, between two repeats (it is recorded or looked at, not
+                // sent to a service): its sources are asked again in a moment, not at
+                // once, which kept a processor core busy asking.
+                thread::sleep(Duration::from_millis(2));
             }
             continue;
         }

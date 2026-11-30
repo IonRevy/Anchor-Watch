@@ -33,9 +33,17 @@ pub struct Manifest {
     #[serde(default)]
     pub controller: Vec<ControllerPart>,
     #[serde(default)]
+    pub encoder: Vec<EncoderPart>,
+    /// Decoders: a program for each, as an encoder has (`crate::decoder` has what is
+    /// said to one).
+    #[serde(default)]
+    pub decoder: Vec<EncoderPart>,
+    #[serde(default)]
     pub automation: Vec<AutomationPart>,
     #[serde(default)]
     pub source: Vec<SourcePart>,
+    #[serde(default)]
+    pub game: Vec<GamePart>,
     /// The program that checks the dependencies, for each platform it is built for.
     #[serde(default)]
     pub check: BTreeMap<String, String>,
@@ -54,6 +62,10 @@ pub struct About {
     pub api: u32,
     pub author: String,
     pub description: String,
+    /// Where the plugin's maker has it for download (an https link): what someone who
+    /// lacks it is pointed to. Not asked for yet; it will be.
+    #[serde(default)]
+    pub page: Option<String>,
     /// The plugin's own settings (`[[plugin.setting]]`): one value each for the whole
     /// plugin, set in its window only. A filter's settings are the filter's.
     #[serde(default)]
@@ -279,6 +291,25 @@ pub struct SharePart {
     pub setting: Vec<Setting>,
 }
 
+/// An encoder: a native program that encodes the pictures the app lends it, in place of
+/// the system's own encoder (`crate::encoder` has what is said to it). It exists only on
+/// the systems it has a program for.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EncoderPart {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub about: Option<String>,
+    /// Where the app uses it (`[[encoder.role]]`).
+    #[serde(default)]
+    pub role: Vec<Role>,
+    /// The program for each platform it is built for.
+    pub program: BTreeMap<String, String>,
+    #[serde(default)]
+    pub setting: Vec<Setting>,
+}
+
 /// A controller maker: a native program that makes game controllers on this PC as the app
 /// asks for them (`crate::controller` has what is said to it). It exists only on the
 /// systems it has a program for.
@@ -296,6 +327,38 @@ pub struct ControllerPart {
     pub program: BTreeMap<String, String>,
     #[serde(default)]
     pub setting: Vec<Setting>,
+}
+
+/// A game: a page of the plugin's own (HTML, scripts, styles and pictures under `games/`)
+/// that the people of a call play or work in together. The app shows it in a frame that
+/// can reach nothing but the app's few messages, and carries its packets between the
+/// people in it; what the page does with them is the plugin's business.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GamePart {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub about: Option<String>,
+    /// Where the app uses it (`[[game.role]]`).
+    #[serde(default)]
+    pub role: Vec<Role>,
+    /// The page, an `.html` file under `games/`.
+    pub page: String,
+    /// Its glyph on its card, an `.svg` file under `games/`, made safe as a widget's are.
+    #[serde(default)]
+    pub glyph: Option<String>,
+    /// How many people can be in it at once, the host included (1 to 64; 16 unless said).
+    #[serde(default)]
+    pub most: Option<u32>,
+    #[serde(default)]
+    pub setting: Vec<Setting>,
+}
+
+impl GamePart {
+    pub fn most(&self) -> u32 {
+        self.most.unwrap_or(16)
+    }
 }
 
 /// An automation: a WebAssembly module that is told what happens on the stream (with the
@@ -452,7 +515,7 @@ pub struct RoleSpec {
 }
 
 /// Every role this app offers. The app knows these places, never a plugin.
-pub const ROLES: [RoleSpec; 10] = [
+pub const ROLES: [RoleSpec; 14] = [
     // A filter in the Studio's Effects window for a video source, drawn on the canvas.
     RoleSpec { name: "studio.video-filter", kind: "effect", sources: &["camera", "display", "window", "external"] },
     // A filter in the Studio's Effects window for an audio source, run on its sound.
@@ -471,6 +534,20 @@ pub const ROLES: [RoleSpec; 10] = [
     RoleSpec { name: "studio.audio-source", kind: "share", sources: &[] },
     // In a game share: the controllers the people playing are on the host's PC.
     RoleSpec { name: "game.controller", kind: "controller", sources: &[] },
+    // In the game share window's Games tab: a game of the plugin's own that the people of
+    // the call open together.
+    RoleSpec { name: "game.app", kind: "game", sources: &[] },
+    // Wherever the app encodes H.264 on a graphics card (a share in a call, a game share,
+    // the Studio's stream, recording and preview): in place of the system's encoder for
+    // that card, when the part's program takes the card.
+    RoleSpec { name: "video.h264-encoder", kind: "encoder", sources: &[] },
+    // HEVC for the Studio's recordings, which the app has no encoder of its own for:
+    // offered as a recording's codec while such a part is on and can work here.
+    RoleSpec { name: "video.hevc-encoder", kind: "encoder", sources: &[] },
+    // HEVC that comes in (a share in a call, a clip in a chat), decoded on a graphics
+    // card: the player the app's page has shows none. Without such a part on, a share is
+    // asked for in H.264 and an HEVC clip is only saved.
+    RoleSpec { name: "video.hevc-decoder", kind: "decoder", sources: &[] },
     // Beside the Studio while it is open or a stream is sent: told what happens on the
     // stream, and able to ask for what its permissions allow.
     RoleSpec { name: "studio.automation", kind: "automation", sources: &[] },
@@ -630,6 +707,22 @@ impl Manifest {
             settings: &c.setting,
             roles: &c.role,
         });
+        let encoders = self.encoder.iter().map(|e| PartRef {
+            id: &e.id,
+            name: &e.name,
+            about: e.about.as_deref(),
+            kind: "encoder",
+            settings: &e.setting,
+            roles: &e.role,
+        });
+        let decoders = self.decoder.iter().map(|e| PartRef {
+            id: &e.id,
+            name: &e.name,
+            about: e.about.as_deref(),
+            kind: "decoder",
+            settings: &e.setting,
+            roles: &e.role,
+        });
         let automations = self.automation.iter().map(|a| PartRef {
             id: &a.id,
             name: &a.name,
@@ -646,7 +739,15 @@ impl Manifest {
             settings: &s.setting,
             roles: &s.role,
         });
-        effects.chain(suppressors).chain(widgets).chain(shares).chain(controllers).chain(automations).chain(sources).collect()
+        let games = self.game.iter().map(|g| PartRef {
+            id: &g.id,
+            name: &g.name,
+            about: g.about.as_deref(),
+            kind: "game",
+            settings: &g.setting,
+            roles: &g.role,
+        });
+        effects.chain(suppressors).chain(widgets).chain(shares).chain(controllers).chain(encoders).chain(decoders).chain(automations).chain(sources).chain(games).collect()
     }
 
     /// What a widget's layout may refer to: the widget's settings, and the grants of the
@@ -673,6 +774,7 @@ impl Manifest {
             .filter(|e| e.helper.as_ref().is_some_and(|h| !h.contains_key(platform)))
             .map(|e| e.id.as_str())
             .chain(self.controller.iter().filter(|c| !c.program.contains_key(platform)).map(|c| c.id.as_str()))
+            .chain(self.encoder.iter().chain(&self.decoder).filter(|e| !e.program.contains_key(platform)).map(|e| e.id.as_str()))
             .chain(self.source.iter().filter(|s| !s.helper.contains_key(platform)).map(|s| s.id.as_str()))
             .collect();
         self.parts().into_iter().filter(|p| !missing.contains(p.id)).collect()
@@ -702,6 +804,11 @@ impl Manifest {
             if text.trim().is_empty() {
                 bail!("it has no {what}");
             }
+        }
+        if let Some(page) = &p.page
+            && (!page.starts_with("https://") || page.len() < 12 || page.len() > 300 || page.contains(char::is_whitespace))
+        {
+            bail!("its download page is {page:?}, which is not an https link");
         }
         let mut credited = HashSet::new();
         for c in &p.credit {
@@ -786,8 +893,35 @@ impl Manifest {
             }
             native = true;
         }
+        for e in self.encoder.iter().chain(&self.decoder) {
+            if e.program.is_empty() {
+                bail!("{} names no program", e.id);
+            }
+            for (platform, path) in &e.program {
+                native_path(platform, path)?;
+            }
+            native = true;
+        }
         for s in &self.suppressor {
             check_path(&s.module)?;
+        }
+        for g in &self.game {
+            check_path(&g.page)?;
+            if !g.page.starts_with("games/") || !g.page.ends_with(".html") {
+                bail!("{}'s page {} is not an .html file under games/", g.id, g.page);
+            }
+            if let Some(glyph) = &g.glyph {
+                check_path(glyph)?;
+                if !glyph.starts_with("games/") || !glyph.ends_with(".svg") {
+                    bail!("{}'s glyph {glyph} is not an .svg file under games/", g.id);
+                }
+            }
+            if g.most.is_some_and(|m| !(1..=64).contains(&m)) {
+                bail!("{} takes 1 to 64 people at most", g.id);
+            }
+            if !g.setting.is_empty() {
+                bail!("{}: a game has no settings of the app's yet; its page keeps its own", g.id);
+            }
         }
         for a in &self.automation {
             check_path(&a.module)?;
@@ -925,7 +1059,7 @@ impl Manifest {
             native = true;
         }
         if native && !self.permissions.native_code {
-            bail!("it runs programs of its own (a helper, a controller maker or a check) but does not ask for native_code");
+            bail!("it runs programs of its own (a helper, a controller maker, an encoder, a decoder or a check) but does not ask for native_code");
         }
         let mut deps = HashSet::new();
         for d in &self.dependency {
@@ -1184,6 +1318,73 @@ page = "https://www.nvidia.com/x"
 label = "For RTX 20"
 url = "https://download.nvidia.com/a.exe"
 "#;
+
+    #[test]
+    fn an_encoder_reads_and_needs_a_program_and_leave_to_run_it() {
+        let text = r#"
+[plugin]
+id = "enc"
+name = "Enc"
+version = "1.0.0"
+api = 1
+author = "Someone"
+description = "An encoder."
+
+[[encoder]]
+id = "h264"
+name = "Card H.264"
+
+[[encoder.role]]
+name = "video.h264-encoder"
+
+[encoder.program]
+windows-x64 = "native/windows-x64/enc.exe"
+
+[permissions]
+native_code = true
+"#;
+        let m = Manifest::parse(text).unwrap();
+        let parts = m.parts();
+        assert_eq!((parts[0].kind, parts[0].id, parts[0].roles[0].name.as_str()), ("encoder", "h264", "video.h264-encoder"));
+        assert_eq!(m.parts_on("windows-x64").len(), 1);
+        assert!(m.parts_on("macos-arm64").is_empty());
+        let refused = |text: String| Manifest::parse(&text).unwrap_err().to_string();
+        assert!(refused(text.replace("native_code = true", "native_code = false")).contains("native_code"));
+        assert!(refused(text.replace("video.h264-encoder", "game.controller")).contains("is for a controller part"));
+        assert!(refused(text.replace("windows-x64 = \"native/windows-x64/enc.exe\"", "")).contains("names no program"));
+    }
+
+    #[test]
+    fn a_game_reads_and_its_page_is_under_games() {
+        let text = r#"
+[plugin]
+id = "castaway"
+name = "Castaway"
+version = "0.1.0"
+api = 1
+author = "A"
+description = "Games."
+
+[[game]]
+id = "board"
+name = "Board"
+page = "games/board/index.html"
+glyph = "games/board/icon.svg"
+most = 8
+
+[[game.role]]
+name = "game.app"
+"#;
+        let m = Manifest::parse(text).unwrap();
+        let parts = m.parts();
+        assert_eq!((parts[0].kind, parts[0].id, parts[0].roles[0].name.as_str()), ("game", "board", "game.app"));
+        assert_eq!(m.game[0].most(), 8);
+        let refused = |t: String| format!("{:#}", Manifest::parse(&t).unwrap_err());
+        assert!(refused(text.replace("games/board/index.html", "ui/index.html")).contains("under games/"));
+        assert!(refused(text.replace("games/board/icon.svg", "games/board/icon.png")).contains("under games/"));
+        assert!(refused(text.replace("most = 8", "most = 0")).contains("1 to 64"));
+        assert!(refused(text.replace("game.app", "chat.widget")).contains("is for a widget part"));
+    }
 
     #[test]
     fn a_controller_maker_reads_and_needs_a_program_and_leave_to_run_it() {

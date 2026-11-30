@@ -3,7 +3,7 @@
 // fixed sets. The app draws it with its own controls in the user's theme; the plugin never
 // draws. What changes comes from the plugin's module as state, read through bindings.
 
-export type Kind = 'row' | 'column' | 'stack' | 'text' | 'picture' | 'glyph' | 'button' | 'timeline' | 'list' | 'draw' | 'spacer';
+export type Kind = 'row' | 'column' | 'stack' | 'text' | 'picture' | 'glyph' | 'button' | 'timeline' | 'list' | 'draw' | 'spacer' | 'dot';
 export type Tone = 'text' | 'subtle' | 'muted' | 'love' | 'gold' | 'rose' | 'foam' | 'iris';
 export type Size = 'small' | 'normal' | 'large';
 
@@ -58,6 +58,10 @@ export interface Head {
   empty?: string;
   /** A row of the layout's elements drawn in the tab, after the text. */
   tab?: string;
+  /** A row of the layout's controls drawn on the top line of the whole widget, before the button that makes it smaller. The app's own widgets only. */
+  tools?: string;
+  /** A binding: a bubble in the icon's place, left of the title, lit and blinking while it holds and unlit while not ("live"). The app's own widgets only. */
+  live?: string;
 }
 
 export interface Layout {
@@ -85,6 +89,16 @@ export interface Scope {
   grants: Record<string, boolean>;
   place: Place;
   item?: unknown;
+  /** When each of the state's fields was last told (ms since 1970), by its name: a timeline
+   *  moves on from when its position was told, the same number as before or not. */
+  told?: Record<string, number>;
+}
+
+/** When the field a binding reads was last told; undefined when the scope does not say. */
+export function toldAt(scope: Scope, binding: string | undefined): number | undefined {
+  if (!binding) return undefined;
+  const name = binding.slice(1, -1).replace(/^!/, '').split('.')[0];
+  return scope.told?.[name];
 }
 
 /** The value a name reads (`title`, `next.title`, `setting.queue`, `grant.seek`, `place.studio`, `item.title`). */

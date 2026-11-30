@@ -52,6 +52,42 @@
   let current = $state(ALL_TABS.find((t) => t.id === tab)?.parts?.[0][0] ?? tab);
   const parent = $derived(TABS.find((t) => t.id === current || t.parts?.some(([id]) => id === current))?.id);
 
+  // Privacy: debug mode (`debuglog.rs`). On, everything the app says is kept in
+  // debug.log in its data folder; turning it on restarts the app.
+  let debugOn = $state(false);
+  let debugBusy = $state(false);
+  /** There is a log to show: the folder beside the bug opens it in File Explorer. */
+  let debugLog = $state(false);
+  if (isTauri()) {
+    void invoke<boolean>('debug_mode').then((on) => (debugOn = on));
+    void invoke<boolean>('debug_log_kept').then((kept) => (debugLog = kept));
+  }
+
+  function showDebugLog() {
+    if (!isTauri()) return;
+    void invoke('show_debug_log').catch((e) => app.say(e instanceof Error ? e.message : String(e)));
+  }
+
+  async function toggleDebug() {
+    if (debugBusy) return;
+    const on = !debugOn;
+    if (!isTauri()) {
+      debugOn = on;
+      return;
+    }
+    debugBusy = true;
+    try {
+      await invoke('set_debug_mode', { on });
+      debugOn = on;
+      // Turning it on restarts the app: the button stays as it is until then.
+      if (on) app.say('Restarting in debug mode…');
+      else debugBusy = false;
+    } catch (e) {
+      app.say(e instanceof Error ? e.message : String(e));
+      debugBusy = false;
+    }
+  }
+
   // Profile
   let name = $state(app.me?.name ?? '');
 
@@ -235,6 +271,14 @@
           {/each}
         {/if}
         <div class="resets"><ResetOptions /></div>
+        <div class="debugrow">
+          <button class="debug" class:on={debugOn} disabled={debugBusy} aria-label={debugOn ? 'Turn debug mode off' : 'Turn debug mode on (restarts the app)'} aria-pressed={debugOn} onclick={toggleDebug}>
+            <Icon name={debugOn ? 'debug-off' : 'debug'} size={28} />
+          </button>
+          {#if debugLog}
+            <button class="debug" aria-label="Show the debug log in its folder" onclick={showDebugLog}><Icon name="folder" size={28} /></button>
+          {/if}
+        </div>
       {:else if current === 'theme'}
         <ThemePage />
       {:else if current === 'hotkeys'}
@@ -484,6 +528,29 @@
     gap: var(--gap);
     width: min(100%, 620px);
     align-self: center;
+  }
+  /* Debug mode: only its glyph, in the middle under everything else on the page. */
+  .debugrow {
+    align-self: center;
+    flex: none;
+    display: flex;
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .debug {
+    display: grid;
+    place-items: center;
+    padding: 6px;
+    border: none;
+    background: none;
+    color: var(--c-subtle);
+    cursor: pointer;
+  }
+  .debug:hover {
+    color: var(--c-text);
+  }
+  .debug.on {
+    color: var(--c-love);
   }
   .about a {
     color: var(--c-foam);

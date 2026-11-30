@@ -14,10 +14,12 @@
   // keeps it. How tall all this is goes to the chat (`shares.layerHeight`), so its oldest
   // message can come out from under it.
   import { tick } from 'svelte';
+  import GameAppWidget from './GameAppWidget.svelte';
   import GameShareWidget from './GameShareWidget.svelte';
   import TunnelWidget from './TunnelWidget.svelte';
   import WidgetView from './WidgetView.svelte';
   import { app } from '../../lib/app.svelte';
+  import { GAME_APP_WIDGET, gameApps } from '../../lib/gameApps.svelte';
   import { GAME_WIDGET, gameShare } from '../../lib/gameShare.svelte';
   import { plugins } from '../../lib/plugins.svelte';
   import { shares, type Session } from '../../lib/plugin-share.svelte';
@@ -68,6 +70,12 @@
     ...(gameShare.mine && app.me ? [{ host: app.me.id, share: gameShare.mine }] : []),
     ...Object.entries(gameShare.theirs).map(([host, share]) => ({ host, share })),
   ]);
+
+  // Plugins' games in the call: this PC's own first, then the one it is in, then the rest.
+  const appSmall = $derived(shares.isSmall(GAME_APP_WIDGET));
+  const apps = $derived(
+    Object.values(gameApps.games).sort((a, b) => Number(b.host === app.me?.id) - Number(a.host === app.me?.id) || Number(b.host === gameApps.inside) - Number(a.host === gameApps.inside)),
+  );
 
   const shown = $derived(shares.chat);
   const keys = $derived(shown.map((s) => shares.slotOf(s)));
@@ -170,22 +178,28 @@
   <div class="slot" role="listitem"><GameShareWidget host={g.host} share={g.share} /></div>
 {/snippet}
 
+{#snippet appBox(g: (typeof apps)[number])}
+  <div class="slot" role="listitem"><GameAppWidget game={g} /></div>
+{/snippet}
+
 {#snippet tunnelBox()}
   <div class="slot" role="listitem"><TunnelWidget /></div>
 {/snippet}
 
-{#if shown.length || games.length || tunnelShown}
+{#if shown.length || games.length || apps.length || tunnelShown}
   <div class="layer" bind:this={box} style:--widget-room={room ? `${room}px` : undefined}>
-    {#if tabs.length || (gameSmall && games.length) || (tunnelSmall && tunnelShown)}
+    {#if tabs.length || (gameSmall && games.length) || (appSmall && apps.length) || (tunnelSmall && tunnelShown)}
       <div class="tabs" role="list" aria-label="Smaller widgets" bind:this={tabsBox}>
         {#if gameSmall}{#each games as g (g.host)}{@render game(g)}{/each}{/if}
+        {#if appSmall}{#each apps as g (g.host)}{@render appBox(g)}{/each}{/if}
         {#if tunnelSmall && tunnelShown}{@render tunnelBox()}{/if}
         {#each tabs as s (shares.slotOf(s))}{@render slot(s, tabs.length > 1)}{/each}
       </div>
     {/if}
-    {#if wide.length || (!gameSmall && games.length) || (!tunnelSmall && tunnelShown)}
+    {#if wide.length || (!gameSmall && games.length) || (!appSmall && apps.length) || (!tunnelSmall && tunnelShown)}
       <div class="row" role="list" aria-label="Widgets">
         {#if !gameSmall}{#each games as g (g.host)}{@render game(g)}{/each}{/if}
+        {#if !appSmall}{#each apps as g (g.host)}{@render appBox(g)}{/each}{/if}
         {#if !tunnelSmall && tunnelShown}{@render tunnelBox()}{/if}
         {#each wide as s (shares.slotOf(s))}{@render slot(s, wide.length > 1)}{/each}
       </div>

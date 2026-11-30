@@ -18,6 +18,8 @@ use anyhow::{Context, Result, bail};
 pub mod archive;
 pub mod check;
 pub mod controller;
+pub mod decoder;
+pub mod encoder;
 pub mod helper;
 pub mod layout;
 pub mod list;
@@ -126,7 +128,10 @@ impl Plugin {
         named.extend(manifest.automation.iter().map(|a| a.module.as_str()));
         named.extend(manifest.source.iter().filter_map(|s| s.helper.get(platform)).map(String::as_str));
         named.extend(manifest.widget.iter().map(|w| w.layout.as_str()));
+        named.extend(manifest.game.iter().map(|g| g.page.as_str()));
+        named.extend(manifest.game.iter().filter_map(|g| g.glyph.as_deref()));
         named.extend(manifest.controller.iter().filter_map(|c| c.program.get(platform)).map(String::as_str));
+        named.extend(manifest.encoder.iter().chain(&manifest.decoder).filter_map(|e| e.program.get(platform)).map(String::as_str));
         named.extend(manifest.check.get(platform).map(String::as_str));
         for name in named {
             if !files.has(name) {
@@ -138,6 +143,14 @@ impl Plugin {
         for w in &manifest.widget {
             if let Err(e) = read_widget(&files, &manifest, w) {
                 return Err(refuse(head, format!("{}: {e:#}", w.layout)));
+            }
+        }
+        // Each game's glyph is one the app can draw.
+        for g in &manifest.game {
+            if let Some(path) = &g.glyph
+                && let Err(e) = files.read(path).and_then(|bytes| layout::glyph(&bytes))
+            {
+                return Err(refuse(head, format!("the glyph {path}: {e:#}")));
             }
         }
         if !manifest.plugin.credit.is_empty() && !files.has(NOTICES) {
@@ -159,6 +172,12 @@ impl Plugin {
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
         check_path(name)?;
         Files::open(&self.path, &self.kind)?.read(name)
+    }
+
+    /// A game part's glyph, made safe as a widget's are; None when it has none.
+    pub fn game_glyph(&self, part: &str) -> Result<Option<String>> {
+        let g = self.manifest.game.iter().find(|g| g.id == part).with_context(|| format!("{part} is not a game part"))?;
+        g.glyph.as_ref().map(|path| layout::glyph(&self.read(path)?)).transpose()
     }
 
     /// A widget part, ready to draw: its layout, its glyphs made safe, its pictures.

@@ -9,33 +9,41 @@ import type { PlaybackControl, PlaybackView } from './group';
 import { SERVICE_NAME, services, type ServiceId } from './streamServices.svelte';
 
 export type RateMode = 'cbr' | 'vbr' | 'quality';
-export type Speed = 'default' | 'speed' | 'balanced' | 'quality';
 export type Scale = 'fastest' | 'balanced' | 'sharpest';
 export type RecordMode = 'continuous' | 'cached';
 export type Profile = 'baseline' | 'main' | 'high';
+/** What a recording's pictures are encoded as; a stream's are always H.264. */
+export type VideoCodec = 'h264' | 'hevc';
 
 /** How streaming, or a recording, is encoded. */
 export interface Encode {
   audioKbps: number;
   encoder: EncoderChoice;
+  /** A recording's only. HEVC is made by a plugin's encoder (role `video.hevc-encoder`). */
+  codec: VideoCodec;
   rateControl: RateMode;
   bitrateKbps: number;
   peakKbps: number;
   /** Constant quality, 1 to 100. */
   quality: number;
   keyframeS: number;
-  speed: Speed;
+  /** The quality preset, 1 (P1, fastest) to 7 (P7, best pictures). */
+  preset: number;
   profile: Profile;
-  /** Only 0 is taken: see `B_FRAMES`. */
-  bFrames: number;
+  /** Each picture is looked over once before it is encoded. Only an encoder that has such a pass makes it (the NVENC plugin). */
+  twoPass: boolean;
 }
 
-/**
- * How many B-frames an encode can ask for. Only none: a B-frame is decoded after a
- * picture that is shown after it, and nothing after the encoder (the outputs, the
- * recording, the preview) carries those two times apart yet.
- */
-export const B_FRAMES = [0];
+/** The quality presets, fastest first, as NVIDIA numbers them. */
+export const PRESETS: [number, string][] = [
+  [1, 'P1 · fastest'],
+  [2, 'P2 · faster'],
+  [3, 'P3 · fast'],
+  [4, 'P4 · medium'],
+  [5, 'P5 · slow'],
+  [6, 'P6 · slower'],
+  [7, 'P7 · slowest, best pictures'],
+];
 
 export type TargetKind = 'twitch' | 'youtube' | 'kick' | 'custom';
 
@@ -201,14 +209,15 @@ function encode(change: Partial<Encode> = {}): Encode {
   return {
     audioKbps: 160,
     encoder: { kind: 'automatic' },
+    codec: 'h264',
     rateControl: 'cbr',
     bitrateKbps: 6000,
     peakKbps: 9000,
     quality: 70,
     keyframeS: 2,
-    speed: 'default',
+    preset: 4,
     profile: 'high',
-    bFrames: 0,
+    twoPass: false,
     ...change,
   };
 }
@@ -218,7 +227,7 @@ export function defaultStudioConfig(): StudioConfig {
     targets: defaultTargets(),
     canvas: { width: 1920, height: 1080, fps: 60, scale: 'fastest' },
     stream: encode(),
-    record: { mode: 'continuous', encode: encode({ rateControl: 'quality', quality: 80, bitrateKbps: 12000, peakKbps: 18000, audioKbps: 192, speed: 'quality' }), cacheMinutes: 5 },
+    record: { mode: 'continuous', encode: encode({ rateControl: 'quality', quality: 80, bitrateKbps: 12000, peakKbps: 18000, audioKbps: 192, preset: 7 }), cacheMinutes: 5 },
     streamTrack: 0,
     recordTracks: [true, false, false, false, false, false],
     previewScenes: true,

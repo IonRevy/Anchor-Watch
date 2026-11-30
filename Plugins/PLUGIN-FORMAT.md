@@ -29,6 +29,8 @@ The plugins planned so far:
 | `Ripple` | `ripple` | `widget` (one layout), `share` (one WebAssembly module), `local_app` | Ripple as an audio share in calls and a Studio source, with a widget over the chat (and as a Studio layer) showing the song, its cover and waveform, and controls for the people the host allows. See its [README](Ripple/README.md) |
 | `Chat Bot` | `chat-bot` | `automation` (one WebAssembly module), a list of commands, `stream_events`, `chat_send`, `studio_control` | Commands and key words in the stream's chat on Twitch, YouTube and Kick: each shows or hides a source, turns an effect on or off, switches scene, mutes a sound, or answers in chat as the streamer. See its [README](Chat%20Bot/README.md) |
 | `Studio Elements` | `studio-elements` | `source` (seven, one helper), `stream_events` | Things for the stream's canvas that follow the chat: a sub goal, a goal for bits, Kicks or Super Chats, a hype meter, a chat panel, an emote wall, confetti and hearts. See its [README](Studio%20Elements/README.md) |
+| `NVENC` | `nvenc` | `encoder` (one program, also its check) | H.264 on an NVIDIA card through NVIDIA's own encoder interface, in place of Windows' encoder, for shares, game shares and the Studio. See its [README](NVENC/README.md) |
+| `Castaway` | `castaway` | `game` (two pages) | Games for the people of a call, in the game share window's Games tab: a whiteboard everyone draws, writes and puts pictures on at once, and chess for two or four. See its [README](Castaway/README.md) |
 | `Surf` | `surf` | `widget` (two, one layout), `share` (one per browser, WebAssembly), `local_app`, a native bridge that is also its check | A browser tab (Chrome or Firefox) as an audio share in calls and a Studio source: only that tab's sound, through the Surf for Anchor Watch extension (a folder for each browser), with a widget over the chat (and as a Studio layer, showing only what plays) and controls for the people the host allows. See its [README](Surf/README.md) |
 
 ## What the user sees
@@ -56,6 +58,7 @@ plugin.toml            required, at the top, never inside a folder
 THIRD-PARTY-NOTICES.txt  required when it credits anything: their license texts
 LICENSE                the plugin's own license (not read by the app)
 icon.svg               optional, reserved for Settings
+games/                 game pages: their .html, scripts, .wasm modules, styles, glyphs, pictures and fonts
 video/*.wgsl           shaders for video effects
 audio/*.wasm           code for audio parts
 native/<platform>/     programs (helpers, the check), one folder for each system
@@ -163,6 +166,7 @@ The app refuses a `plugin.toml` with a table or a field it does not know, rather
 | `api` | yes | The version of this format the plugin is written for: `1`. The app loads only plugins of its own version; there is no compatibility with older versions. |
 | `author` | yes | Who made it. |
 | `description` | yes | One or two sentences for Settings: what it adds and what it costs. |
+| `page` | not yet | Where the plugin can be downloaded: an `https` link to its maker's page for it. Someone who lacks a plugin that a person they are with is using is shown this link, to fetch the plugin themselves. It will be required: for now a plugin without one can only be had from that person directly, which is a stopgap (the app's `plugin_exchange`). |
 
 and, under it, the plugin's own settings (`[[plugin.setting]]`, below) and its credits (`[[plugin.credit]]`, next).
 
@@ -234,6 +238,8 @@ its roles (`[[<kind>.role]]`, at least one, below) and its settings (`[[<kind>.s
 | `widget` | runs | A dashboard: a layout the plugin describes and the app draws in its theme, over the chat or as a Studio layer |
 | `share` | runs (Windows) | A program's sound shared as the app shares any program's, with details and controls a WebAssembly module makes, sent as the plugin's own packets |
 | `controller` | runs (Windows) | A native program of the plugin's own that makes game controllers on this PC, for the people playing in a game share |
+| `encoder` | runs (Windows) | A native program of the plugin's own that encodes the pictures of a stream, in place of the system's encoder |
+| `game` | runs | A page of the plugin's own that the people of a call open together: a game, a board to work on. The app shows it in a closed frame and carries its packets |
 
 A part the app cannot run yet is shown in the plugin's window (with its settings and a note) and not offered anywhere.
 
@@ -251,6 +257,10 @@ A part does not say what it is for in words the app has to understand; it names 
 | `voice.shared-audio` | `share` | The call's share picker, Audio tab: a card of its own, first, in place of its program's card, sharing the program's sound as the call's shared audio track, with the share's details and controls beside it | none |
 | `studio.audio-source` | `share` | Add Source › Audio: the program's sound, under the part's name, in place of the program's own entry | none |
 | `game.controller` | `controller` | A game share that asks for Xbox or PlayStation controllers: each person the host switches on is a controller the part's program makes on the host's PC. The first such part that is on and can work here is the one used | none |
+| `game.app` | `game` | The game share window's **Games** tab: a card for each game. Starting one opens it for the host, and everyone in the call whose app has the same plugin on can join it from the call's widget | none |
+| `video.hevc-decoder` | `decoder` | HEVC (H.265) that comes in: a share in a call, a clip in a chat. The app's own player shows none, so the part's program decodes it on a graphics card. The first such part that is on and can work here is used; without one a share is asked for in H.264 | none |
+| `video.hevc-encoder` | `encoder` | A Studio recording made in HEVC (H.265), which the app has no encoder of its own for. Settings › Studio › Output offers HEVC as a recording's codec while such a part is on and can work here; the first one is used. A program that will not take the stream leaves the recording to H.264; one that stops halfway ends it | none |
+| `video.h264-encoder` | `encoder` | Wherever the app encodes H.264 on a graphics card: a screen or window share in a call, a game share, the Studio's stream, recording and preview. The part's program encodes in place of the system's hardware encoder on the cards it takes. The first such part that is on and can work here is the one used | none |
 | `studio.video-source` | `source` | Add Source › Elements: a picture the part's helper draws, as a layer of a scene, drawn anew for whatever size the layer is given. It can be added more than once | none |
 | `studio.automation` | `automation` | Beside the Studio, while it is open or a stream is sent: the part's module is told what happens on the stream and may ask for what the plugin's permissions allow | none |
 
@@ -747,7 +757,7 @@ Every element has `id` (a-z, 0-9, `_`, `-`), `kind`, and may have `in`, `when` (
 | `picture` | `source` (`{binding}` naming a picture the module sent, or `ui/<file>.png/.jpg`), `size`, `shape` (square, wide), `round` (none, small, middle, full), `border` | The picture covering its box; an empty box until there is one |
 | `glyph` | `glyph` (`ui/<file>.svg`), `size`, `tone` | The glyph in the tone |
 | `button` | `glyph` and/or `text`, `look` (button: the theme's button; glyph: just the glyph), `border`, `tone`, `size`, `action`, `value`, `enabled` | A button; one with only a glyph needs a `label` |
-| `timeline` | `at`, `length` (ms), `moving`, `wave`, `track`, `elapsed`, `total`, `action`, `enabled` | The time, a track (or the waveform, played part in foam) and the length. While `moving` holds it moves on by itself from the last `at`. Dragging it or the arrow keys (5 s) send `action` with the time in ms. `track`, `elapsed` and `total` are bindings that show the track, the time where it is and the length only while they hold (each always shows without its field); with no track, the two times sit side by side (`1:02 / 3:45`), and a timeline that shows nothing takes no room |
+| `timeline` | `at`, `length` (ms), `moving`, `wave`, `track`, `elapsed`, `total`, `action`, `enabled` | The time, a track (or the waveform, played part in foam) and the length. While `moving` holds it moves on by itself from the last `at`, counting from when the module last set that field: setting it again to the same number (0 at the start of the next song) starts the count again. Dragging it or the arrow keys (5 s) send `action` with the time in ms. `track`, `elapsed` and `total` are bindings that show the track, the time where it is and the length only while they hold (each always shows without its field); with no track, the two times sit side by side (`1:02 / 3:45`), and a timeline that shows nothing takes no room |
 | `list` | `items` (a state list), `value`, `pick`, `reorder`, `enabled`, `gap` | One row each: its one child is the row, which reads the row's own values as `{item.<name>}`. A click sends `pick` with the row's `value`; dragging rows sends `reorder` with every row's `value` in the new order. The app shows 20 rows and, when there are more, an arrow under them that shows them all; a widget is never taller than the panel it floats over, so a long list scrolls inside it |
 | `draw` | `name`, `height` (theme steps 1 to 40) | A custom element the module draws (below) |
 | `spacer` | | Room, with `grow` |
@@ -1046,11 +1056,173 @@ A controller's state is in the layout web browsers call standard, the same for e
 
 The app decides everything else: who plays, which kind each controller is (the kind the host chose, or with pass-through the kind the person holds), whether everyone is one controller, and that a controller is at rest while the game is not in front.
 
+## The `encoder` part
+
+An encoder: a native program that turns the pictures of a stream into H.264, in place of the system's hardware encoder. The app knows what it asks for (a size, a rate, a bit rate) and what comes back; what does the encoding (a card maker's own interface) is the program's business. It exists for the same reason a helper does: such an interface is a maker's own, and the app carries none of them.
+
+```toml
+[[encoder]]
+id = "h264"
+name = "NVENC H.264"
+
+[[encoder.role]]
+name = "video.h264-encoder"
+
+[encoder.program]
+windows-x64 = "native/windows-x64/nvenc.exe"
+
+[permissions]
+native_code = true
+```
+
+The part exists on the systems it has a program for. The program is started as a check is (no arguments, no console, in the folder it was unpacked to, its standard error to the app's log), and greeted the same way: `hello`, answered with `ready` or `unavailable` within 5 seconds, so one program can be both the part and the plugin's check.
+
+**One program runs for each stream.** The app starts one whenever it would start the system's hardware encoder (the user's choice of encoder being a hardware one, or Automatic finding one), and tells it `quit` when the stream ends. The app has no list of which cards a plugin is for: the program is told the card and says whether it takes it.
+
+After `hello`, in the check's framing:
+
+| From the app | Fields | Meaning |
+|---|---|---|
+| `open` | `codec`, `adapter`, `width`, `height`, `fps`, `kbps`, `rate`, `peak_kbps`, `quality`, `speed`, `least_delay`, `two_pass`, `references`, `profile`, `keyframe_every`, `priority`, `pictures` | The stream. Answered `opened`, or `failed` with a `reason` within 5 seconds |
+| `picture` | `n`, `slot`, `time`, `key` | The picture in `slot` is ready: picture `n` (counted from 1), of time `time`, to be a keyframe if `key` |
+| `quit` | | The stream ends and the program with it |
+
+| From the program | Fields | Meaning |
+|---|---|---|
+| `opened` | | It encodes this stream |
+| `failed` | `reason` | It does not take this card or stream, or cannot go on. At any time; the stream is over for it then |
+| `encoded` | `n`, `time`, `key`, `bytes` | Picture `n`, encoded: whether it came out a keyframe, and how many bytes it is. **Those bytes follow the message as they are**, with no framing of their own, and the next message follows them |
+
+What `open` says:
+
+- `codec`: `h264` or `hevc`. A part is asked only for what its role says it encodes (`video.h264-encoder`, `video.hevc-encoder`); one program can serve two parts, one for each. HEVC is Main profile: 8 bits, 4:2:0, with VPS, SPS and PPS before every keyframe.
+- `adapter`: the graphics card the pictures are on, as in `hello`. A stream's card is not always the one `hello` named.
+- `width`, `height` (even), `fps` (pictures a second at most; fewer come when the screen is still) and `kbps`.
+- `rate`: `constant`, `variable` (up to `peak_kbps`) or `quality` (`quality`, 1 the smallest to 100).
+- `speed`: 0 the fastest to 100 the best pictures; left out, the encoder's own choice. The Studio's seven quality presets, P1 to P7, are 0, 16, 33, 50, 66, 83 and 100.
+- `least_delay`: true for a stream watched as it is made (a share, a preview), which also asks for speed 0: the least delay comes before how the pictures look. Left out, false.
+- `two_pass`: true when each picture is to be looked over once before it is encoded (the Studio's two-pass mode). An encoder with no such pass encodes as it would without. Left out, false.
+- `references`: how many earlier pictures a picture may be made from; left out, the encoder's choice.
+- `profile`: `baseline`, `main` or `high`.
+- `keyframe_every`: a keyframe every this many pictures, and whenever `key` asks for one.
+- `priority`: `off`, `high` or `realtime`: how far ahead of other programs' work on the card the app puts its own. The program does the same with its work, or a running game delays its pictures.
+- `pictures`: the shared pictures, as handles already in the program's process, which it closes when it has opened them.
+
+What must come back is H.264 as Annex-B, one access unit a picture, in the order the pictures were sent and each one once: no B-frames, nothing held back. A keyframe carries the stream's parameter sets. The colors are BT.709 in limited range, and the stream should say so.
+
+### Sharing pictures
+
+- **Windows**: each picture is a Direct3D 11 NV12 texture of the stream's size on the stream's card, shareable by NT handle (`D3D11_RESOURCE_MISC_SHARED_NTHANDLE`) with a keyed mutex (`D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX`), always locked with key 0. The app writes a picture under the lock, then sends `picture`; the program takes the lock, copies the picture to one of its own, and gives the lock back at once. A slot is the app's to write again when the program has answered `encoded` for it, so the program may fall behind by as many pictures as there are slots and no more: the app then leaves pictures out rather than queue them.
+- macOS and Linux are still to be built, as for helpers.
+
+### When it does not work
+
+- A program that answers `failed` to `open` (not its card, the card's limit of encodes at once reached) leaves that stream to the system's encoder. The reason is shown in the plugin's window.
+- A program that stops, or says `failed`, mid-stream: the system's encoder takes over where it left off, starting with a keyframe, and no encoder program is started for a minute.
+
+To try one without the app: `cargo run --release -p aw-encode --example encode_cost -- 1920 1080 60 10 live moving 4000 program=<path>` encodes made-up pictures through the program and prints what came back; `AW_ENCODER_PROGRAM=<path> cargo test -p aw-decode` decodes what it makes and checks the colors.
+
+## The `decoder` part
+
+A decoder is a native program too, declared as an encoder is (`[[decoder]]` with `id`, `name`, `about`, `[[decoder.role]]` and `[decoder.program]`, and `native_code` among the permissions). It decodes a kind of video the app's own player does not show, into pictures the app lends it on the graphics card. Its one role so far is `video.hevc-decoder`.
+
+It is greeted as a check and an encoder are (`hello`, answered `ready` or `unavailable`), so one program can be a plugin's check, its encoders and its decoder; `ready` lists the parts it can do here by their ids. One program runs for each stream. After the greeting the app says:
+
+| Message | Fields | What it means |
+|---|---|---|
+| `open_decoder` | `codec`, `adapter`, `width`, `height`, `priority`, `pictures` | The stream. `codec` is `hevc`. `pictures` are shared NV12 pictures of that size, each with a lock, as handles in the program's process (two at least). Answered `opened`, or `failed` with a `reason`, within 5 seconds |
+| `packet` | `n`, `time`, `bytes` | One encoded picture: its `bytes` bytes (Annex B, parameter sets before every keyframe) follow the message as they are |
+| `quit` | none | The stream ends, and the program with it |
+
+and the program answers a `packet` with:
+
+| Message | Fields | What it means |
+|---|---|---|
+| `decoded` | `n`, `time`, `slot` | A picture came out and is in the lent picture `slot`, put there under its lock. `time` is the time of the packet it came from. Pictures come in the order they are shown |
+| `took` | `n`, `pictures` | Everything packet `n` gave has been said: the app does not wait for more |
+| `failed` | `reason` | The stream is over (it changed size, the card was lost) |
+
+The lent pictures are used in turn, so a picture is good until as many more have come as pictures were lent, less one: the app reads each one as it is told of it. A stream that changes size is opened again by the app with pictures of the new size.
+
+
+## The `game` part
+
+A game is **a page of the plugin's own that the people of a call are in together**: a board game, a whiteboard, anything several people look at and change at once. It is the one kind of part that draws itself, because what a game looks like is the game. The app gives it a frame to draw in, says who is there, and carries its packets between them; it never reads what they say.
+
+```toml
+[[game]]
+id = "chess"
+name = "Chess"
+about = "Chess for two or four, with clocks."
+page = "games/chess/index.html"    # an .html file under games/
+glyph = "games/chess/icon.svg"     # optional: its card's glyph, made safe and colored as a widget's
+most = 16                          # optional: people in it at once, the host included (1 to 64; 16 unless said)
+
+[[game.role]]
+name = "game.app"
+```
+
+A game needs no permission: its page can do less than any other code a plugin carries.
+
+**Where it shows.** The game share window has a **Games** tab beside Applications, Remote desktop and Controls only, with a card for every game of the plugins that are on. Starting one makes its starter the **host** and opens the game over the middle of the app's window (it can be put away and brought back; the page keeps running). The call gets a widget for it (the app's own, like the game share's): what is played, who is in it, and **Join** for everyone whose app has the same plugin on in the same version. Someone without it is told which plugin it takes. The game ends when its host ends it or leaves the call; a person is in one game at a time.
+
+**What the page is.** An ordinary web page: HTML, scripts, styles, pictures and fonts, all from the plugin's `games/` folder (any file under it, by a path relative to the page). The app shows it in a frame that is shut off from everything else:
+
+- It has an origin of its own and no storage: no cookies, no `localStorage`, nothing of the app's page.
+- It loads nothing from anywhere but `games/` (and `blob:` and `data:` pictures and sound it makes itself): no network, no other page, no inline scripts. Scripts are files (`<script src>`); inline styles are allowed.
+- It may run WebAssembly (a `.wasm` file under `games/`) and workers, which can do no more than the page can. The frame's origin is one of its own, so a worker cannot be started from a file's address: the page reads the script with `fetch` (which reaches `games/` and nothing else) and starts the worker from a `blob:` of it. Workers get no shared memory, so a module built for threads does not run: use a single-threaded build.
+- It cannot leave its page, open a window or download a file. A file chooser (`<input type="file">`) and pasting work; dropping files on it does not (the app takes drops itself).
+- The app's own commands are out of its reach.
+
+So a game cannot open files, the network or other programs any more than a shader can. What it has is the app's messages.
+
+### The page's messages
+
+The page and the app talk with `postMessage`: the page to `window.parent`, the app to the page's window. Every message is an object with `aw` naming it. A page takes messages only from `window.parent`.
+
+| From the page | Fields | Meaning |
+|---|---|---|
+| `ready` | `api` (1) | The page has loaded and listens. The app answers `hello`. Sent once |
+| `send` | `data` (a string or an `ArrayBuffer`, up to 8 MB), `to` (a person's id; left out: everyone else in the game) | A packet for the same page on the others' PCs |
+| `status` | `text` (up to 80 characters) | One line about the game as it stands ("Blitz 3+2 · White to move"), shown on the game's top line and in its widget on this PC |
+| `store` | `value` (anything JSON holds, up to 64 KB as text) | Kept on this PC for this game and handed back in the next `hello`: what the user chose (a color scheme), not the game |
+| `files` | `id` | Asks which files this game keeps on this PC. The app answers `kept` with `files` |
+| `write` | `id`, `name`, `data` (an `ArrayBuffer`, up to 256 MB) | Keeps a file on this PC under that name, in place of one of the same name: a saved board, a campaign. Answered with `kept` and `files` |
+| `read` | `id`, `name` | Asks for a kept file. Answered with `kept` and `data` |
+| `remove` | `id`, `name` | Deletes a kept file. Answered with `kept` and `files` |
+
+| From the app | Fields | Meaning |
+|---|---|---|
+| `hello` | `api`, `me` (`{id, name}`), `host` (the host's id), `players` (`[{id, name}]`, the host first, then as they joined), `theme` (`{dark, vars}`), `fonts` (the names of the fonts on this PC), `store` (what `store` kept, or `null`) | Who and where the page is. Once, after `ready` |
+| `players` | `players` | Someone joined or left. Sent to everyone in the game |
+| `packet` | `from` (a person's id), `data` | A packet another person's page sent |
+| `theme` | `theme` | The user changed the app's theme |
+| `drop` | `files` (`[{name, data}]`, `data` an `ArrayBuffer`, up to 20 files of 64 MB at most), `x`, `y` (where on the page, in its pixels) | The user dropped files on the game. A page hears of no drop by itself (the app takes every drop on its window), so the app hands on the ones that land on the frame. Nothing else on the PC is read |
+| `kept` | `id` (the asking message's), and `files` (`[{name, size, at}]`, the newest first; `at` in milliseconds since 1970), `data` (an `ArrayBuffer`) or `error` (why it could not be done, in words) | The answer to `files`, `write`, `read` and `remove` |
+
+- **People** are named by the app's own ids, which are the same on every PC. `me.id === host` on the host's PC. A name is what this PC calls that person.
+- **Packets** go straight from one person's PC to another's, on the call's own connections (never through a server), in order and without loss between any two people. A packet sent to everyone is sent to each, so two people's packets can reach a third in either order: a game that needs one order for everyone sends through its host. The app takes a packet only from someone in the game, keeps a page to 8 MB a packet and 64 MB waiting for any one person (more is dropped), and cuts large ones up on the way; the page never sees that.
+- **Kept files** are a game's own, on this PC only: `game-files/<plugin id>/<game id>/<name>.awsave` in the app's data folder. A page names a file and never sees a path. A name is letters, digits, spaces, `-` and `_`, up to 60 characters. One game keeps 200 files and 1 GB at most. They stay when the plugin is updated or removed; Delete All Data deletes them.
+- **Joining late**: the app only says who is there. Bringing a newcomer up to date is the game's work: the host's page sees `players` grow and sends that person what they need.
+- **The theme**: `vars` holds the app's colors and shapes by their CSS names (`--c-base`, `--c-surface`, `--c-overlay`, `--c-text`, `--c-subtle`, `--c-muted`, `--c-love`, `--c-gold`, `--c-rose`, `--c-foam`, `--c-iris`, `--c-hl-low`, `--c-hl-med`, `--c-hl-high`, `--border`, `--border-w`, `--r-sm`, `--r-md`, `--r-lg`, `--step`, `--btn-gap`, `--gap`, `--fs-sm`, `--fs-lg`, `--font`), and `dark` says whether it is a dark theme.
+- **The app's look is the look of a game's controls.** Everything of a game that is a control (a bar, a button, a panel, a menu, a list, a field) is drawn as the app draws its own: the theme's corners (`--r-sm` for a button or a row, `--r-md` for a box), its spacing (`--step`, `--btn-gap`, `--gap`), its font and its two sizes, and no sizes or corners of the game's own. `Plugins/Castaway/plugin/games/shared/base.css` has the app's pieces ready (`.btn`, `.field`, `.panel`, `.floating`, `.menu` and `.menu-row`, `.glyph-btn`, `.segmented`, `.switch`, dropdowns, sliders, scroll bars). The web view's own right-click menu never shows in a game: a page shows a menu of its own, drawn as the app's, or none. What the game itself looks like (a board, a canvas) is its own.
+
+`Plugins/Castaway/plugin/games/shared/aw.js` is a small script that does the talking (`aw.on('hello', ...)`, `aw.on('drop', ...)`, `aw.send(data, to)`, `aw.status(text)`, `aw.store(value)`, and `aw.files()`, `aw.write(name, bytes)`, `aw.read(name)`, `aw.remove(name)` as promises) and puts the theme's variables on the page; another plugin may copy it.
+
+### What the app checks
+
+- The page and everything it loads come from `games/` of a plugin that is on; the frame can be on no other address.
+- A packet reaches a page only from someone the host's app says is in the game, for the game that is running, and only on a PC that joined it.
+- Joining takes the same plugin in the same version, so two people's pages always speak the same packets.
+
+To try a page without the app, serve `Plugins/Castaway` from a local web server and open its `harness.html` in a browser: it stands in for the app, shows up to four copies of a game side by side and passes their packets between them.
+
 ## Where plugins live
 
 - **Installed**: `%APPDATA%\Anchor Watch\plugins\<id>.awp`, through Add a plugin. Removing one deletes the file, its unpacked programs, and what was kept for it.
-- **Developing**: in a debug build, `AW_PLUGIN_DEV` names one or more plugin folders (`plugin/` with its files), separated by `;`. They are read when the app starts and win over an installed copy with the same id; a change to one shows after a restart, and its check runs again because its fingerprint changed. They cannot be removed from the app.
+- **Developing**: developer mode reads a plugin from where it is made instead of copying it into the app. The bug at the top right of Settings › System › Plugins asks for the plugin's `.awp` (where your build leaves it); the app remembers the file and reads it at every start. Such a plugin has a bug at the left of its bar and a reload under its settings glyph: after a new build, reload reads the file again, so the change shows without adding the plugin again or restarting (what ran of the plugin starts afresh, and its check runs again because its fingerprint changed). It wins over an installed copy with the same id. Its window has "Remove from developer mode", which leaves the file as it is. In a debug build, `AW_PLUGIN_DEV` names folders of plugin files (separated by `;`) for the run; those reload the same way but are not removed from the app.
 - **Programs**: unpacked to `%LOCALAPPDATA%\Anchor Watch\plugins\<id>\<fingerprint>\`, with compiled WebAssembly modules in its `compiled\`.
+- **Games**: what a game's page asked to keep (`store`) is in the page's storage, by part (`aw.games.store`); its kept files are in `game-files/` in the data folder (`gamepages.rs`).
 - **What is kept**, in the settings database, all by id so it survives an update: whether each is on (`plugins.on`), its own settings (`plugins.settings`), its parts' starting values (`plugins.parts`) and texts (`plugins.texts`), the rows of its lists (`plugins.lists`) and its last check (`plugins.checks`). Each use's own values are kept with the use: a filter's in the Studio's scenes (see `How they are stored`).
 
 ## Later
@@ -1068,6 +1240,10 @@ The app decides everything else: who plays, which kind each controller is (the k
 
 Built (2026-11-16): reading `.awp` files and folders and checking the rules (`crates/aw-plugin`); Settings › System › Plugins with the glyph, the bubble, the plugin's window, Add and Remove; dependency checks and what they stop; the plugin's own settings and its parts', stored apart; credits at the bottom of the plugin's window; roles, and where each plugin is used; shader effects on the Studio canvas with `prev`; helper effects on the Studio canvas on Windows (`aw-plugin`'s `helper`, `aw-canvas`'s `canvas/helper.rs` and `d3d11.rs`, `plugins.rs`); WebAssembly suppressors on the voice microphone (`public/plugins/suppressor.js`, `microphone.ts`) and on Studio audio sources (`crates/aw-wasm`, `aw-mixer`'s `plugin.rs`). Since 2026-11-17: widgets (`aw-plugin`'s `layout.rs`, `components/widget/`, `lib/widget/`), shares with their packets, grants and link (`lib/plugin-share.svelte.ts`, the plugin channel in `rtc.ts`, `plugins.rs`), and widgets as Studio layers (`SourceRef::Widget`, `pipeline/scene.rs`).
  Since 2026-11-19: sources drawn by a helper (`SourceRef::Helper`, `pipeline/scene.rs`, the canvas's `premultiplied` and `set_see_through`), the `color` setting and a part's texts, the stream's events and totals told to helpers (`services.rs`, `aw-services`' `totals.rs`); automations (`aw-plugin`'s `list.rs`, `aw-wasm`'s `automation.rs`, the app's `automation.rs`), their three permissions, declared lists and their rows in the plugin's window (`components/settings/PluginRows.svelte`), and Studio changes asked for by a module (`studioState.svelte.ts`, `act`).
+
+ Since 2026-11-24: encoders (`aw-plugin`'s `encoder.rs`, `aw-encode`'s `program.rs`, `open_encoder` in `pipeline/video.rs`).
+
+ Also 2026-11-24: games (`GamePart`, the role `game.app`, the `awgame` address the pages are served from in `gamepages.rs`, `lib/gameApps.svelte.ts`, the `apps` channel in `rtc.ts`, `components/voice/GameAppView.svelte`).
 
 Not built yet:
 

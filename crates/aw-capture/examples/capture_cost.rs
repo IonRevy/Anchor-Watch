@@ -4,12 +4,12 @@
 //! Prints how many were taken and converted. Run it with the GPU engine counters sampled
 //! for its process alongside.
 //!
-//! `cargo run --release -p aw-capture --example capture_cost -- [seconds] [fps] [outline on|off]`
+//! `cargo run --release -p aw-capture --example capture_cost -- [seconds] [fps] [dxgi|wgc]`
 
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use aw_capture::capture::{Capture, CaptureOptions, Target, set_outline};
+use aw_capture::capture::{Capture, CaptureOptions, Method, Target};
 use aw_capture::gpu::{Gpu, GpuPriority};
 use aw_capture::nv12::{Nv12Converter, ScaleQuality};
 
@@ -17,11 +17,10 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let seconds: u64 = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(30);
     let fps: u32 = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(60);
-    let outline = args.get(3).map(|a| a != "off").unwrap_or(true);
-    set_outline(outline);
+    let method = if args.get(3).is_some_and(|a| a == "wgc") { Method::Wgc } else { Method::Dxgi };
 
     let gpu = Gpu::new(GpuPriority::Realtime)?;
-    let mut capture = Capture::open(&gpu, Target::Monitor(None), CaptureOptions { fps })?;
+    let mut capture = Capture::open(&gpu, Target::Monitor(None), CaptureOptions { fps, method, outline: false })?;
     let mut converter = Nv12Converter::with_quality(
         &gpu,
         capture.width,

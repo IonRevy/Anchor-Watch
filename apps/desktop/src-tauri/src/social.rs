@@ -63,7 +63,7 @@ use aw_turn::Credentials;
 
 use crate::dht::{self, DhtClient};
 use crate::pictures::{self, Picture};
-use crate::settings::{NET_DHT, NET_FILE_LIMIT, NET_RELAY, NET_RELAY_CAP, Settings};
+use crate::settings::{LIVE_INTERNET, NET_DHT, NET_FILE_LIMIT, NET_RELAY, NET_RELAY_CAP, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -71,6 +71,11 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::tunnel::TunnelOffer;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// A call signal passed on through someone: two hops, and the page sends it again anyway.
+const RTC_VIA_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long a call signal waits for the next signal from whom it is for, and how many do.
+const RTC_WAITS: Duration = Duration::from_secs(15);
+const RTC_WAITING_MOST: usize = 8;
 /// Housekeeping runs this often: our record, waiting messages, relays, friend codes.
 const TICK_EVERY: Duration = Duration::from_secs(3);
 /// The one reconnect at launch waits this long, so the node knows its address on the
@@ -320,6 +325,9 @@ pub struct Social {
     /// seconds: one download every ten seconds per person, kept to at both ends.
     downloads_out: Downloads,
     downloads_in: Downloads,
+    /// Files being watched as they come (a video played from a message, before all of
+    /// it is here), by their hashes.
+    watching: Mutex<HashMap<String, Arc<Mutex<Watched>>>>,
     /// What each contact last took of what we show (our presence), and whom it is on its
     /// way to now. What we show is a state, not a message: a contact who missed a change
     /// (the request timed out, or they were out of reach for a moment) is told again once
@@ -344,6 +352,14 @@ pub struct Social {
     outbox: Mutex<Outbox>,
     /// Requests passed on for each contact lately: since when, how many, how many bytes.
     forwarded: Mutex<HashMap<String, (Instant, usize, usize)>>,
+    /// Call signals no way could be found for, by whom they are for: handed over in
+    /// the answer to that person's next signal to us (they reach us; we do not reach them).
+    rtc_waiting: Mutex<HashMap<String, Vec<(Instant, Value)>>>,
+    /// Whom call signals to someone last went through, when not straight to them.
+    rtc_via: Mutex<HashMap<String, String>>,
+    /// When each member last told us they could not watch our stream, so the notice
+    /// shows once per while.
+    no_path_told: Mutex<HashMap<String, Instant>>,
     /// Friends who relay for us: their credentials, and when they were received.
     relays: Mutex<HashMap<String, (Credentials, Instant)>>,
     /// When each relaying friend was last asked for fresh credentials.
@@ -634,6 +650,7 @@ impl Social {
             blob_rooms: Mutex::new(HashMap::new()),
             downloads_out: Downloads::new(),
             downloads_in: Downloads::new(),
+            watching: Mutex::new(HashMap::new()),
             presence_told: Mutex::new(HashMap::new()),
             presence_going: Mutex::new(HashSet::new()),
             notice: Mutex::new(notice),
@@ -644,6 +661,9 @@ impl Social {
             published: Mutex::new(None),
             outbox: Mutex::new(Outbox::load(&dir.join("outbox.json"))),
             forwarded: Mutex::new(HashMap::new()),
+            rtc_waiting: Mutex::new(HashMap::new()),
+            rtc_via: Mutex::new(HashMap::new()),
+            no_path_told: Mutex::new(HashMap::new()),
             relays: Mutex::new(HashMap::new()),
             relay_asked: Mutex::new(HashMap::new()),
             relay_in_use: Mutex::new(None),
@@ -1972,6 +1992,8 @@ impl Social {
             }
             "history" => self.on_history(&peer, &payload),
             "blob" => self.on_blob(&peer, &payload),
+            // A plugin this user has on, asked for by someone they know (`plugin_exchange`).
+            kind @ ("plugin-offer" | "plugin-piece") => crate::plugin_exchange::answer(self, &peer, kind, &payload),
             "rtc" => {
                 // A call signal names the room it is for: only someone who belongs in
                 // that room may send one, and one that names no room is from no one who
@@ -1989,6 +2011,11 @@ impl Social {
                 let _ = self
                     .app
                     .emit("rtc", json!({ "from": peer, "data": payload["data"] }));
+                // What we could not get to them goes back with the answer.
+                Ok(json!({ "rtc": self.rtc_waiting_for(&peer) }))
+            }
+            "no-path" => {
+                self.on_no_path(&peer);
                 Ok(json!({}))
             }
             other => Err(anyhow!("unknown message '{other}'")),
@@ -2687,6 +2714,25 @@ impl Social {
             "card": self.node.card(),
             "nodeToken": self.node.token_for(peer),
         }))
+    }
+
+    /// Where the file with this hash is, if it is here.
+    pub(crate) fn staged_path(&self, hash: &str) -> Option<PathBuf> {
+        self.blob_path(hash)
+    }
+
+    /// Whether `peer` is someone this user knows: a friend, or a member of a group they
+    /// are both in.
+    pub(crate) fn knows(&self, peer: &str) -> bool {
+        let data = self.data.lock().unwrap();
+        let me = self.me.id();
+        !data.blocked.contains(peer) && (data.friends.contains_key(peer) || data.groups.values().any(|g| g.is_member(me) && g.is_member(peer)))
+    }
+
+    /// Asks `to` something and waits for the answer, for the parts of the app that are
+    /// not this file.
+    pub(crate) fn ask(&self, to: &str, payload: &Value) -> Result<Value> {
+        self.request(to, payload)
     }
 
     /// Who may read and write in a room: a group's members, or the two friends. None
@@ -4792,47 +4838,63 @@ impl Social {
         while received < size {
             let at = source % sources.len();
             let from = &sources[at];
-            let reply = if !download || cleared.contains(&at) {
-                self.request(
-                    from,
-                    &json!({ "t": "blob", "room": room, "hash": hash, "offset": received, "len": chat::PIECE }),
-                )
+            // The next few pieces are asked for side by side and written in their order:
+            // one after another, a file came no faster than a piece and its round trips
+            // (Chris measured 800 KB a second between two PCs, 2026-11-25).
+            let replies: Vec<Result<Value>> = if !download || cleared.contains(&at) {
+                let offsets: Vec<u64> = (0..PIECES_AT_ONCE).map(|i| received + i * chat::PIECE).filter(|o| *o < size).collect();
+                std::thread::scope(|s| {
+                    let asked: Vec<_> = offsets
+                        .iter()
+                        .map(|offset| s.spawn(move || self.request(from, &json!({ "t": "blob", "room": room, "hash": hash, "offset": offset, "len": chat::PIECE }))))
+                        .collect();
+                    asked.into_iter().map(|a| a.join().unwrap_or_else(|_| Err(anyhow!("the request stopped")))).collect()
+                })
             } else {
                 match self.downloads_in.begin(from, hash) {
                     Ok(()) => {
                         cleared.insert(at);
                         continue;
                     }
-                    Err(left) => Err(anyhow!("{}", limit::wait_text(left))),
+                    Err(left) => vec![Err(anyhow!("{}", limit::wait_text(left)))],
                 }
             };
-            // Their own count may differ from ours (this app restarted): what they
-            // say is what holds.
-            if let Err(e) = &reply
-                && let Some(left) = limit::wait_from(&format!("{e:#}"))
-            {
-                wait = Some(wait.map_or(left, |w| w.min(left)));
-            }
-            match reply.ok().and_then(|r| base64_decode(r["data"].as_str()?)) {
-                Some(piece) if !piece.is_empty() => {
-                    if received + piece.len() as u64 > size {
-                        bail!("The file arrived damaged.");
-                    }
-                    out.write_all(&piece)?;
-                    hasher.update(&piece);
-                    received += piece.len() as u64;
-                    // A piece that came is a source that works: its misses are forgiven.
-                    misses = 0;
-                    progress(received);
+            for reply in replies {
+                // Their own count may differ from ours (this app restarted): what they
+                // say is what holds.
+                if let Err(e) = &reply
+                    && let Some(left) = limit::wait_from(&format!("{e:#}"))
+                {
+                    wait = Some(wait.map_or(left, |w| w.min(left)));
                 }
-                _ => {
-                    misses += 1;
-                    source += 1;
-                    if misses > sources.len() * 2 {
-                        match wait {
-                            Some(left) => bail!("{}", limit::wait_text(left)),
-                            None => bail!("No one online could send that file."),
+                match reply.ok().and_then(|r| base64_decode(r["data"].as_str()?)) {
+                    Some(piece) if !piece.is_empty() => {
+                        if received + piece.len() as u64 > size {
+                            bail!("The file arrived damaged.");
                         }
+                        out.write_all(&piece)?;
+                        hasher.update(&piece);
+                        received += piece.len() as u64;
+                        // A piece that came is a source that works: its misses are forgiven.
+                        misses = 0;
+                        progress(received);
+                        // A short piece: the ones asked for after it start elsewhere
+                        // than where the file is now.
+                        if piece.len() as u64 != chat::PIECE {
+                            break;
+                        }
+                    }
+                    _ => {
+                        misses += 1;
+                        source += 1;
+                        if misses > sources.len() * 2 {
+                            match wait {
+                                Some(left) => bail!("{}", limit::wait_text(left)),
+                                None => bail!("No one online could send that file."),
+                            }
+                        }
+                        // The pieces after the one that did not come are asked for again.
+                        break;
                     }
                 }
             }
@@ -4855,6 +4917,149 @@ impl Social {
                 .emit("file-progress", json!({ "hash": hash, "received": 0, "size": 0 }));
         }
         whole
+    }
+
+    /// One piece of a file a message carries, from a member online who has it: the piece
+    /// that starts at `offset`.
+    fn fetch_piece(&self, room: &str, hash: &str, size: u64, offset: u64) -> Result<Vec<u8>> {
+        let members = self.room_members(room).ok_or_else(|| anyhow!("no such room"))?;
+        let sources: Vec<String> = members.into_iter().filter(|m| m != self.me.id() && self.node.online(m)).collect();
+        if sources.is_empty() {
+            bail!("No one who has that file is online.");
+        }
+        let download = self.room_carries(room, hash).unwrap_or(true);
+        let mut wait: Option<Duration> = None;
+        // Each member is asked twice at most: one who does not have the file says so at once.
+        for from in sources.iter().chain(sources.iter()) {
+            // Watching a file is a download like saving it: one every ten seconds from
+            // each person, and its pieces are the same download.
+            if download && let Err(left) = self.downloads_in.begin(from, hash) {
+                wait = Some(wait.map_or(left, |w| w.min(left)));
+                continue;
+            }
+            let reply = self.request(from, &json!({ "t": "blob", "room": room, "hash": hash, "offset": offset, "len": chat::PIECE }));
+            if let Err(e) = &reply
+                && let Some(left) = limit::wait_from(&format!("{e:#}"))
+            {
+                wait = Some(wait.map_or(left, |w| w.min(left)));
+            }
+            if let Some(piece) = reply.ok().and_then(|r| base64_decode(r["data"].as_str()?))
+                && !piece.is_empty()
+                && piece.len() as u64 <= chat::PIECE
+                && offset + piece.len() as u64 <= size
+            {
+                return Ok(piece);
+            }
+        }
+        match wait {
+            Some(left) => bail!("{}", limit::wait_text(left)),
+            None => bail!("No one online could send that file."),
+        }
+    }
+
+    /// `len` bytes of a file a message carries, from `start`, for a player that shows it
+    /// as it comes: from the file if it is here, else from its pieces, fetched now if
+    /// they have not been. Fewer bytes come back than asked for when that is more than
+    /// one answer carries. Once every piece is here the file is checked against its hash
+    /// and kept like one that was downloaded.
+    pub fn watch_file(self: &Arc<Self>, room: &str, hash: &str, size: u64, start: u64, len: u64) -> Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        if !chat::is_hash(hash) {
+            bail!("That is not a file.");
+        }
+        let read = |path: &Path, size: u64| -> Result<Vec<u8>> {
+            let mut file = std::fs::File::open(path)?;
+            let mut bytes = vec![0u8; len.min(WATCH_ANSWER).min(size.saturating_sub(start)) as usize];
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut bytes)?;
+            Ok(bytes)
+        };
+        if let Some(path) = self.blob_path(hash) {
+            let size = std::fs::metadata(&path)?.len();
+            return read(&path, size);
+        }
+        if size == 0 || size > self.max_file() || start >= size {
+            bail!("That part of the file is not there.");
+        }
+        let watched = {
+            let mut watching = self.watching.lock().unwrap();
+            match watching.get(hash) {
+                Some(w) => w.clone(),
+                None => {
+                    let path = self.chat.lock().unwrap().blob_dir().join(format!("{hash}.watch"));
+                    if let Some(dir) = path.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
+                    std::fs::File::create(&path)?.set_len(size)?;
+                    let made = Arc::new(Mutex::new(Watched {
+                        path,
+                        size,
+                        have: vec![false; size.div_ceil(chat::PIECE) as usize],
+                    }));
+                    watching.insert(hash.to_string(), made.clone());
+                    made
+                }
+            }
+        };
+        // A piece is fetched with the file's lock let go: whoever reads a part that is
+        // here already does not wait for one that is on its way (a converter reads
+        // while its pieces are fetched ahead of it). Two that want the same missing
+        // piece at once may both fetch it; it is the same piece.
+        if watched.lock().unwrap().size != size {
+            bail!("That file is another size than the message says.");
+        }
+        let end = (start + len.min(WATCH_ANSWER)).min(size);
+        for piece in (start / chat::PIECE)..=((end - 1) / chat::PIECE) {
+            if watched.lock().unwrap().have[piece as usize] {
+                continue;
+            }
+            let bytes = self.fetch_piece(room, hash, size, piece * chat::PIECE)?;
+            // Every piece but the last is a whole one.
+            let whole = (size - piece * chat::PIECE).min(chat::PIECE);
+            if bytes.len() as u64 != whole {
+                bail!("The file arrived damaged.");
+            }
+            let mut w = watched.lock().unwrap();
+            if !w.have[piece as usize] {
+                // Kept under another name once it is whole: then it is read from there.
+                let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&w.path) else {
+                    break;
+                };
+                file.seek(SeekFrom::Start(piece * chat::PIECE))?;
+                file.write_all(&bytes)?;
+                w.have[piece as usize] = true;
+            }
+        }
+        if let Some(path) = self.blob_path(hash) {
+            let size = std::fs::metadata(&path)?.len();
+            return read(&path, size);
+        }
+        let w = watched.lock().unwrap();
+        let bytes = read(&w.path, size)?;
+        if w.have.iter().all(|have| *have) && self.watching.lock().unwrap().remove(hash).is_some() {
+            // All of it is here: it is the file its hash says, or it is thrown away.
+            let mut hasher = crypto::Sha256::new();
+            let mut file = std::fs::File::open(&w.path)?;
+            let mut part = vec![0u8; 1 << 20];
+            loop {
+                let n = file.read(&mut part)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&part[..n]);
+            }
+            drop(file);
+            if hex(&hasher.finish()) == hash {
+                let target = self.chat.lock().unwrap().blob_dir().join(hash);
+                if std::fs::rename(&w.path, &target).is_ok() {
+                    self.chat.lock().unwrap().keep_file(room, hash);
+                }
+            } else {
+                let _ = std::fs::remove_file(&w.path);
+                bail!("The file arrived damaged.");
+            }
+        }
+        Ok(bytes)
     }
 
     /// A contact's profile picture or header, piece by piece like any file (a picture
@@ -5034,10 +5239,152 @@ impl Social {
         Ok(())
     }
 
-    /// Sends voice or tunnel signaling to a member's page.
+    /// Sends voice or tunnel signaling to a member's page: straight to them, else
+    /// through someone we both know who reaches them (as the last signal went, first).
+    /// With no way at all it waits here a short while for their next signal to us, and
+    /// goes back in the answer to that: someone we cannot reach may well reach us.
+    ///
+    /// The page numbers its signals and sends them until the other page says it has
+    /// them, so one that arrives twice, or by two ways, does no harm.
     pub fn rtc(&self, to: &str, data: Value) -> Result<()> {
-        self.request(to, &json!({ "t": "rtc", "data": data }))?;
+        let payload = json!({ "t": "rtc", "data": data });
+        let through = self.rtc_via.lock().unwrap().get(to).cloned();
+        if let Some(through) = &through
+            && self.rtc_through(through, to, &payload)
+        {
+            return Ok(());
+        }
+        match self.request(to, &payload) {
+            Ok(reply) => {
+                self.rtc_via.lock().unwrap().remove(to);
+                self.rtc_handed_back(to, &reply);
+                return Ok(());
+            }
+            Err(e) => eprintln!("social: a call signal to {to} did not go straight: {e:#}"),
+        }
+        // Everyone who could pass it on is asked at once: the first to do so is the way from now on.
+        let found = std::thread::scope(|scope| {
+            let asked: Vec<_> = self
+                .go_betweens(to)
+                .into_iter()
+                .filter(|g| Some(g) != through.as_ref())
+                .map(|g| {
+                    let payload = &payload;
+                    scope.spawn(move || self.rtc_through(&g, to, payload).then_some(g))
+                })
+                .collect();
+            asked.into_iter().filter_map(|a| a.join().ok().flatten()).next()
+        });
+        if let Some(through) = found {
+            self.rtc_via.lock().unwrap().insert(to.to_string(), through);
+            return Ok(());
+        }
+        self.rtc_via.lock().unwrap().remove(to);
+        self.rtc_wait(to, payload["data"].clone());
         Ok(())
+    }
+
+    /// Tells `to`, whose stream we joined but never got a picture from, that we cannot
+    /// watch it: they are the one who can change that. Straight, else through someone
+    /// we both know.
+    pub fn stream_no_path(&self, to: &str) -> Result<()> {
+        let payload = json!({ "t": "no-path" });
+        if self.request(to, &payload).is_ok() {
+            return Ok(());
+        }
+        let keys = self.keys_of(to).ok_or_else(|| anyhow!("not someone we know"))?;
+        for through in self.go_betweens(to) {
+            if self
+                .request_at(to, &keys, Way::Via(through), &payload, false, RTC_VIA_TIMEOUT)
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        bail!("they could not be told")
+    }
+
+    /// A member joined our stream and no connection for it could be made: said here,
+    /// once per member per while, with what would let them in.
+    fn on_no_path(&self, peer: &str) {
+        {
+            let mut told = self.no_path_told.lock().unwrap();
+            let now = Instant::now();
+            told.retain(|_, at| now.duration_since(*at) < NO_PATH_NOTICE_EVERY);
+            if told.contains_key(peer) {
+                return;
+            }
+            told.insert(peer.to_string(), now);
+        }
+        let name = self.names().get(peer).cloned().unwrap_or_else(|| "Someone".into());
+        let open = self.app.state::<Settings>().get::<bool>(LIVE_INTERNET).unwrap_or(false);
+        let _ = self.app.emit("toast", no_path_notice(&name, open));
+    }
+
+    /// Sends a call signal for `to` through `through`. Whether it got there.
+    fn rtc_through(&self, through: &str, to: &str, payload: &Value) -> bool {
+        let Some(keys) = self.keys_of(to) else {
+            return false;
+        };
+        match self.request_at(to, &keys, Way::Via(through.to_string()), payload, false, RTC_VIA_TIMEOUT) {
+            Ok(reply) => {
+                self.rtc_handed_back(to, &reply);
+                true
+            }
+            Err(e) => {
+                eprintln!("social: a call signal to {to} did not go through {through}: {e:#}");
+                false
+            }
+        }
+    }
+
+    /// Keeps a call signal for `to` until their next signal to us. Only the newest from
+    /// each of the page's connections is kept (it repeats what the ones before it said).
+    fn rtc_wait(&self, to: &str, data: Value) {
+        let mut all = self.rtc_waiting.lock().unwrap();
+        let now = Instant::now();
+        all.retain(|_, list| {
+            list.retain(|(at, _)| now.duration_since(*at) < RTC_WAITS);
+            !list.is_empty()
+        });
+        let list = all.entry(to.to_string()).or_default();
+        let same = |d: &Value| d["kind"] == data["kind"] && d["room"] == data["room"] && d["link"] == data["link"] && d["want"] == data["want"];
+        list.retain(|(_, d)| !same(d));
+        if list.len() >= RTC_WAITING_MOST {
+            list.remove(0);
+        }
+        list.push((now, data));
+    }
+
+    /// What waits here for `peer`, to go back in the answer to a signal of theirs.
+    fn rtc_waiting_for(&self, peer: &str) -> Vec<Value> {
+        let now = Instant::now();
+        self.rtc_waiting
+            .lock()
+            .unwrap()
+            .remove(peer)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(at, _)| now.duration_since(*at) < RTC_WAITS)
+            .map(|(_, data)| data)
+            .collect()
+    }
+
+    /// The answer to a signal of ours carried signals of theirs that waited for us:
+    /// they go to the page as any signal from them does.
+    fn rtc_handed_back(&self, from: &str, reply: &Value) {
+        let Some(list) = reply["rtc"].as_array() else {
+            return;
+        };
+        for data in list.iter().take(RTC_WAITING_MOST) {
+            let allowed = data["room"].as_str().is_some_and(|room| {
+                let all = self.data.lock().unwrap();
+                rtc_room_allowed(&all.groups, self.me.id(), from, room)
+            });
+            if allowed {
+                let _ = self.app.emit("rtc", json!({ "from": from, "data": data }));
+            }
+        }
     }
 
     // ---- what the page shows --------------------------------------------------------
@@ -5388,6 +5735,19 @@ fn claim(name: &str) -> bool {
 
 type S<'a> = State<'a, Arc<Social>>;
 
+/// How long before the same member's "cannot watch your stream" is shown again.
+const NO_PATH_NOTICE_EVERY: Duration = Duration::from_secs(120);
+
+/// What the one sharing reads when `name` could not connect to the stream. `open`:
+/// whether "Let friends reach me from other networks" is on here.
+fn no_path_notice(name: &str, open: bool) -> String {
+    if open {
+        format!("{name} cannot watch your stream: no connection could be made between your router and theirs.")
+    } else {
+        format!("{name} cannot watch your stream: screen sharing over the internet is disabled. To enable it, toggle \"Let friends reach me from other networks\" on (Settings, System, Network).")
+    }
+}
+
 fn blocking<T: Send + 'static>(
     app: &AppHandle,
     f: impl FnOnce(Arc<Social>) -> Result<T> + Send + 'static,
@@ -5654,7 +6014,33 @@ pub struct Staged {
     name: String,
     mime: String,
     hash: String,
+    /// For a video: the thumbnail the page made of it and had taken in the same way.
+    #[serde(default)]
+    thumb: Option<StagedThumb>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedThumb {
+    hash: String,
+    width: u32,
+    height: u32,
+    duration_ms: u32,
+}
+
+/// A file being watched as it comes: kept in a file of its full size, whose pieces are
+/// filled in as the player asks for them, in whatever order that is (a player reads the
+/// end of an MP4 first, where its index is, and jumps when the viewer does).
+struct Watched {
+    path: PathBuf,
+    size: u64,
+    have: Vec<bool>,
+}
+
+/// The most of a file one answer to the player carries.
+const WATCH_ANSWER: u64 = 4 * chat::PIECE;
+/// Pieces of a file asked for at once from the member it is downloaded from.
+const PIECES_AT_ONCE: u64 = 4;
 
 fn too_big(size: u64, max_file: u64) -> anyhow::Error {
     anyhow!(
@@ -5688,6 +6074,7 @@ impl Social {
             name,
             size,
             hash,
+            thumb: None,
         })
     }
 
@@ -5704,6 +6091,7 @@ impl Social {
             name,
             size: bytes.len() as u64,
             hash,
+            thumb: None,
         })
     }
 
@@ -5746,6 +6134,73 @@ pub async fn stage_chat_path(app: AppHandle, path: String) -> Result<chat::Attac
         s.attach_path(&path)
     })
     .await
+}
+
+/// The same for a clip in the clip library, by its id: shared in a chat from the clip
+/// browser.
+#[tauri::command]
+pub async fn stage_clip(app: AppHandle, id: i64) -> Result<chat::Attached, String> {
+    let path = crate::clips::clip_file(&app.state::<Settings>(), id)?;
+    blocking(&app, move |s| s.attach_path(&path)).await
+}
+
+/// Answers the page's player, which asks for a video a message carries a part at a time
+/// (`http://clip.localhost/<room in hex>/<hash>/<size>`, with a `Range`): each part is
+/// read from the file if it is here, or fetched from a member who has it. The player
+/// starts as soon as it has the parts it needs, and a jump fetches from there.
+pub fn clip_response(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, StatusCode, header};
+    let refuse = |status: StatusCode, why: String| {
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(why.into_bytes())
+            .unwrap_or_default()
+    };
+    let parts: Vec<&str> = request.uri().path().trim_matches('/').split('/').collect();
+    let asked = match parts.as_slice() {
+        [room, hash, size] => (|| {
+            let room = String::from_utf8(unhex(room)?).ok()?;
+            Some((room, hash.to_string(), size.parse::<u64>().ok().filter(|s| *s > 0)?))
+        })(),
+        _ => None,
+    };
+    let Some((room, hash, size)) = asked else {
+        return refuse(StatusCode::BAD_REQUEST, "That is not a file of a message.".into());
+    };
+    // `bytes=a-b`, or `bytes=a-`: to the end, of which one answer carries the first part.
+    let range = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| {
+        let (from, to) = v.trim().strip_prefix("bytes=")?.split_once('-')?;
+        let from = from.trim().parse::<u64>().ok()?;
+        let to = to.trim().parse::<u64>().ok().map_or(size, |t| t.saturating_add(1)).min(size);
+        (from < to).then_some((from, to))
+    });
+    let (from, to) = range.unwrap_or((0, size));
+    let social = app.state::<Arc<Social>>().inner().clone();
+    match social.watch_file(&room, &hash, size, from, to - from) {
+        Ok(bytes) if !bytes.is_empty() => Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, "video/mp4")
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes {from}-{}/{size}", from + bytes.len() as u64 - 1))
+            .header(header::CONTENT_LENGTH, bytes.len())
+            .header(header::CACHE_CONTROL, "no-store")
+            // The page draws a picture of the video (the thumbnail it sends with one).
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(bytes)
+            .unwrap_or_default(),
+        Ok(_) => refuse(StatusCode::RANGE_NOT_SATISFIABLE, "That part of the file is not there.".into()),
+        Err(e) => refuse(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+/// The bytes a string of hex digits stands for.
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || text.len() > 512 || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
 /// A file taken in for a message is not sent after all (taken off the message, or the
@@ -5807,11 +6262,25 @@ pub async fn send_message(
                             return Err(too_big(size, max_file));
                         }
                         let name = clean_file_name(&f.name);
+                        // A thumbnail is a small file taken in before as well; one
+                        // that is not here, or too big, is left out.
+                        let thumb = f.thumb.and_then(|t| {
+                            let path = Some(t.hash.as_str()).filter(|h| chat::is_hash(h)).and_then(|h| s.chat.lock().unwrap().file_path(h))?;
+                            let size = std::fs::metadata(path).ok()?.len();
+                            (1..=chat::MAX_THUMB).contains(&size).then_some(chat::Thumb {
+                                hash: t.hash,
+                                size,
+                                width: t.width.min(16384),
+                                height: t.height.min(16384),
+                                duration_ms: t.duration_ms,
+                            })
+                        });
                         Ok(chat::Attached {
                             mime: clean_mime(&f.mime, &name),
                             name,
                             size,
                             hash: f.hash,
+                            thumb,
                         })
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -5969,6 +6438,12 @@ pub fn set_header(social: S<'_>, base64: Option<String>) -> Result<(), String> {
 #[tauri::command]
 pub async fn rtc_send(app: AppHandle, to: String, data: Value) -> Result<(), String> {
     blocking(&app, move |s| s.rtc(&to, data)).await
+}
+
+/// Tells the one whose stream could not be connected to that it could not.
+#[tauri::command]
+pub async fn stream_no_path(app: AppHandle, to: String) -> Result<(), String> {
+    blocking(&app, move |s| s.stream_no_path(&to)).await
 }
 
 /// Whether friends are also found through the Mainline DHT.
@@ -6458,6 +6933,7 @@ mod tests {
                     size: 1,
                     mime: "<script>".into(),
                     hash: "a".repeat(64),
+                    thumb: None,
                 }],
             },
             None,

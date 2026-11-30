@@ -46,7 +46,7 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// The folder the log is in: the app's own, or a test copy's (`AW_DATA_DIR`), which then
 /// leaves the user's log alone.
-fn folder() -> Option<PathBuf> {
+pub(crate) fn folder() -> Option<PathBuf> {
     crate::dev_var("AW_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| crate::folders::data().ok())
@@ -326,7 +326,7 @@ fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
 }
 
 /// Windows' version from the registry, for the log ("Windows 10.0 build 19045").
-fn windows_version() -> String {
+pub(crate) fn windows_version() -> String {
     let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let name =
         reg_string(HKEY_LOCAL_MACHINE, key, "ProductName").unwrap_or_else(|| "Windows".into());

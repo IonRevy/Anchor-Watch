@@ -2,7 +2,8 @@
   /** A person's picture (or a colored figure of their own) with the bubble that shows their state. */
   import { avatarUrl, type Person } from '../lib/social';
 
-  let { person, size = 44, bubble = true, speaking = false }: { person: Pick<Person, 'id' | 'name' | 'state' | 'avatar' | 'voice' | 'live'>; size?: number; bubble?: boolean; speaking?: boolean } = $props();
+  /** `silenced`: muted for this user only. Its outline is there all the time, in place of the one that follows their voice. */
+  let { person, size = 44, bubble = true, speaking = false, silenced = false }: { person: Pick<Person, 'id' | 'name' | 'state' | 'avatar' | 'voice' | 'live'>; size?: number; bubble?: boolean; speaking?: boolean; silenced?: boolean } = $props();
 
   let url = $state<string | null>(null);
   $effect(() => {
@@ -31,7 +32,7 @@
   });
 </script>
 
-<span class="avatar" class:speaking style:--size="{size}px">
+<span class="avatar" class:speaking={speaking && !silenced} class:silenced style:--size="{size}px">
   <img src={url ?? fallback} alt="" draggable="false" />
   {#if bubble}
     <span class="bubble {kind}"></span>
@@ -53,6 +54,9 @@
   }
   .avatar.speaking {
     box-shadow: 0 0 0 2px var(--c-foam);
+  }
+  .avatar.silenced {
+    box-shadow: 0 0 0 2px var(--c-love);
   }
   img {
     width: 100%;

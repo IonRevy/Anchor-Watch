@@ -25,6 +25,7 @@ use tauri::State;
 
 use crate::host::HostState;
 use crate::pipeline::audio::{Resolved, TrackControls};
+use crate::pipeline::video::CaptureChoice;
 use crate::settings::Settings;
 
 const PLAYS_KEY: &str = "voice.trackPlays";
@@ -77,36 +78,38 @@ pub fn set_auto_tracks(settings: State<'_, Settings>, on: bool) {
     settings.set(AUTO_KEY, &on);
 }
 
-const OUTLINE_KEY: &str = "video.captureOutline";
+const CAPTURE_KEY: &str = "video.capture";
 
-/// Whether Windows's yellow outline is drawn round a captured screen or window, and
-/// whether going without it means capturing another way, which costs more for a window
-/// (before Windows 11 it does).
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CaptureOutline {
-    pub on: bool,
-    pub other_way: bool,
+/// How a screen or a window shared in a call (a game share too) is captured. The
+/// Studio's sources each have their own choice (`scene::Layer`).
+static SHARE_CAPTURE: Mutex<Option<CaptureChoice>> = Mutex::new(None);
+
+pub fn share_capture() -> CaptureChoice {
+    SHARE_CAPTURE.lock().unwrap().unwrap_or_default()
 }
 
-/// Tells the capture what the settings say, once, as the app starts.
-pub fn apply_capture_outline(settings: &Settings) {
-    aw_capture::capture::set_outline(settings.get::<bool>(OUTLINE_KEY).unwrap_or(true));
+/// Takes in what the settings say, once, as the app starts.
+pub fn init_share_capture(settings: &Settings) {
+    *SHARE_CAPTURE.lock().unwrap() = settings.get::<CaptureChoice>(CAPTURE_KEY);
 }
 
 #[tauri::command]
-pub fn capture_outline(settings: State<'_, Settings>) -> CaptureOutline {
-    CaptureOutline {
-        on: settings.get::<bool>(OUTLINE_KEY).unwrap_or(true),
-        other_way: aw_capture::capture::outline_needs_other_capture(),
-    }
+pub fn share_capture_choice() -> CaptureChoice {
+    share_capture()
 }
 
-/// Takes effect for what is shared or added from now on.
+/// Takes effect for what is shared from now on.
 #[tauri::command]
-pub fn set_capture_outline(settings: State<'_, Settings>, on: bool) {
-    settings.set(OUTLINE_KEY, &on);
-    aw_capture::capture::set_outline(on);
+pub fn set_share_capture(settings: State<'_, Settings>, capture: CaptureChoice) {
+    settings.set(CAPTURE_KEY, &capture);
+    *SHARE_CAPTURE.lock().unwrap() = Some(capture);
+}
+
+/// Whether this Windows can leave the yellow border out of a WGC capture when asked
+/// (Windows 11 can; Windows 10 always draws it).
+#[tauri::command]
+pub fn capture_hides_border() -> bool {
+    aw_capture::capture::graphics_hides_outline()
 }
 
 /// Viewers' players and the frame format take up to 8; six keeps the rail usable.

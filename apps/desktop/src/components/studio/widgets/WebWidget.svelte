@@ -1,25 +1,24 @@
 <script lang="ts">
   /**
    * A web page as one of the Studio's widgets (the Web Widgets plugin): the app's widget
-   * box with the page's name and site on its top line and a button that loads it again,
-   * and under that the room the page is shown in. The page itself is a browser view the
+   * box with one top line (the page's name, a button that loads it again, the button that
+   * makes it smaller) and under that the room the page is shown in, out to the box's edges. The page itself is a browser view the
    * back end lays over that room (`webWidgets`): this follows where the room is, picture
    * by picture, and says so whenever it moved.
    *
    * The view is over everything in the window, so it is out of sight whenever the room is
    * not all there to be seen, or something of the app's must be on top: the widget made
-   * smaller, its panel put away or scrolled so the room is cut off, a window or a menu
-   * open, a widget being dragged.
+   * smaller, its panel scrolled so the room is cut off, a widget being dragged, or anything
+   * else of the page's lying over the room (the preview before it is put away, a window, a
+   * menu): that is asked of the page itself, at the room's middle and corners.
    */
   import { onDestroy } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import WidgetFrame from '../../widget/WidgetFrame.svelte';
-  import { app } from '../../../lib/app.svelte';
   import { iconSvg } from '../../../lib/icons';
-  import { contextMenu } from '../../../lib/menu.svelte';
   import { shares } from '../../../lib/plugin-share.svelte';
   import { smallKey, studioWidgets } from '../../../lib/studioWidgets.svelte';
-  import { hideView, hostOf, reloadView, showView, type ViewPlace, type WebWidget } from '../../../lib/webWidgets.svelte';
+  import { hideView, reloadView, showView, type ViewPlace, type WebWidget } from '../../../lib/webWidgets.svelte';
   import type { Scope, WidgetBundle } from '../../../lib/widget/layout';
 
   let { widget }: { widget: WebWidget } = $props();
@@ -33,25 +32,31 @@
     glyphs: { page: iconSvg('square-arrow-out'), reload: iconSvg('circle-loading') },
     pictures: {},
     layout: {
-      head: { glyph: 'page', tone: 'subtle', title: '{name}', note: '{site}', tab: 'tools' },
+      head: { glyph: 'page', tone: 'subtle', title: '{name}', tools: 'tools', tab: 'tools' },
       mode: [{ id: 'full', root: 'main' }],
       element: [
-        { id: 'main', kind: 'row', justify: 'end' },
-        { id: 'again', kind: 'button', in: 'main', look: 'glyph', glyph: 'reload', label: 'Load the page again', tone: 'subtle', action: 'reload' },
+        // Nothing under the top line is the layout's: the page is laid there.
+        { id: 'main', kind: 'column' },
         { id: 'tools', kind: 'row', align: 'center' },
+        { id: 'again', kind: 'button', in: 'tools', look: 'glyph', glyph: 'reload', label: 'Load the page again', tone: 'subtle', action: 'reload' },
       ],
     },
   };
-  const scope = $derived<Scope>({ state: { name: widget.name, site: hostOf(widget.address) }, settings: {}, grants: {}, place: 'chat' });
+  const scope = $derived<Scope>({ state: { name: widget.name }, settings: {}, grants: {}, place: 'chat' });
 
-  /** Something of the app's has to be on top of where the page would be. */
-  const covered = $derived(!!app.popup || !!contextMenu.current || !!studioWidgets.dragging);
+  /** Whether the room is what the page has on top at a spot: nothing of the app's lies over it there. */
+  function clear(x: number, y: number): boolean {
+    const top = document.elementFromPoint(x, y);
+    return !!top && !!room && (top === room || room.contains(top));
+  }
 
   /** Where the room is, if all of it can be seen; null otherwise. */
   function place(): ViewPlace | null {
-    if (!room || covered || room.closest('[inert]')) return null;
+    if (!room || studioWidgets.dragging || room.closest('[inert]')) return null;
     const r = room.getBoundingClientRect();
     if (r.width < 40 || r.height < 40) return null;
+    const spots: [number, number][] = [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 3, r.top + 3], [r.right - 3, r.top + 3], [r.left + 3, r.bottom - 3], [r.right - 3, r.bottom - 3]];
+    if (!spots.every(([x, y]) => clear(x, y))) return null;
     // Cut off by the panel it scrolls in: a view cannot be cut off, so it waits.
     const panel = room.closest('[data-studio-panel]')?.getBoundingClientRect();
     if (panel && (r.top < panel.top - 1 || r.bottom > panel.bottom + 1 || r.left < panel.left - 1 || r.right > panel.right + 1)) return null;
@@ -80,7 +85,11 @@
   onDestroy(() => void hideView(widget.id).catch(() => {}));
 
   function act(action: string) {
-    if (action === 'reload') void reloadView(widget.id).catch((e) => (failed = String(e)));
+    if (action !== 'reload') return;
+    void reloadView(widget.id).catch((e) => (failed = String(e)));
+    // The button's arrow goes once round, clockwise.
+    const arrow = document.querySelector(`[data-studio-widget="${CSS.escape(`web:${widget.id}`)}"] button[aria-label="Load the page again"] svg`);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) arrow?.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 600, easing: 'ease-in-out' });
   }
 </script>
 
@@ -102,8 +111,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    margin-top: var(--btn-gap);
-    border-radius: var(--r-sm);
+    /* Out to the box's edges at the sides and the bottom. */
+    margin: var(--btn-gap) calc(-1 * var(--pad-1)) calc(-1 * var(--pad-1));
     background: var(--c-base);
     overflow: hidden;
   }

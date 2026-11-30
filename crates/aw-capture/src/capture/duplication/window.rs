@@ -23,7 +23,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::D3D11_BOX;
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -33,8 +33,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOT, GA_ROOTOWNER, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
-    GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+    CURSORINFO, EnumWindows, GA_ROOT, GA_ROOTOWNER, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+    GetCursorInfo, GetCursorPos, GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
     LWA_ALPHA, LWA_COLORKEY, PW_RENDERFULLCONTENT, WINDOWPLACEMENT, WS_CAPTION, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WindowFromPoint,
@@ -159,6 +159,7 @@ impl Windowed {
             bitmap: None,
             first: true,
             blank: false,
+            last: None,
             seat: None,
             refused: None,
             clock: Clock::new(),
@@ -552,6 +553,9 @@ struct Printer {
     first: bool,
     /// It prints black: it is not printed again.
     blank: bool,
+    /// What the print sent out last showed (`Printed`): a print that shows the same is
+    /// not sent again.
+    last: Option<Printed>,
     /// The seat at the desk of the monitor the window is on, and that monitor.
     seat: Option<(Seat, isize)>,
     /// A monitor that could not be duplicated, and when that was found out.
@@ -560,6 +564,40 @@ struct Printer {
     eye: Arc<Eye>,
     shared: Arc<Shared>,
     arrived: Sender<()>,
+}
+
+/// What a print sent out showed: where the window was, its pixels summed up, and the
+/// pointer over it (which is drawn into the picture).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Printed {
+    whole: (i32, i32, i32, i32),
+    shown: (i32, i32, i32, i32),
+    sum: u64,
+    /// Where the pointer is and which it is, while it is over the window.
+    pointer: Option<(i32, i32, isize)>,
+}
+
+/// The pixels of `rows` rows of `width` bytes, `stride` apart, summed up: two prints with
+/// the same sum show the same. Without each pixel's fourth byte, which GDI leaves
+/// meaningless.
+fn sum(pixels: &[u8], stride: usize, width: usize, rows: usize) -> u64 {
+    const KEPT: u64 = 0x00ff_ffff_00ff_ffff;
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    for row in 0..rows {
+        let Some(row) = pixels.get(row * stride..row * stride + width) else {
+            break;
+        };
+        let (pairs, rest) = row.as_chunks::<8>();
+        for pair in pairs {
+            sum = (sum ^ (u64::from_le_bytes(*pair) & KEPT)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        for (i, byte) in rest.iter().enumerate() {
+            if i % 4 != 3 {
+                sum = (sum ^ *byte as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    sum
 }
 
 impl Printer {
@@ -746,8 +784,33 @@ impl Printer {
             (shown.right - shown.left) as u32,
             (shown.bottom - shown.top) as u32,
         );
-        let from = bitmap.pixels()[offset..].as_ptr() as *const c_void;
         let handle = self.window;
+        // A window is printed whether it changed or not. A print that shows what the
+        // last one sent shows (the pointer over it included) is not sent again: whoever
+        // takes the pictures would encode a still window as a moving one. Not while the
+        // newest picture out is one cut out of the screen.
+        let mut point = POINT::default();
+        let mut cursor = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        let pointer = unsafe { GetCursorPos(&mut point).is_ok() && GetCursorInfo(&mut cursor).is_ok() }
+            .then_some((point.x, point.y, if cursor.flags.0 & 1 != 0 { cursor.hCursor.0 as isize } else { 0 }))
+            .filter(|_| inside(point, &shown) && unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) }.0 as isize == handle);
+        let printed = Printed {
+            whole: (whole.left, whole.top, whole.right, whole.bottom),
+            shown: (shown.left, shown.top, shown.right, shown.bottom),
+            sum: sum(&bitmap.pixels()[offset..], stride, size.0 as usize * 4, size.1 as usize),
+            pointer,
+        };
+        if self.last == Some(printed) && !self.eye.cropping.load(Ordering::Relaxed) {
+            let mut sight = self.eye.sight.lock().unwrap();
+            if sight.since == since && began >= since + SETTLE {
+                sight.fresh = true;
+            }
+            return true;
+        }
+        let from = bitmap.pixels()[offset..].as_ptr() as *const c_void;
         let mut out = self.eye.out.lock().unwrap();
         let Ok(index) = out.0.next(size) else {
             return false;
@@ -767,6 +830,7 @@ impl Printer {
         });
         out.0.publish(index, &self.shared, &self.arrived);
         drop(out);
+        self.last = Some(printed);
         self.eye.printed.fetch_add(1, Ordering::Relaxed);
         self.eye.cropping.store(false, Ordering::Relaxed);
         // Printed after the window settled: its picture is as it stands.

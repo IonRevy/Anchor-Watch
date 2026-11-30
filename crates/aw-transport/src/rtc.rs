@@ -33,6 +33,9 @@ pub fn config() -> RtcConfig {
     RtcConfig::new()
         .clear_codecs()
         .enable_h264(true)
+        // HEVC too: a share goes out in it when the one sharing encodes it (a plugin's
+        // encoder) and the one watching can decode it (a plugin's decoder).
+        .enable_h265(true)
         .enable_opus(true, false)
         // The host stamps every frame with its capture time, so the viewer can show how
         // far behind the host's screen it is.
@@ -132,6 +135,11 @@ pub fn choose_h264<'a>(
         fallback.get_or_insert(p.pt());
     }
     fallback
+}
+
+/// The negotiated HEVC payload type, if the other end takes HEVC.
+pub fn choose_h265<'a>(mut params: impl Iterator<Item = &'a PayloadParams>) -> Option<Pt> {
+    params.find(|p| p.spec().codec == Codec::H265).map(|p| p.pt())
 }
 
 pub fn opus_pt<'a>(mut params: impl Iterator<Item = &'a PayloadParams>) -> Option<Pt> {

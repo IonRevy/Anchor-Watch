@@ -21,6 +21,7 @@
   import Segmented from '../Segmented.svelte';
   import Switch from '../Switch.svelte';
   import EncodeFields from './EncodeFields.svelte';
+  import GpuPreference from '../GpuPreference.svelte';
   import TrackPicker from './TrackPicker.svelte';
 
   let { section }: { section: 'connections' | 'canvas' | 'audio' | 'output' } = $props();
@@ -346,9 +347,10 @@
         {#each [1, 2, 5, 10, 15, 30] as m (m)}<option value={m}>{m} minute{m > 1 ? 's' : ''}</option>{/each}
       </select>
       <p class="muted">Determines how large the clip buffer should be</p>
-      <EncodeFields value={config.record.encode} onchange={(v) => setEncode('record', v)} {encoders} />
+      <EncodeFields recording value={config.record.encode} onchange={(v) => setEncode('record', v)} {encoders} />
       <p class="muted">Studio output is encoded once: Recordings use the specified recording settings but will default to follow the active stream output.</p>
     {/if}
+    <GpuPreference />
   {/if}
 {/if}
 

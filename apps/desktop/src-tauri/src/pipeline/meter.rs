@@ -10,6 +10,8 @@ pub const FLOOR_DB: f32 = -100.0;
 pub struct Level {
     pub peak_db: f32,
     pub rms_db: f32,
+    /// The left and the right channel's peak (the same twice for one channel).
+    pub sides_db: [f32; 2],
 }
 
 fn db(amplitude: f32) -> f32 {
@@ -26,6 +28,7 @@ pub struct LevelWindow {
     window: usize,
     frames: usize,
     peak: f32,
+    sides: [f32; 2],
     sum_squares: f64,
 }
 
@@ -36,6 +39,7 @@ impl LevelWindow {
             window,
             frames: 0,
             peak: 0.0,
+            sides: [0.0; 2],
             sum_squares: 0.0,
         }
     }
@@ -43,19 +47,25 @@ impl LevelWindow {
     pub fn push(&mut self, samples: &[f32]) -> Vec<Level> {
         let mut out = Vec::new();
         for frame in samples.chunks_exact(self.channels) {
-            for &s in frame {
+            for (i, &s) in frame.iter().enumerate() {
                 self.peak = self.peak.max(s.abs());
+                if i < 2 {
+                    self.sides[i] = self.sides[i].max(s.abs());
+                }
                 self.sum_squares += s as f64 * s as f64;
             }
             self.frames += 1;
             if self.frames == self.window {
                 let rms = (self.sum_squares / (self.window * self.channels) as f64).sqrt() as f32;
+                let right = if self.channels > 1 { self.sides[1] } else { self.sides[0] };
                 out.push(Level {
                     peak_db: db(self.peak),
                     rms_db: db(rms),
+                    sides_db: [db(self.sides[0]), db(right)],
                 });
                 self.frames = 0;
                 self.peak = 0.0;
+                self.sides = [0.0; 2];
                 self.sum_squares = 0.0;
             }
         }
@@ -82,7 +92,8 @@ mod tests {
             w.push(&[0.0; 4]),
             vec![Level {
                 peak_db: FLOOR_DB,
-                rms_db: FLOOR_DB
+                rms_db: FLOOR_DB,
+                sides_db: [FLOOR_DB; 2],
             }]
         );
     }
@@ -94,5 +105,12 @@ mod tests {
         let levels = w.push(&[0.5, 0.1]);
         assert_eq!(levels.len(), 1);
         assert!((levels[0].peak_db - -6.0206).abs() < 0.01);
+    }
+
+    #[test]
+    fn each_side_has_its_own_peak() {
+        let mut w = LevelWindow::new(2, 2);
+        let levels = w.push(&[1.0, 0.0, 0.5, 0.0]);
+        assert!(levels[0].sides_db[0].abs() < 1e-4 && levels[0].sides_db[1] == FLOOR_DB);
     }
 }

@@ -124,9 +124,8 @@ fn grab(target: Target) -> Result<Vec<u8>> {
     let mut attempts = 0;
     let picture = loop {
         attempts += 1;
-        // One picture is no reason to show Windows' outline, whatever the switch says.
-        let options = CaptureOptions { fps: 30 };
-        let mut capture = crate::capture::quietly(|| Capture::open(&gpu, target, options))?;
+        // By DXGI: one picture is no reason to flash Windows' outline round a screen.
+        let mut capture = Capture::open(&gpu, target, CaptureOptions::new(30))?;
         let staged = first_frame(&mut capture, &gpu.device, give_up);
         // Stopped before waiting for the copy: with a game running, a copy at normal
         // priority can wait for hundreds of milliseconds, and the border would show

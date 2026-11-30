@@ -11,6 +11,8 @@ mod clips;
 #[cfg(windows)]
 mod crash;
 #[cfg(windows)]
+mod debuglog;
+#[cfg(windows)]
 mod dht;
 #[cfg(windows)]
 mod dropped;
@@ -21,6 +23,9 @@ mod automation;
 mod folders;
 mod clipboard;
 mod game;
+mod gamepages;
+#[cfg(windows)]
+mod games;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
@@ -61,9 +66,21 @@ mod studio;
 mod studio_audio;
 mod themes;
 #[cfg(windows)]
+mod clip_convert;
+#[cfg(windows)]
+mod direct;
+#[cfg(windows)]
+mod gpu_preference;
+#[cfg(windows)]
+mod hevc;
+#[cfg(windows)]
+mod plugin_exchange;
+#[cfg(windows)]
 mod tracks;
 #[cfg(windows)]
 mod transition;
+#[cfg(windows)]
+mod overlay;
 #[cfg(windows)]
 mod tunnel;
 #[cfg(windows)]
@@ -126,6 +143,8 @@ fn main() {
     #[cfg(windows)]
     {
         crash::install();
+        // Debug mode: what the app says goes to a file from here on.
+        debuglog::start();
         if !crash::check_webview2() {
             return;
         }
@@ -135,9 +154,22 @@ fn main() {
     #[cfg(windows)]
     reset::run_pending();
     // Settings open before any command runs: the host's state starts from them.
-    let builder = tauri::Builder::default().setup(|app| {
+    let builder = tauri::Builder::default();
+    // A plugin's game pages, for the frame a game is shown in (`gamepages.rs`).
+    #[cfg(windows)]
+    let builder = builder.register_uri_scheme_protocol("awgame", |_context, request| gamepages::response(&request));
+    // A video a chat message carries, played as it comes (`social::clip_response`).
+    #[cfg(windows)]
+    let builder = builder.register_asynchronous_uri_scheme_protocol("clip", |context, request, responder| {
+        let app = context.app_handle().clone();
+        // Fetching a part from another PC takes a moment: never on the web view's thread.
+        std::thread::spawn(move || responder.respond(social::clip_response(&app, &request)));
+    });
+    let builder = builder.setup(|app| {
         let settings = Settings::open(app.handle());
-        tracks::apply_capture_outline(&settings);
+        tracks::init_share_capture(&settings);
+        gpu_preference::init();
+        hevc::init(&settings);
         #[cfg(windows)]
         {
             program::init(&settings);
@@ -222,12 +254,22 @@ fn main() {
             plugins::open_chat_link,
             plugins::plugin_module,
             plugins::remove_refused,
+            #[cfg(windows)]
+            plugins::pick_dev_plugin,
+            plugins::add_dev_plugin,
+            plugins::reload_dev_plugin,
+            plugins::remove_dev_plugin,
             plugins::plugin_widget,
             plugins::plugin_share_programs,
             plugins::plugin_link_open,
             plugins::plugin_link_write,
             plugins::plugin_link_close,
             plugins::widget_frame,
+            gamepages::game_files,
+            gamepages::game_file_write,
+            gamepages::game_file_read,
+            gamepages::game_file_remove,
+            gamepages::game_file_dropped,
             host::list_monitors,
             host::list_presets,
             host::host_profile,
@@ -270,8 +312,22 @@ fn main() {
             tracks::set_track_plays,
             tracks::auto_tracks,
             tracks::set_auto_tracks,
-            tracks::capture_outline,
-            tracks::set_capture_outline,
+            tracks::share_capture_choice,
+            tracks::set_share_capture,
+            tracks::capture_hides_border,
+            clip_convert::clip_stream_open,
+            clip_convert::clip_stream_seek,
+            clip_convert::clip_stream_at,
+            clip_convert::clip_stream_close,
+            clip_convert::clip_thumbnail,
+            direct::place_direct_view,
+            hevc::share_hevc,
+            hevc::set_share_hevc,
+            hevc::hevc_notice,
+            plugin_exchange::plugin_offer,
+            plugin_exchange::get_plugin,
+            gpu_preference::gpu_preference,
+            gpu_preference::set_gpu_preference,
             camera_controls::camera_controls,
             camera_controls::set_camera_control,
             camera_controls::reset_camera_controls,
@@ -368,6 +424,7 @@ fn main() {
             social::unstage_chat_file,
             social::poll_tally,
             social::fetch_file,
+            social::stage_clip,
             social::file_bytes,
             social::set_saved,
             social::avatar,
@@ -378,6 +435,7 @@ fn main() {
             social::header,
             social::set_header,
             social::rtc_send,
+            social::stream_no_path,
             social::dht_enabled,
             social::set_dht_enabled,
             social::relay_status,
@@ -393,6 +451,10 @@ fn main() {
             llm::llm_settings,
             reset::reset_app,
             reset::reset_ready,
+            debuglog::debug_mode,
+            debuglog::set_debug_mode,
+            debuglog::debug_log_kept,
+            debuglog::show_debug_log,
             themes::themes,
             themes::system_fonts,
             themes::save_theme,
@@ -411,7 +473,10 @@ fn main() {
             game::game_stop,
             game::game_allow,
             game::game_status,
-            game::game_shared,
+            game::game_order,
+            overlay::game_overlay_arm,
+            overlay::game_overlay_show,
+            game::game_hold,
             game::game_controllers,
             game::game_input,
             tunnel::tunnel_join,
@@ -420,6 +485,7 @@ fn main() {
             tunnel::tunnel_status,
             sounds::sound_board,
             sounds::sound_bite,
+            sounds::sound_source,
             sounds::sound_bite_icon,
             sounds::friend_bite_icon,
             sounds::friend_sounds,

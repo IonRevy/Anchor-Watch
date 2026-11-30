@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod bits;
 pub mod h264;
+pub mod hevc;
 pub mod limit;
 pub mod node;
 

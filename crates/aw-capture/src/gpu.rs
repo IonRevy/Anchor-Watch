@@ -17,8 +17,9 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Multithread,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice,
-    IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+    DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
+    IDXGIFactory6,
 };
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
@@ -117,6 +118,25 @@ pub fn adapters() -> Result<Vec<Adapter>> {
             })
         })
         .collect())
+}
+
+/// The cards Windows gives a program that asks to save power and one that asks for
+/// performance, by name: what its graphics preference for a program chooses between.
+/// None where Windows does not say (before Windows 10 1803).
+pub fn cards_by_preference() -> (Option<String>, Option<String>) {
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory6>() }) else {
+        return (None, None);
+    };
+    let first = |preference| {
+        (0..)
+            .map_while(|i| unsafe { factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, preference) }.ok())
+            .find_map(|adapter| {
+                let desc = unsafe { adapter.GetDesc1() }.ok()?;
+                let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+                (!software && renders(desc.AdapterLuid)).then(|| wide_name(&desc.Description))
+            })
+    };
+    (first(DXGI_GPU_PREFERENCE_MINIMUM_POWER), first(DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE))
 }
 
 /// A LUID as 16 hex digits, the way the app saves a chosen card.

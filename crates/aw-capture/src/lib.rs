@@ -21,3 +21,5 @@ pub mod nv12;
 pub mod processes;
 #[cfg(windows)]
 pub mod snapshot;
+#[cfg(windows)]
+pub mod surface;

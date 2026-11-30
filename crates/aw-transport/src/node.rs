@@ -512,6 +512,8 @@ fn same_token(given: &str, ours: &str) -> bool {
 struct Shared {
     id: String,
     name: Mutex<String>,
+    /// What the status says of HEVC: shown here, and shared from here with what.
+    hevc: Mutex<(bool, Option<String>)>,
     code: JoinCode,
     rtc: Arc<RtcHost>,
     relay_slots: u32,
@@ -894,11 +896,14 @@ impl Shared {
                 }
             })
             .collect();
+        let (shows_hevc, shares_hevc) = self.hevc.lock().unwrap().clone();
         NodeStatus {
             version: PROTOCOL_VERSION,
             node: self.card(),
             channels,
             relays,
+            shows_hevc,
+            shares_hevc,
             sounds: self
                 .sounds
                 .lock()
@@ -1057,6 +1062,7 @@ impl Node {
             code,
             rtc,
             relay_slots: config.relay_slots,
+            hevc: Mutex::new((false, None)),
             address: Mutex::new(SocketAddr::new(ip, 0)),
             address6: Mutex::new(None),
             public_signal: Mutex::new(None),
@@ -1756,6 +1762,10 @@ impl Node {
     /// rendezvous server if there is one, and asks the router to forward our ports, in
     /// the background; [`Node::internet`] and [`Node::rendezvous`] say how it went.
     /// Turning it off undoes all three; viewers watching from outside may drop.
+    pub fn set_hevc(&self, shows: bool, shares: Option<String>) {
+        *self.shared.hevc.lock().unwrap() = (shows, shares);
+    }
+
     pub fn set_internet(&self, on: bool) {
         if self.internet_on() == on {
             return;
@@ -3311,6 +3321,7 @@ mod tests {
         Arc::new(Shared {
             id: "0123456789abcdef".into(),
             name: Mutex::new("Chris".into()),
+            hevc: Mutex::new((false, None)),
             code: "K7Q-4MZ".parse().unwrap(),
             rtc,
             relay_slots: 2,
@@ -3534,6 +3545,8 @@ mod tests {
             },
         );
         let status = |channels: Vec<ChannelInfo>| NodeStatus {
+            shows_hevc: false,
+            shares_hevc: None,
             version: PROTOCOL_VERSION,
             node: NodeCard {
                 id: "fedcba9876543210".into(),
@@ -3607,6 +3620,8 @@ mod tests {
             let node_id = node_id.to_string();
             SignalServer::start(0, move |request, _| match request {
                 SignalRequest::Node(_) => SignalReply::Status(Box::new(NodeStatus {
+                    shows_hevc: false,
+                    shares_hevc: None,
                     version: PROTOCOL_VERSION,
                     node: NodeCard {
                         id: node_id.clone(),
@@ -3739,6 +3754,8 @@ mod tests {
         let shared = shared();
         let newer = SignalServer::start(0, |request, _| match request {
             SignalRequest::Node(_) => SignalReply::Status(Box::new(NodeStatus {
+                shows_hevc: false,
+                shares_hevc: None,
                 version: PROTOCOL_VERSION + 1,
                 node: NodeCard {
                     id: "fedcba9876543210".into(),
@@ -3892,6 +3909,7 @@ mod tests {
                 icon: String::new(),
                 gain: 1.0,
                 duration_ms: 500,
+                mark: 0,
             },
             Arc::new(b"ogg".to_vec()),
         ));

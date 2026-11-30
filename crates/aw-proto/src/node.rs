@@ -124,6 +124,10 @@ pub struct SoundCard {
     /// 0 to 2, applied when it plays.
     pub gain: f32,
     pub duration_ms: u32,
+    /// A check of the file's bytes, from the node whose button it is: a copy a friend
+    /// kept that has another is an older cut, name or look of it. 0: not said.
+    #[serde(default)]
+    pub mark: u32,
 }
 
 /// The answer to `node` (`POST /v1/node` with a [`NodeAsk`]).
@@ -134,6 +138,14 @@ pub struct NodeStatus {
     pub node: NodeCard,
     pub channels: Vec<ChannelInfo>,
     pub relays: Vec<RelayInfo>,
+    /// HEVC that arrives here is shown (a decoder for it is on): the ones sharing with
+    /// this node send HEVC only while everyone watching says so.
+    #[serde(default)]
+    pub shows_hevc: bool,
+    /// This node's shares go out in HEVC where everyone watching shows it; the value
+    /// names what it encodes with, for someone who lacks it to ask for.
+    #[serde(default)]
+    pub shares_hevc: Option<String>,
     pub sounds: Vec<SoundCard>,
     /// Its wall clock when it answered (ms since the Unix epoch), for the clock offset.
     pub host_time_ms: f64,

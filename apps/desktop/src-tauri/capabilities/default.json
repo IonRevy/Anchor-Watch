@@ -1,10 +1,15 @@
 {
   "identifier": "default",
-  "description": "The app's windows may use the core IPC (its own commands, events and channels). The main window draws its own title bar, so it may move, minimize, maximize and close itself. POP windows (pop-<n>) are the same page. Named by web view, not by window: a web widget's page (web-<id>) is another view in the main window and gets none of this.",
-  "webviews": ["main", "pop-*"],
+  "description": "The app's windows may use the core IPC (its own commands, events and channels). The main window draws its own title bar and has no frame, so it may move, resize, minimize, maximize and close itself. POP windows (pop-<n>) and the game share's overlay (overlay) are the same page. Named by web view, not by window: a web widget's page (web-<id>) is another view in the main window and gets none of this.",
+  "webviews": ["main", "pop-*", "overlay"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-set-min-size",
+    "core:window:allow-set-size",
+    "core:window:allow-is-maximized",
+    "core:window:allow-is-fullscreen",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-internal-toggle-maximize",

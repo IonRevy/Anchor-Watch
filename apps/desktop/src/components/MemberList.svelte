@@ -2,12 +2,15 @@
   /**
    * The group's members on the right: online, away (set by hand), then offline. Their
    * pictures are the size of the ones in the chat. Clicking someone opens their card
-   * beside the list; clicking yourself opens your profile menu.
+   * beside the list; clicking yourself opens your profile menu. `compact`: only the
+   * pictures, in a column as wide as one.
    */
   import { app } from '../lib/app.svelte';
   import { askFriend, CHAT_AVATAR, displayName, type Person } from '../lib/social';
   import Avatar from './Avatar.svelte';
   import Menu, { type MenuItem } from './Menu.svelte';
+
+  let { compact = false }: { compact?: boolean } = $props();
 
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
 
@@ -47,14 +50,14 @@
   }
 </script>
 
-<aside class="members" aria-label="Members">
+<aside class="members" class:compact aria-label="Members">
   {#each sections as list, i (i)}
     {#if list.length}
       {#if i > 0 && sections.slice(0, i).some((s) => s.length)}<hr />{/if}
       {#each list as p (p.id)}
         <button class="member" class:off={p.state === 'offline'} onclick={(e) => open(p, e.currentTarget)} oncontextmenu={(e) => context(e, p)} aria-label={displayName(p)}>
           <Avatar person={p} size={CHAT_AVATAR} speaking={app.speaking.includes(p.id)} />
-          <span class="name">{displayName(p)}</span>
+          {#if !compact}<span class="name">{displayName(p)}</span>{/if}
         </button>
       {/each}
     {/if}
@@ -96,6 +99,10 @@
     border-radius: 999px;
     background: none;
     text-align: left;
+  }
+  /* Only pictures: no room for a scroll bar beside them (the wheel still scrolls). */
+  .compact {
+    scrollbar-width: none;
   }
   .member:hover {
     background: var(--c-overlay);

@@ -59,12 +59,12 @@ class SoundingState {
   }
 
   /** The picture a friend's button carries (it comes with their sound file). */
-  friend(node: string, card: { id: string; age: number; icon: string; durationMs: number }): string | null {
+  friend(node: string, card: { id: string; age: number; icon: string; durationMs: number; mark: number }): string | null {
     const sticker = iconSticker(card.icon);
     if (sticker === null) return null;
     if (!isTauri()) return stickers.url(sticker, true) || null;
-    return this.#picture(`friend/${node}/${card.id}/${card.age}/${card.durationMs}/${card.icon}`, () =>
-      invoke('friend_bite_icon', { member: node, id: card.id, age: card.age, durationMs: card.durationMs, icon: card.icon }),
+    return this.#picture(`friend/${node}/${card.id}/${card.age}/${card.durationMs}/${card.icon}/${card.mark}`, () =>
+      invoke('friend_bite_icon', { member: node, id: card.id, age: card.age, durationMs: card.durationMs, icon: card.icon, mark: card.mark }),
     );
   }
 

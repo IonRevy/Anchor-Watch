@@ -305,6 +305,8 @@ pub(crate) fn supervise(shared: &Arc<HostShared>) {
 }
 
 fn tick(shared: &Arc<HostShared>) {
+    // What this PC's status says of HEVC follows its plugins and its settings.
+    crate::hevc::refresh(&shared.node);
     let live = shared.live.load(Ordering::Relaxed);
     let viewers = shared.node.viewers();
     let preview = shared.preview.lock().unwrap().as_ref().map(|p| p.channel);
@@ -525,9 +527,16 @@ fn start_pipeline(
         canvas: program.as_ref().map(|p| p.canvas),
         scale: program.as_ref().map(|p| p.scale).unwrap_or_default(),
         keyframe_interval_s: program.as_ref().map_or(10, |p| p.keyframe_s),
-        tuning: program.as_ref().map(|p| p.tuning).unwrap_or_default(),
+        // A share is watched as it is made; the Studio's program is encoded as its settings say.
+        tuning: program.as_ref().map(|p| p.tuning).unwrap_or_else(aw_encode::h264::Tuning::live),
+        // A share is HEVC while everyone watching shows it, and H.264 otherwise (`hevc`).
+        codec: program.is_none().then(|| {
+            let node = shared.node.clone();
+            Box::new(move || crate::hevc::share_codec(&node, id)) as Box<dyn Fn() -> aw_encode::h264::Codec + Send>
+        }),
         program: program.is_some().then(|| {
             let taking = shared.clone();
+            let steadying = shared.clone();
             ProgramHooks {
                 // An output, a recording, a viewer or a look: any of them takes the
                 // program's own pictures. The Studio's preview does not: it has its own.
@@ -537,6 +546,9 @@ fn start_pipeline(
                         || crate::program::recording(id)
                         || taking.looks.lock().unwrap().iter().any(|l| l.channel == id)
                 }),
+                // Only an output (a service, or a server of the user's own) is owed a
+                // steady rate.
+                steady: Box::new(move || !steadying.outlet.outputs_for(id).is_empty()),
                 preview: crate::program::preview_options(),
                 retune: crate::program::retune_count(),
                 encode: Box::new(move || {

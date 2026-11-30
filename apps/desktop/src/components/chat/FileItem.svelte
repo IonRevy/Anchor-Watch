@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * One file of a message. A picture shows on its own; clicking it shows it full screen,
+   * One file of a message. A video is a tile that plays it (`VideoItem`). A picture shows on its own; clicking it shows it full screen,
    * with Save at the top right. Any other file is a box with its name, its size and Save.
    * Save asks where the copy goes (Windows' Save dialog); while the file comes, the box
    * says how far it is and how fast.
@@ -10,8 +10,9 @@
    */
   import { onDestroy, untrack } from 'svelte';
   import { app } from '../../lib/app.svelte';
-  import { copyPicture, fetchFile, fileBytes, formatBytes, isPicture, onFileProgress, saveFileAs, SHOWN_PICTURE_MAX, type Attached } from '../../lib/social';
+  import { copyPicture, fetchFile, fileBytes, formatBytes, isPicture, isVideo, onFileProgress, saveFileAs, SHOWN_PICTURE_MAX, type Attached } from '../../lib/social';
   import Icon from '../Icon.svelte';
+  import VideoItem from './VideoItem.svelte';
 
   let { file, room, held = false, small = false }: { file: Attached; room: string; held?: boolean; small?: boolean } = $props();
 
@@ -118,7 +119,9 @@
 
 <svelte:window onkeydown={(e) => full && e.key === 'Escape' && (full = false)} />
 
-{#if picture && url && (!held || asked)}
+{#if isVideo(file)}
+  <VideoItem {file} {room} {held} {small} />
+{:else if picture && url && (!held || asked)}
   <button class="picture" class:small aria-label={file.name} onclick={() => (full = true)}><img src={url} alt={file.name} draggable="false" /></button>
   {#if full}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

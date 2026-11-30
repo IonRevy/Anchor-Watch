@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use aw_canvas::d3d11::Compositor;
 use aw_canvas::{Cover as Covering, Effect, Filter, LayerSpec, Over, Picture, Place};
-use aw_capture::capture::{Capture, CaptureOptions, Target};
+use aw_capture::capture::{Capture, Target};
 use aw_capture::gpu::Gpu;
 use aw_encode::mf::MediaFoundation;
 use aw_file::CameraReader;
@@ -29,6 +29,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use super::video::VideoSource;
 use crate::external::ExternalPlayer;
 use crate::scene::{self, LayerStatus, Scene};
+use crate::pipeline::video::CaptureChoice;
 use crate::studio::SourceRef;
 use crate::transition::{self, Cover, CoverKind, Plan};
 
@@ -85,6 +86,9 @@ enum State {
 /// One source of the scene, whichever layers show it.
 struct Feed {
     source: SourceRef,
+    /// How it is captured, for a screen or a window: the same one captured another way
+    /// is another feed.
+    capture: CaptureChoice,
     /// The compositor's name for its picture.
     key: u64,
     state: State,
@@ -109,6 +113,8 @@ struct Drawn {
     key: u64,
     on: bool,
     place: Option<Place>,
+    /// The size of its source's picture that `place` was set for (`scene::sized`).
+    size: Option<[u32; 2]>,
     effects: Vec<Effect>,
     /// For a plugin's source, its part: its helper says whether its picture is moving.
     helper: Option<String>,
@@ -314,7 +320,7 @@ impl SceneRunner {
                         // What is let go here was stopped when it was lost.
                         self.gpu.wait_idle(Duration::from_millis(100));
                         feed.state =
-                            open(&self.gpu, &feed.source, max_height, self.fps);
+                            open(&self.gpu, &feed.source, feed.capture, max_height, self.fps);
                     }
                 }
             }
@@ -362,20 +368,28 @@ impl SceneRunner {
         if !std::mem::take(&mut self.dirty) && !moving {
             return Ok(false);
         }
-        fn specs(layers: &[Drawn]) -> Vec<LayerSpec<'_>> {
+        // A place is for the size its source's picture had; one of another size now keeps its scale.
+        let sizes: std::collections::HashMap<u64, (u32, u32)> = self
+            .layers
+            .iter()
+            .chain(self.switching.iter().flat_map(|s| s.from.iter()))
+            .filter(|l| l.size.is_some())
+            .filter_map(|l| Some((l.key, self.compositor.size_of(l.key, &[])?)))
+            .collect();
+        fn specs_of<'a>(layers: &'a [Drawn], sizes: &std::collections::HashMap<u64, (u32, u32)>) -> Vec<LayerSpec<'a>> {
             layers
                 .iter()
                 .filter(|l| l.on)
                 .map(|l| LayerSpec {
                     key: l.key,
                     effects: &l.effects,
-                    place: l.place,
+                    place: l.place.map(|p| scene::sized(p, l.size, sizes.get(&l.key).copied().unwrap_or((0, 0)))),
                 })
                 .collect()
         }
         if let Some(switching) = &self.switching {
             if let Some(stage) = transition::stage(&switching.plan, switching.began.elapsed()) {
-                let (old, new) = (specs(&switching.from), specs(&self.layers));
+                let (old, new) = (specs_of(&switching.from, &sizes), specs_of(&self.layers, &sizes));
                 let under = if stage.new_under { &new } else { &old };
                 let over = Over {
                     scene: stage.scene.map(|strength| (new.as_slice(), strength)),
@@ -394,7 +408,7 @@ impl SceneRunner {
             self.leaving = None;
             self.seen = u64::MAX;
         }
-        let specs = specs(&self.layers);
+        let specs = specs_of(&self.layers, &sizes);
         self.compositor.render(&specs)?;
         Ok(true)
     }
@@ -470,9 +484,9 @@ impl SceneRunner {
                 .chain(next.iter().flat_map(|n| n.layers.iter()))
                 .chain(leaving.iter().flat_map(|n| n.layers.iter()))
         };
-        let wanted = |source: &SourceRef| all().any(|l| &l.source == source);
+        let wanted = |feed: &Feed| all().any(|l| l.source == feed.source && choice(l) == feed.capture);
         let (kept, gone): (Vec<Feed>, Vec<Feed>) =
-            std::mem::take(&mut self.feeds).into_iter().partition(|f| wanted(&f.source));
+            std::mem::take(&mut self.feeds).into_iter().partition(wanted);
         self.feeds = kept;
         if !gone.is_empty() {
             let mut gone = gone;
@@ -486,16 +500,17 @@ impl SceneRunner {
             self.gpu.wait_idle(Duration::from_millis(200));
             drop(gone);
         }
-        let sources: Vec<SourceRef> = all().map(|l| l.source.clone()).collect();
-        for source in &sources {
-            if self.feeds.iter().any(|f| &f.source == source) {
+        let sources: Vec<(SourceRef, CaptureChoice)> = all().map(|l| (l.source.clone(), choice(l))).collect();
+        for (source, capture) in &sources {
+            if self.feeds.iter().any(|f| &f.source == source && f.capture == *capture) {
                 continue;
             }
             let key = self.next_key;
             self.next_key += 1;
-            let state = open(&self.gpu, source, self.size_hint(), self.fps);
+            let state = open(&self.gpu, source, *capture, self.size_hint(), self.fps);
             self.feeds.push(Feed {
                 source: source.clone(),
+                capture: *capture,
                 key,
                 state,
             });
@@ -506,12 +521,13 @@ impl SceneRunner {
                 .iter()
                 .rev()
                 .filter_map(|l| {
-                    let feed = self.feeds.iter().find(|f| f.source == l.source)?;
+                    let feed = self.feeds.iter().find(|f| f.source == l.source && f.capture == choice(l))?;
                     Some(Drawn {
                         id: l.id,
                         key: feed.key,
                         on: l.on,
                         place: l.place,
+                        size: l.size,
                         effects: l.chain(),
                         helper: match &l.source {
                             SourceRef::Helper { part, .. } => Some(part.clone()),
@@ -691,8 +707,17 @@ fn stop(open: &mut Open) {
     }
 }
 
+/// How a layer's source is captured: its own choice for a screen or a window, and
+/// nothing to tell two layers apart by for anything else.
+fn choice(layer: &crate::scene::Layer) -> CaptureChoice {
+    match layer.source {
+        SourceRef::Display { .. } | SourceRef::Window { .. } => layer.capture,
+        _ => CaptureChoice::default(),
+    }
+}
+
 /// Opens a source on a thread of its own; the result comes through the channel.
-fn open(gpu: &Gpu, source: &SourceRef, max_height: u32, fps: u32) -> State {
+fn open(gpu: &Gpu, source: &SourceRef, capture: CaptureChoice, max_height: u32, fps: u32) -> State {
     let (done, opened) = mpsc::channel();
     let gpu = Handover(same_device(gpu));
     let source = source.clone();
@@ -700,7 +725,7 @@ fn open(gpu: &Gpu, source: &SourceRef, max_height: u32, fps: u32) -> State {
         .name("studio source".into())
         .spawn(move || {
             let gpu = gpu;
-            let result = open_now(&gpu.0, &source, max_height, fps)
+            let result = open_now(&gpu.0, &source, capture, max_height, fps)
                 .map_err(|e| format!("{e:#}"));
             let _ = done.send(Handover(result));
         });
@@ -713,7 +738,7 @@ fn open(gpu: &Gpu, source: &SourceRef, max_height: u32, fps: u32) -> State {
     }
 }
 
-fn open_now(gpu: &Gpu, source: &SourceRef, max_height: u32, fps: u32) -> Result<Open> {
+fn open_now(gpu: &Gpu, source: &SourceRef, capture: CaptureChoice, max_height: u32, fps: u32) -> Result<Open> {
     // Cameras and decoders are Media Foundation's. It stays up after this thread ends:
     // the pipeline's own thread holds it for as long as it runs.
     let _mf = MediaFoundation::start()?;
@@ -726,10 +751,10 @@ fn open_now(gpu: &Gpu, source: &SourceRef, max_height: u32, fps: u32) -> Result<
     }
     Ok(match crate::studio::video_source(source)? {
         VideoSource::Display(index) => {
-            Open::Capture(Capture::open(gpu, Target::Monitor(index), CaptureOptions { fps })?)
+            Open::Capture(Capture::open(gpu, Target::Monitor(index), capture.options(fps))?)
         }
         VideoSource::Window(handle) => {
-            Open::Capture(Capture::open(gpu, Target::Window(handle), CaptureOptions { fps })?)
+            Open::Capture(Capture::open(gpu, Target::Window(handle), capture.options(fps))?)
         }
         VideoSource::Camera(id) => {
             let mut camera = CameraReader::begin(&id, &gpu.device, max_height, fps)?;

@@ -82,7 +82,8 @@ body {
   height: 100%;
 }
 
-/* A POP window: nothing behind the picture, so its rounded corners show the desktop. */
+/* A POP window: nothing behind the picture, so its rounded corners show the desktop.
+   The game share's overlay too: the game shows behind it. */
 html.pop-view,
 html.pop-view body {
   background: transparent;

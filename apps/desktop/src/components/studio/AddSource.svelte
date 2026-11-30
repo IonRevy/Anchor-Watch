@@ -1,11 +1,14 @@
 <script lang="ts">
   /**
    * Adding a source to the Studio, from + in the Sources panel. First a small window
-   * asks which kind: Video, Audio or Elements.
+   * asks which kind: Desktop, Window, Game, Camera, Audio, Elements, and Other last.
    *
-   * Video: a preview of the source picked on top, then the tabs Desktop, Application,
-   * Camera and Other (RTMP and SRT servers something else sends to, started here, and
-   * plugins' widgets), the tab's sources as a list, and Cancel and Add.
+   * Desktop, Window, Game, Camera and Other open the same window, each with its own
+   * sources and nothing of the others': a preview of the source picked on top, the
+   * kind's sources as a list, and Cancel and Add. Desktop, Window and Game also ask for
+   * the capture method the source is to have (`CaptureMethod`). Other has the RTMP and SRT servers something else sends to
+   * (started here) and plugins' widgets. A window the back end takes for a game is under
+   * Game and not under Window; one it does not take for a game is added as a window.
    *
    * Audio: two panels side by side. Left, the audio inputs (microphones and the like);
    * right, what this PC plays: everything, or one application, each with a picture of
@@ -18,19 +21,30 @@
    */
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
-  import { listInputs, listShareApps, listWindows, type InputDevice, type MonitorInfo, type ShareApp, type TrackKind, type WindowInfo } from '../../lib/backend';
+  import { CAPTURE_DEFAULT, listInputs, listShareApps, listWindows, type CaptureChoice, type InputDevice, type MonitorInfo, type ShareApp, type TrackKind, type WindowInfo } from '../../lib/backend';
+  import type { IconName } from '../../lib/icons';
   import { MAX_AUDIO_SOURCES } from '../../lib/studioAudio';
-  import { MAX_LAYERS } from '../../lib/studioScene';
+  import { MAX_LAYERS, usualCapture } from '../../lib/studioScene';
   import { addExternal, externalStateText, listCameras, listExternal, listStudioMonitors, monitorName, sourceName, sourceThumbnail, type CameraInfo, type ExternalView, type SourceRef } from '../../lib/studio';
   import { studio } from '../../lib/studioState.svelte';
   import { plugins } from '../../lib/plugins.svelte';
+  import CaptureMethod from '../CaptureMethod.svelte';
   import Icon from '../Icon.svelte';
   import Popover from '../Popover.svelte';
-  import Segmented from '../Segmented.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
-  type VideoTab = 'desktop' | 'application' | 'camera' | 'other';
+  type VideoTab = 'desktop' | 'window' | 'game' | 'camera' | 'other';
+  /** What the first window offers, in its order: Other is always last. */
+  const KINDS: { id: VideoTab | 'audio' | 'elements'; label: string; icon: IconName }[] = [
+    { id: 'desktop', label: 'Desktop', icon: 'monitor' },
+    { id: 'window', label: 'Window', icon: 'window' },
+    { id: 'game', label: 'Game', icon: 'gamepad' },
+    { id: 'camera', label: 'Camera', icon: 'camera' },
+    { id: 'audio', label: 'Audio', icon: 'volume-max' },
+    { id: 'elements', label: 'Elements', icon: 'sticker' },
+    { id: 'other', label: 'Other', icon: 'component' },
+  ];
   interface AudioChoice {
     kind: TrackKind;
     target: string | null;
@@ -45,12 +59,17 @@
 
   // ---- Video
 
+  /** The kind chosen in the first window: the only one this window lists. */
   let tab = $state<VideoTab>('desktop');
   let monitors = $state<MonitorInfo[]>([]);
   let windows = $state<WindowInfo[]>([]);
+  const games = $derived(windows.filter((w) => w.game));
+  const plain = $derived(windows.filter((w) => !w.game));
   let cameras = $state<CameraInfo[]>([]);
   let externals = $state<ExternalView[]>([]);
   let picked = $state<SourceRef | null>(null);
+  /** How the screen, window or game added is to be captured. */
+  let capture = $state<CaptureChoice>(CAPTURE_DEFAULT);
   /** The picked source's picture, and whether one is on its way. */
   let preview = $state<string | null>(null);
   let loading = $state(false);
@@ -97,7 +116,7 @@
   function addVideo() {
     if (!picked) return;
     if (studio.edited.layers.length >= MAX_LAYERS) return app.say(`A scene can have up to ${MAX_LAYERS} video sources.`);
-    if (!studio.addLayer(picked)) return app.say(`${sourceName(picked)} is in this scene already.`);
+    if (!studio.addLayer(picked, null, tab === 'game', capture)) return app.say(`${sourceName(picked)} is in this scene already.`);
     // A widget that shows a program's sound brings that sound with it.
     const part = picked.kind === 'widget' ? picked.part : null;
     const pair = part ? pluginSounds.find((p) => p.widget === part) : undefined;
@@ -205,11 +224,21 @@
     adding = false;
   }
 
-  function choose(kind: 'video' | 'audio' | 'elements') {
-    stage = kind;
-    if (kind === 'elements') element = elements[0]?.key ?? null;
-    else if (kind === 'video') void loadVideo().then(() => !picked && monitors.length && pick({ kind: 'display', device: (monitors.find((m) => m.primary) ?? monitors[0]).name }));
-    else void loadAudio();
+  function choose(kind: VideoTab | 'audio' | 'elements') {
+    if (kind === 'elements') {
+      stage = 'elements';
+      element = elements[0]?.key ?? null;
+    } else if (kind === 'audio') {
+      stage = 'audio';
+      void loadAudio();
+    } else {
+      stage = 'video';
+      tab = kind;
+      // A screen starts on DXGI, a window or a game on WGC.
+      capture = usualCapture(kind === 'desktop' ? 'display' : 'window');
+      // The main monitor is picked to begin with; of the other kinds, nothing is.
+      void loadVideo().then(() => kind === 'desktop' && !picked && monitors.length && pick({ kind: 'display', device: (monitors.find((m) => m.primary) ?? monitors[0]).name }));
+    }
   }
 
   onMount(() => void studio.loadAudio());
@@ -221,7 +250,7 @@
   });
 </script>
 
-{#snippet row(source: SourceRef, icon: 'monitor' | 'gamepad' | 'video' | 'rss' | 'music' | 'sticker', title: string, sub: string)}
+{#snippet row(source: SourceRef, icon: IconName, title: string, sub: string)}
   <button class="row" class:picked={same(picked, source)} role="option" aria-selected={same(picked, source)} onclick={() => pick(source)} ondblclick={addVideo}>
     <Icon name={icon} size={18} />
     <span class="grow">{title}</span>
@@ -230,11 +259,11 @@
 {/snippet}
 
 {#if stage === 'kind'}
-  <Popover {onclose} width={440}>
+  <Popover {onclose} width={520}>
     <div class="kinds">
-      <button class="kind" onclick={() => choose('video')}><Icon name="video" size={34} /><span>Video</span></button>
-      <button class="kind" onclick={() => choose('audio')}><Icon name="volume-max" size={34} /><span>Audio</span></button>
-      <button class="kind" onclick={() => choose('elements')}><Icon name="sticker" size={34} /><span>Elements</span></button>
+      {#each KINDS as k (k.id)}
+        <button class="kind" onclick={() => choose(k.id)}><Icon name={k.icon} size={30} /><span>{k.label}</span></button>
+      {/each}
     </div>
   </Popover>
 {:else if stage === 'elements'}
@@ -264,18 +293,6 @@
         <span class="muted">{picked ? (loading ? 'Getting the picture…' : 'No picture of this source yet.') : 'Pick a source below.'}</span>
       {/if}
     </div>
-    <Segmented
-      fill
-      label="Kind of video source"
-      value={tab}
-      onchange={(id) => (tab = id as VideoTab)}
-      options={[
-        { id: 'desktop', label: 'Desktop' },
-        { id: 'application', label: 'Application' },
-        { id: 'camera', label: 'Camera' },
-        { id: 'other', label: 'Other' },
-      ]}
-    />
     <div class="sources" role="listbox" aria-label="Sources">
       {#if tab === 'desktop'}
         {#each monitors as m (m.name)}
@@ -283,15 +300,21 @@
         {:else}
           <p class="muted">No monitor was found.</p>
         {/each}
-      {:else if tab === 'application'}
-        {#each windows as w (w.id)}
+      {:else if tab === 'window'}
+        {#each plain as w (w.id)}
+          {@render row(windowRef(w), 'window', w.app || w.title, w.app && w.title !== w.app ? w.title : `${w.width}×${w.height}`)}
+        {:else}
+          <p class="muted">No open window to show. A minimized window cannot be captured, and a game's window is under Game.</p>
+        {/each}
+      {:else if tab === 'game'}
+        {#each games as w (w.id)}
           {@render row(windowRef(w), 'gamepad', w.app || w.title, w.app && w.title !== w.app ? w.title : `${w.width}×${w.height}`)}
         {:else}
-          <p class="muted">No open window to show. A minimized window cannot be captured.</p>
+          <p class="muted">No running game was found. A game that is not listed here can be added from Window.</p>
         {/each}
       {:else if tab === 'camera'}
         {#each cameras as c (c.id)}
-          {@render row({ kind: 'camera', id: c.id, name: c.name }, 'video', c.name, '')}
+          {@render row({ kind: 'camera', id: c.id, name: c.name }, 'camera', c.name, '')}
         {:else}
           <p class="muted">No camera was found.</p>
         {/each}
@@ -301,7 +324,7 @@
           <button class="btn" onclick={() => startServer('srt')}>Start an SRT server</button>
         </div>
         {#each externals as x (x.id)}
-          {@render row({ kind: 'external', id: x.id, name: x.name }, 'rss', x.name, externalStateText(x))}
+          {@render row({ kind: 'external', id: x.id, name: x.name }, 'component', x.name, externalStateText(x))}
           {#if x.state === 'waiting' && same(picked, { kind: 'external', id: x.id, name: x.name })}
             <p class="address">Send to <span class="sel">{x.address}</span>{#if x.key}, {x.kind === 'srt' ? 'stream ID' : 'stream key'} <span class="sel">{x.key}</span>{/if}</p>
           {/if}
@@ -309,10 +332,13 @@
           <p class="muted">A server takes what OBS, a GoPro or another PC sends to this one, as a source.</p>
         {/each}
         {#each widgetSources as w (w.source.kind === 'widget' ? w.source.part : '')}
-          {@render row(w.source, 'music', sourceName(w.source), `Widget · ${w.plugin}`)}
+          {@render row(w.source, 'component', sourceName(w.source), `Widget · ${w.plugin}`)}
         {/each}
       {/if}
     </div>
+    {#if tab === 'desktop' || tab === 'window' || tab === 'game'}
+      <CaptureMethod value={capture} onchange={(c) => (capture = c)} />
+    {/if}
     <div class="buttons">
       <button class="btn" onclick={onclose}>Cancel</button>
       <button class="btn primary" disabled={!picked || inScene(picked)} onclick={addVideo}>Add</button>
@@ -360,19 +386,21 @@
 {/if}
 
 <style>
+  /* Buttons straight in the window: two steps from its edge (the window's own padding),
+     the app's gap between two, and what is in each a step or more from its edge. */
   .kinds {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--btn-gap);
   }
   .kind {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    padding: 22px 8px 16px;
+    gap: var(--step);
+    padding: calc(2 * var(--step)) var(--step);
     border: var(--border-w) solid var(--border);
-    border-radius: var(--r-md);
+    border-radius: var(--r-sm);
     background: var(--c-surface);
   }
   .kind:hover {
@@ -381,6 +409,8 @@
   }
   .preview {
     aspect-ratio: 16 / 9;
+    /* In a low window the picture gives way, so the list and the buttons stay in sight. */
+    max-height: 38vh;
     flex: none;
     display: flex;
     align-items: center;

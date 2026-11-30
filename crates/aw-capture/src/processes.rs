@@ -253,12 +253,18 @@ pub fn exe_stem(exe: &str) -> String {
     }
 }
 
-/// The `FileDescription` in the version information of the process's executable.
-fn file_description(pid: u32) -> Option<String> {
+/// Where the process's executable is, as Windows names the file. None for a process that
+/// may not be asked (another user's, a protected one).
+pub fn exe_path(pid: u32) -> Option<String> {
+    image_path(pid).map(|(path, len)| String::from_utf16_lossy(&path[..len]))
+}
+
+fn image_path(pid: u32) -> Option<([u16; 1024], usize)> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut path = [0u16; 1024];
-        let mut len = path.len() as u32;
+        // One short of the whole, so what is read always ends in a zero.
+        let mut len = path.len() as u32 - 1;
         let found = QueryFullProcessImageNameW(
             process,
             PROCESS_NAME_WIN32,
@@ -267,9 +273,14 @@ fn file_description(pid: u32) -> Option<String> {
         )
         .is_ok();
         let _ = CloseHandle(process);
-        if !found {
-            return None;
-        }
+        found.then_some((path, len as usize))
+    }
+}
+
+/// The `FileDescription` in the version information of the process's executable.
+fn file_description(pid: u32) -> Option<String> {
+    unsafe {
+        let (path, _) = image_path(pid)?;
         let path = PCWSTR(path.as_ptr());
         let size = GetFileVersionInfoSizeW(path, None);
         if size == 0 {

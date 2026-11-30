@@ -14,7 +14,8 @@
    * What is dragged snaps to the canvas's edges and middle and to the other sources'
    * edges and middles, with a line shown where it caught (Settings › Studio › Canvas
    * switches that off). The arrow keys move the picked source a pixel of the canvas at
-   * a time, ten with Shift.
+   * a time, ten with Shift. A locked source has no frame to take hold of: the pointer
+   * goes through it to what is under it.
    *
    * The frame is drawn here at once; the picture follows as the program draws it.
    */
@@ -286,7 +287,7 @@
     const by = e.shiftKey ? 10 : 1;
     const step: Record<string, [number, number]> = { ArrowLeft: [-by, 0], ArrowRight: [by, 0], ArrowUp: [0, -by], ArrowDown: [0, by] };
     const move = step[e.key];
-    if (!move) return;
+    if (!move || layer.locked) return;
     e.preventDefault();
     studio.place(layer.id, { ...place, x: place.x + move[0] / studio.canvas.width, y: place.y + move[1] / studio.canvas.height });
   }
@@ -302,9 +303,10 @@
         class="frame"
         class:picked
         class:dragging={grab?.id === layer.id}
+        class:locked={layer.locked}
         role="group"
         aria-label="The source's place on the canvas"
-        tabindex="0"
+        tabindex={layer.locked ? -1 : 0}
         style:left="{(place.x - place.w / 2) * 100}%"
         style:top="{(place.y - place.h / 2) * 100}%"
         style:width="{place.w * 100}%"
@@ -315,7 +317,7 @@
         onfocus={() => (studio.selected = layer.id)}
         oncontextmenu={(e) => ((studio.selected = layer.id), onmenu(e, layer))}
       >
-        {#if picked}
+        {#if picked && !layer.locked}
           <span class="stem"></span>
           <span class="handle turn" onpointerdown={(e) => begin(e, layer, place, 'turn')}></span>
           {#each HANDLES as [hx, hy] (`${hx},${hy}`)}
@@ -345,6 +347,9 @@
     box-sizing: border-box;
     outline: 1px solid transparent;
     cursor: move;
+  }
+  .frame.locked {
+    pointer-events: none;
   }
   .frame:hover {
     outline-color: color-mix(in srgb, var(--c-iris) 55%, transparent);

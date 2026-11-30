@@ -9,12 +9,18 @@
    * Record is two buttons in one: the wide part starts (or stops) it, and the narrow part
    * past the divide, with the arrow, opens a list to make it the Clip Buffer button
    * instead, or Record again. What it was last is remembered.
+   *
+   * `compact` (the members' column shows only pictures): Launch Studio is a round
+   * button the size of a member's picture, with the live icon, in red while the Studio is
+   * live. The panel keeps the same room round it on every side.
    */
   import { onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
   import { contextMenu } from '../../lib/menu.svelte';
   import { studio } from '../../lib/studioState.svelte';
   import Icon from '../Icon.svelte';
+
+  let { compact = false }: { compact?: boolean } = $props();
 
   const live = $derived(studio.streaming);
   const recording = $derived(studio.recording);
@@ -33,7 +39,7 @@
   onMount(() => studio.watch());
 </script>
 
-<div class="launcher" class:open={app.studio}>
+<div class="launcher" class:open={app.studio} class:compact>
   <!-- Folded away while the Studio is closed: not reachable by keyboard either. -->
   <div class="more" inert={!app.studio}>
     <div class="fold">
@@ -54,11 +60,15 @@
     </div>
   </div>
   <div class="row">
-    <span class="state" class:live><Icon name={live ? 'live' : 'live-off'} size={24} label={live ? 'Live' : 'Not live'} /></span>
+    {#if !compact}<span class="state" class:live><Icon name={live ? 'live' : 'live-off'} size={24} label={live ? 'Live' : 'Not live'} /></span>{/if}
     {#if recording}
-      <button class="clip" aria-label="Clip what was just recorded" onclick={() => (app.popup = { kind: 'studioClip' })}><Icon name="clip" size={20} /></button>
+      <button class="clip" class:round={compact} aria-label="Clip what was just recorded" onclick={() => (app.popup = { kind: 'studioClip' })}><Icon name="clip" size={20} /></button>
     {/if}
-    <button class="btn launch" class:primary={!app.studio} onclick={() => (app.studio = !app.studio)}>{app.studio ? 'Close Studio' : 'Launch Studio'}</button>
+    {#if compact}
+      <button class="btn launch small" class:primary={!live} class:live aria-label={live ? 'Launch Studio (live now)' : 'Launch Studio'} onclick={() => (app.studio = true)}><Icon name="live" size={22} /></button>
+    {:else}
+      <button class="btn launch" class:primary={!app.studio} onclick={() => (app.studio = !app.studio)}>{app.studio ? 'Close Studio' : 'Launch Studio'}</button>
+    {/if}
   </div>
 </div>
 
@@ -182,6 +192,32 @@
   .launch {
     margin-left: auto;
     white-space: nowrap;
+  }
+  /* Only pictures in the column: a round button where a member's picture would be (as
+     large), with as much of the panel over and under it as beside it. */
+  .compact {
+    padding: var(--pad-1) 0;
+    align-items: center;
+  }
+  .compact .row {
+    flex-direction: column;
+  }
+  .clip.round,
+  .launch.small {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border-radius: 50%;
+  }
+  .launch.small.live {
+    border-color: var(--c-love);
+    background: var(--c-love);
+    color: var(--c-base);
   }
   @media (prefers-reduced-motion: reduce) {
     .more,

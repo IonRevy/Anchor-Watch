@@ -1,12 +1,12 @@
 //! A monitor or one window, captured.
 //!
-//! Windows Graphics Capture is the usual way (`wgc`). Windows draws a yellow outline round
-//! what it captures, and only Windows 11 lets an app ask for none. Where the outline is
-//! not wanted and Windows cannot leave it out, a monitor is captured with Desktop
-//! Duplication and a window is cut out of its monitor's duplication or printed by Windows
-//! (`duplication`): none of that draws an outline. A monitor shown by an AMD card is
-//! captured with AMD Direct Capture (`amd`) where the driver has it: no outline on any
-//! Windows, and no copy. Which way a capture goes is decided by [`ways`].
+//! Whoever opens a capture says which of two methods it goes by ([`Method`]). DXGI: a
+//! monitor is captured with Desktop Duplication, and a window is cut out of its monitor's
+//! duplication or printed by Windows (`duplication`); none of that draws anything on the
+//! screen. WGC: Windows Graphics Capture (`wgc`), which draws a yellow outline round what
+//! it captures; only Windows 11 lets an app ask for none. A monitor shown by an AMD card
+//! and captured by DXGI goes by AMD Direct Capture (`amd`) where the driver has it: no
+//! outline either, and no copy. The ways tried, in their order, are listed by [`ways`].
 //!
 //! Pictures are pulled, not pushed: whoever reads a capture takes a picture when it needs
 //! one ([`Capture::take`]) and gets the newest. Pictures that came in meanwhile were
@@ -19,6 +19,7 @@
 
 mod amd;
 mod duplication;
+mod same;
 mod wgc;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,24 +49,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::gpu::Gpu;
 use amd::Direct;
 use duplication::{Duplicated, Windowed, ours};
+use same::Told;
 use wgc::Graphics;
 
-/// Windows draws its yellow outline round what is captured.
-static OUTLINE: AtomicBool = AtomicBool::new(true);
-
-/// Whether Windows's yellow outline is wanted round a screen or window captured from now
-/// on. Captures that are running keep what they started with.
-pub fn set_outline(on: bool) {
-    OUTLINE.store(on, Ordering::Relaxed);
-}
-
-/// Whether going without the outline means capturing another way than Windows Graphics
-/// Capture, which costs more for a window. True before Windows 11, where Windows Graphics
-/// Capture cannot leave the outline out.
-pub fn outline_needs_other_capture() -> bool {
-    static NEEDED: OnceLock<bool> = OnceLock::new();
-    *NEEDED.get_or_init(|| {
-        !ApiInformation::IsPropertyPresent(
+/// Whether this Windows lets Windows Graphics Capture leave its yellow outline out
+/// (`IsBorderRequired`): Windows 11 does, Windows 10 has no such switch.
+pub fn graphics_hides_outline() -> bool {
+    static CAN: OnceLock<bool> = OnceLock::new();
+    *CAN.get_or_init(|| {
+        ApiInformation::IsPropertyPresent(
             &windows::core::HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession"),
             &windows::core::HSTRING::from("IsBorderRequired"),
         )
@@ -73,25 +65,23 @@ pub fn outline_needs_other_capture() -> bool {
     })
 }
 
-thread_local! {
-    /// Captures started on this thread now show no outline, whatever the switch says.
-    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// The two methods of capturing a screen or a window that a person chooses between.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Method {
+    /// Desktop Duplication: nothing is drawn on the screen.
+    #[default]
+    Dxgi,
+    /// Windows Graphics Capture: with Windows' yellow outline, unless it is asked to
+    /// leave it out and can.
+    Wgc,
 }
 
-/// Runs `start` with every capture it starts on this thread left without Windows'
-/// outline where that can be done: for one picture (a thumbnail), which would otherwise
-/// flash the outline round a screen or a window each time it is taken.
-pub(crate) fn quietly<T>(start: impl FnOnce() -> T) -> T {
-    QUIET.set(true);
-    let made = start();
-    QUIET.set(false);
-    made
-}
-
-/// A capture started now is to show Windows' outline.
-fn outlined() -> bool {
-    OUTLINE.load(Ordering::Relaxed) && !QUIET.get()
-}
+/// How long a picture waits for the card to say whether it shows anything new, at most:
+/// after that it counts as new.
+const LATE: Duration = Duration::from_millis(60);
+/// For how long pictures are taken as new without asking, once the card was late to say
+/// that one was.
+const UNASKED: Duration = Duration::from_secs(2);
 
 /// What to capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +97,17 @@ pub enum Target {
 pub struct CaptureOptions {
     /// How many pictures a second are taken. Ways that can are told not to make more.
     pub fps: u32,
+    pub method: Method,
+    /// Whether Windows Graphics Capture's yellow outline is wanted. Not wanted, Windows
+    /// is asked to leave it out, which only Windows 11 does.
+    pub outline: bool,
+}
+
+impl CaptureOptions {
+    /// By DXGI, which draws no outline.
+    pub fn new(fps: u32) -> Self {
+        Self { fps, method: Method::Dxgi, outline: false }
+    }
 }
 
 /// One way of capturing, as [`ways`] lists them.
@@ -114,7 +115,7 @@ pub struct CaptureOptions {
 pub enum Kind {
     /// AMD Direct Capture: a monitor shown by an AMD card.
     Amd,
-    /// Windows Graphics Capture: a monitor or a window, with the outline on Windows 10.
+    /// Windows Graphics Capture: a monitor or a window.
     Graphics,
     /// A whole monitor with Desktop Duplication.
     Duplicated,
@@ -122,21 +123,17 @@ pub enum Kind {
     Windowed,
 }
 
-/// The ways to try for `target`, best first. `outline` is whether Windows' outline is
-/// wanted; `graphics_hides_outline` whether Windows Graphics Capture can leave it out
-/// (Windows 11); `amd` whether the monitor is shown by an AMD card whose driver has
-/// Direct Capture, which is tried first (it draws no outline, which nobody misses).
-pub fn ways(target: Target, outline: bool, graphics_hides_outline: bool, amd: bool) -> Vec<Kind> {
-    let other = !outline && !graphics_hides_outline;
-    let mut ways = match target {
-        Target::Monitor(_) if other => vec![Kind::Duplicated, Kind::Graphics],
-        Target::Window(_) if other => vec![Kind::Windowed, Kind::Graphics],
-        _ => vec![Kind::Graphics],
-    };
-    if amd && matches!(target, Target::Monitor(_)) {
-        ways.insert(0, Kind::Amd);
+/// The ways to try for `target` by `method`, best first. WGC is Windows Graphics Capture
+/// and nothing else. DXGI falls back on it where duplication fails; `amd` is whether the
+/// monitor is shown by an AMD card whose driver has Direct Capture, which DXGI then tries
+/// first.
+pub fn ways(target: Target, method: Method, amd: bool) -> Vec<Kind> {
+    match (method, target) {
+        (Method::Wgc, _) => vec![Kind::Graphics],
+        (Method::Dxgi, Target::Monitor(_)) if amd => vec![Kind::Amd, Kind::Duplicated, Kind::Graphics],
+        (Method::Dxgi, Target::Monitor(_)) => vec![Kind::Duplicated, Kind::Graphics],
+        (Method::Dxgi, Target::Window(_)) => vec![Kind::Windowed, Kind::Graphics],
     }
-    ways
 }
 
 /// One picture taken from a capture. Its texture stays valid while the capture keeps
@@ -195,6 +192,15 @@ pub struct Capture {
     held: Option<Frame>,
     /// Why the capture does not go the way it was meant to, if it does not.
     note: Option<String>,
+    /// Tells a picture Windows Graphics Capture hands over from the one before it.
+    same: same::Same,
+    /// When Windows Graphics Capture's newest picture was last looked at.
+    asked: Instant,
+    /// A picture the card has not yet said of whether it shows what the last one taken
+    /// shows, and since when: not handed out until it has.
+    waiting: Option<(Frame, Instant)>,
+    /// Until when pictures are taken as new without the card being asked.
+    unasked: Option<Instant>,
     /// Since when pictures are counted and how many came, while a debug build is asked
     /// to say (`AW_CAPTURE_LOG`).
     counted: Option<(Instant, u32)>,
@@ -206,7 +212,7 @@ pub struct Capture {
 impl Capture {
     /// Starts capturing `target`, the first way of [`ways`] that works.
     pub fn open(gpu: &Gpu, target: Target, options: CaptureOptions) -> Result<Self> {
-        let outline = outlined();
+        let outline = options.outline;
         let (arrived, arrivals) = mpsc::channel();
         let monitor = match target {
             Target::Monitor(index) => Some(monitor_handle(index)?),
@@ -224,7 +230,7 @@ impl Capture {
         let mut note = None;
         let mut failed = None;
         let amd = monitor.is_some() && amd::possible(gpu);
-        for kind in ways(target, outline, !outline_needs_other_capture(), amd) {
+        for kind in ways(target, options.method, amd) {
             let started = match (kind, monitor, window) {
                 (Kind::Amd, Some(m), _) => Direct::start(gpu, m, options.fps, arrived.clone())
                     .map(|d| (d.size, Source::Amd(d))),
@@ -248,15 +254,11 @@ impl Capture {
             };
             match started {
                 Ok((size, source)) => {
-                    // Only a way that shows the outline where it was not wanted needs a word.
+                    // Another method than the one asked for needs a word.
                     if let Some(e) = failed.take()
                         && matches!(source, Source::Graphics(_))
-                        && !outline
-                        && outline_needs_other_capture()
                     {
-                        note = Some(format!(
-                            "{e:#}, so it is captured with Windows Graphics Capture, outline and all"
-                        ));
+                        note = Some(format!("{e:#}, so it is captured with Windows Graphics Capture{}", outline_and_all()));
                     }
                     return Ok(Self {
                         source,
@@ -267,6 +269,10 @@ impl Capture {
                         fps: options.fps,
                         held: None,
                         note,
+                        same: Default::default(),
+                        asked: Instant::now(),
+                        waiting: None,
+                        unasked: None,
                         counted: (cfg!(debug_assertions)
                             && std::env::var_os("AW_CAPTURE_LOG").is_some())
                         .then(|| (Instant::now(), 0)),
@@ -324,18 +330,67 @@ impl Capture {
             && let Some(handle) = self.window
         {
             let graphics =
-                Graphics::of_window(&self.device, handle, true, self.fps, self.arrived.clone())?;
+                Graphics::of_window(&self.device, handle, false, self.fps, self.arrived.clone())?;
             self.source = Source::Graphics(graphics);
-            self.note = Some(
-                "Windows cannot print this window, so it is captured with Windows Graphics Capture, outline and all"
-                    .into(),
-            );
+            self.note = Some(format!(
+                "Windows cannot print this window, so it is captured with Windows Graphics Capture{}",
+                outline_and_all()
+            ));
+        }
+        // A picture the card had not said of whether it shows anything new: asked again.
+        if let Some((_, since)) = &self.waiting {
+            let late = since.elapsed() >= LATE;
+            match self.same.answer() {
+                Told::Later if !late => {
+                    self.count(false);
+                    return Ok(None);
+                }
+                Told::Same => self.waiting = None,
+                // It does (or the card never said): it is the newest. Pictures that
+                // change while the card is this busy are taken as they come for a while,
+                // or every other one would wait a turn for its count.
+                Told::Changed | Told::Later => {
+                    self.unasked = Some(Instant::now() + UNASKED);
+                    self.held = self.waiting.take().map(|(frame, _)| frame);
+                    self.count(true);
+                    return Ok(self.held.as_ref());
+                }
+            }
         }
         let frame = match &mut self.source {
             Source::Amd(direct) => direct.newest()?,
-            Source::Graphics(graphics) => graphics.newest()?,
+            // Windows Graphics Capture hands pictures over at the screen's rate (144 a
+            // second), and whoever has no use for the last one asks again at once: asked
+            // sooner than a picture of the stream lasts, the newest waits where it is.
+            Source::Graphics(_) if self.held.is_some() && self.fps > 0 && self.asked.elapsed() < Duration::from_secs(1) * 9 / (10 * self.fps) => None,
+            Source::Graphics(graphics) => {
+                self.asked = Instant::now();
+                graphics.newest()?
+            }
             Source::Screen(screen) => ours(screen.shared()),
             Source::Window(printed) => ours(printed.shared()),
+        };
+        // A picture that shows what the last one taken shows is no new picture, whichever
+        // way it came: Windows Graphics Capture hands pictures over whether anything
+        // changed or not, and a screen counts as changed when something moved behind the
+        // window cut out of it. Such a picture is handed back, and the last one stays the
+        // newest (`same`).
+        let frame = match (frame, &self.held) {
+            (Some(new), Some(old))
+                if (new.content_width, new.content_height) == (old.content_width, old.content_height)
+                    && self.unasked.is_none_or(|until| Instant::now() >= until) =>
+            {
+                match self.same.ask(&old.texture, &new.texture, new.content_width, new.content_height) {
+                    Told::Same => None,
+                    Told::Changed => Some(new),
+                    // The card has not said yet: the picture waits until it has.
+                    Told::Later => {
+                        self.waiting = Some((new, Instant::now()));
+                        None
+                    }
+                }
+            }
+            (new, _) => new,
         };
         self.count(frame.is_some());
         Ok(match frame {
@@ -395,6 +450,11 @@ impl Capture {
         );
         self.counted = Some((Instant::now(), 0));
     }
+}
+
+/// What a note says of Windows Graphics Capture standing in where no outline was meant.
+fn outline_and_all() -> &'static str {
+    if graphics_hides_outline() { "" } else { ", outline and all" }
 }
 
 /// The monitor at `index` in [`monitors`], or the primary one.
@@ -567,30 +627,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn graphics_capture_unless_the_outline_must_go_and_it_cannot_leave_it_out() {
+    fn each_method_goes_its_own_way_and_only_dxgi_falls_back() {
         let monitor = Target::Monitor(None);
         let window = Target::Window(1);
-        // The outline wanted: Windows Graphics Capture, either way.
-        assert_eq!(ways(monitor, true, false, false), [Kind::Graphics]);
-        assert_eq!(ways(window, true, false, false), [Kind::Graphics]);
-        // Windows 11 leaves it out itself.
-        assert_eq!(ways(monitor, false, true, false), [Kind::Graphics]);
-        assert_eq!(ways(window, false, true, false), [Kind::Graphics]);
-        // Windows 10 without the outline: duplication first, Graphics Capture if that fails.
-        assert_eq!(ways(monitor, false, false, false), [Kind::Duplicated, Kind::Graphics]);
-        assert_eq!(ways(window, false, false, false), [Kind::Windowed, Kind::Graphics]);
+        assert_eq!(ways(monitor, Method::Wgc, false), [Kind::Graphics]);
+        assert_eq!(ways(window, Method::Wgc, false), [Kind::Graphics]);
+        assert_eq!(ways(monitor, Method::Dxgi, false), [Kind::Duplicated, Kind::Graphics]);
+        assert_eq!(ways(window, Method::Dxgi, false), [Kind::Windowed, Kind::Graphics]);
     }
 
     #[test]
-    fn a_monitor_on_an_amd_card_tries_direct_capture_first_and_a_window_never_does() {
+    fn a_monitor_on_an_amd_card_tries_direct_capture_first_by_dxgi_only() {
         let monitor = Target::Monitor(Some(1));
         let window = Target::Window(1);
-        assert_eq!(ways(monitor, true, false, true), [Kind::Amd, Kind::Graphics]);
-        assert_eq!(
-            ways(monitor, false, false, true),
-            [Kind::Amd, Kind::Duplicated, Kind::Graphics]
-        );
-        assert_eq!(ways(window, false, false, true), [Kind::Windowed, Kind::Graphics]);
-        assert_eq!(ways(window, true, true, true), [Kind::Graphics]);
+        assert_eq!(ways(monitor, Method::Dxgi, true), [Kind::Amd, Kind::Duplicated, Kind::Graphics]);
+        assert_eq!(ways(monitor, Method::Wgc, true), [Kind::Graphics]);
+        assert_eq!(ways(window, Method::Dxgi, true), [Kind::Windowed, Kind::Graphics]);
     }
 }

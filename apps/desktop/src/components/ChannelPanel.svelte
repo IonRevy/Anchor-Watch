@@ -24,6 +24,10 @@
 
   /** Counts volumes set from a menu, so the sliders are drawn again with them. */
   let volumesSet = $state(0);
+  /** Counts every move of a volume slider, so who is muted for me is read again. */
+  let volumeMoved = $state(0);
+  /** Whether this user muted that person for themself ("Mute for me", or their volume at 0). */
+  const silenced = (id: string) => (void volumesSet, void volumeMoved, (voice.settings.volumes[id] ?? 1) === 0);
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
   let renaming = $state<string | null>(null);
   let renameText = $state('');
@@ -219,19 +223,20 @@
               <div class="voicers">
                 {#each people as p (p.id)}
                   {@const face = sounding.face(p.id)}
+                  {@const quiet = !p.me && silenced(p.id)}
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div class="voicer" oncontextmenu={(e) => voicerMenu(e, p, c.room)}>
                     {#if p.live}<span class="on-air" role="img" aria-label="Live"></span>{/if}
                     {#if face}
-                      <span class="face" class:speaking={app.speaking.includes(p.id)}>{#if face.url}<img src={face.url} alt="" draggable="false" />{:else}{face.icon}{/if}</span>
+                      <span class="face" class:speaking={!quiet && app.speaking.includes(p.id)} class:silenced={quiet}>{#if face.url}<img src={face.url} alt="" draggable="false" />{:else}{face.icon}{/if}</span>
                     {:else}
-                      <Avatar person={p} size={32} bubble={false} speaking={app.speaking.includes(p.id)} />
+                      <Avatar person={p} size={32} bubble={false} speaking={app.speaking.includes(p.id)} silenced={quiet} />
                     {/if}
                     <span>{p.nickname || p.name}</span>
                     {#if p.muted || p.deafened}<Icon name="mic-off" size={14} />{/if}
                     {#if p.deafened}<Icon name="headphone-off" size={14} />{/if}
                     {#if !p.me && app.me?.voice === c.room}
-                      {#key volumesSet}<span class="vol"><Level value={Math.round((voice.settings.volumes[p.id] ?? 1) * 100)} label="{p.nickname || p.name}'s volume" oninput={(v) => voice.setVolume(p.id, v / 100)} /></span>{/key}
+                      {#key volumesSet}<span class="vol"><Level value={Math.round((voice.settings.volumes[p.id] ?? 1) * 100)} label="{p.nickname || p.name}'s volume" oninput={(v) => (voice.setVolume(p.id, v / 100), (volumeMoved += 1))} /></span>{/key}
                     {/if}
                   </div>
                   {#if app.music[p.id] !== undefined}
@@ -377,7 +382,8 @@
     display: flex;
     width: 84px;
     min-width: 0;
-    margin-left: auto;
+    /* Clear of the panel's edge: the knob at 200% (larger while held) stays inside it. */
+    margin: 0 8px 0 auto;
     opacity: 0;
   }
   .voicer:hover .vol,
@@ -399,6 +405,10 @@
   }
   .face.speaking {
     box-shadow: 0 0 0 2px var(--c-foam);
+  }
+  /* Muted for me: the same outline, there all the time. */
+  .face.silenced {
+    box-shadow: 0 0 0 2px var(--c-love);
   }
   .face img {
     width: 100%;
