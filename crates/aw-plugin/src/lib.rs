@@ -24,6 +24,7 @@ pub mod helper;
 pub mod layout;
 pub mod list;
 pub mod manifest;
+pub mod release;
 pub mod sign;
 
 pub use manifest::{Dependency, DependencyKind, Manifest, Setting, SettingKind};

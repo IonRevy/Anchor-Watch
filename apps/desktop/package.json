@@ -4,6 +4,7 @@
   "version": "1.0.1",
   "type": "module",
   "scripts": {
+    "sign-release": "cargo run -q -p aw-plugin --example sign -- ../../.keys/plugin-author.key --release %npm_package_version% \"../../target/release/Anchor Watch.exe\"",
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",

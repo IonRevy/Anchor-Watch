@@ -8,7 +8,7 @@
    * says what it is.
    */
   import { onMount } from 'svelte';
-  import { invoke, isTauri } from '@tauri-apps/api/core';
+  import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
   import { getVersion } from '@tauri-apps/api/app';
   import { app } from '../../lib/app.svelte';
   import { setDisplayName } from '../../lib/backend';
@@ -205,15 +205,19 @@
   const short = (v: string) => v.replace(/^(\d+\.\d+)\.0(?=-|$)/, '$1').replace(/-beta.*$/, 'B');
   if (isTauri()) void getVersion().then((v) => (version = short(v)), () => {});
   // Where releases are published is not set yet: until it is, there is nothing to ask.
-  /** The newer version the check found, as it is shown; null before a check and when this is the latest. */
-  let newer = $state<string | null>(null);
+  /** The newer version the check found (`direct`: the app can fetch it itself); null before a check and when this is the latest. */
+  let newer = $state<{ version: string; direct: boolean } | null>(null);
+  /** How far the newer version's download is, in percent; null when none runs. */
+  let fetching = $state<number | null>(null);
+  /** The version an update put in place, which the next start runs. */
+  let updated = $state<string | null>(null);
   let checking = $state(false);
   /** Asks the project's GitHub page for its latest release. Only here, only when pressed. */
   async function checkUpdate() {
     if (checking) return;
     checking = true;
     try {
-      newer = isTauri() ? await invoke<string | null>('check_update') : null;
+      newer = isTauri() ? await invoke<{ version: string; direct: boolean } | null>('check_update') : null;
       if (!newer) app.say('This is the latest version.');
     } catch (e) {
       app.fail(String(e));
@@ -221,6 +225,22 @@
       checking = false;
     }
   }
+  /** Fetches the newer version and puts it in this program's place; a release without a signed program is opened in the browser. */
+  async function update() {
+    if (!newer || fetching !== null) return;
+    if (!newer.direct) return openReleases();
+    fetching = 0;
+    try {
+      const progress = new Channel<number>();
+      progress.onmessage = (percent) => (fetching = percent);
+      updated = await invoke<string>('install_update', { progress });
+    } catch (e) {
+      app.fail(String(e));
+    } finally {
+      fetching = null;
+    }
+  }
+  const restart = () => void invoke('restart_updated').catch((e) => app.fail(String(e)));
   const openReleases = () => void invoke('open_link', { url: 'https://github.com/IonRevy/Anchor-Watch/releases' }).catch((e) => app.fail(String(e)));
 </script>
 
@@ -357,8 +377,12 @@
         <!-- At the bottom: which version this is, and the words that look for a newer one. -->
         <div class="aboutfoot">
           <p class="about muted">App version {version}</p>
-          {#if newer}
-            <p class="about"><button class="words" onclick={openReleases}>Version {newer} is available</button></p>
+          {#if updated}
+            <p class="about"><button class="words" onclick={restart}>Restart to use version {updated}</button></p>
+          {:else if newer && fetching !== null}
+            <p class="about muted">Downloading version {newer.version}, {fetching}%</p>
+          {:else if newer}
+            <p class="about"><button class="words" onclick={update}>Update to version {newer.version}</button></p>
           {:else}
             <p class="about"><button class="words" onclick={checkUpdate}>{checking ? 'Checking…' : 'Check for update'}</button></p>
           {/if}

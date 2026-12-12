@@ -79,6 +79,22 @@ impl Http {
         self.send("GET", url, headers, &[])
     }
 
+    /// Fetches something large, handing its body on a piece at a time (see
+    /// `Web::download`); the reply's body is empty unless the server refused.
+    pub fn download(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        piece: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<Reply> {
+        let (base, path) = split(url)?;
+        let answer = self.0.download(&Server::parse(base)?, path, headers, TIMEOUT, piece)?;
+        Ok(Reply {
+            status: answer.status,
+            body: answer.body,
+        })
+    }
+
     /// A form, as sign-in servers take them.
     pub fn post_form(&self, url: &str, fields: &[(&str, &str)]) -> Result<Reply> {
         self.send(

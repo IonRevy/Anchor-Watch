@@ -161,6 +161,34 @@ impl Web {
         body: &[u8],
         timeout: Duration,
     ) -> Result<Answer> {
+        self.exchange(server, method, path, headers, body, timeout, None)
+    }
+
+    /// Fetches something large: the body of a successful answer goes to `piece` as it
+    /// comes, and is not kept. Any other answer's body is returned as `send` does.
+    /// Redirects are followed (Windows does), to another server too.
+    pub fn download(
+        &self,
+        server: &Server,
+        path: &str,
+        headers: &[(&str, &str)],
+        timeout: Duration,
+        piece: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<Answer> {
+        self.exchange(server, "GET", path, headers, &[], timeout, Some(piece))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exchange(
+        &self,
+        server: &Server,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        timeout: Duration,
+        mut piece: Option<&mut dyn FnMut(&[u8]) -> Result<()>>,
+    ) -> Result<Answer> {
         let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
         let unreachable = || format!("could not reach {}", server.display());
         unsafe {
@@ -217,6 +245,25 @@ impl Web {
             )?;
             let location = header(request.0, WINHTTP_QUERY_LOCATION);
             let mut response = Vec::new();
+            // A download's pieces are handed on only when the server said yes.
+            let piece = piece.as_mut().filter(|_| (200..300).contains(&status));
+            if let Some(piece) = piece {
+                let mut buffer = vec![0u8; 64 * 1024];
+                loop {
+                    let mut read = 0u32;
+                    WinHttpReadData(request.0, buffer.as_mut_ptr() as *mut c_void, buffer.len() as u32, &mut read)
+                        .map_err(|e| anyhow!("{}: {}", unreachable(), describe(&e)))?;
+                    if read == 0 {
+                        break;
+                    }
+                    piece(&buffer[..read as usize])?;
+                }
+                return Ok(Answer {
+                    status: status as u16,
+                    body: response,
+                    location,
+                });
+            }
             loop {
                 let mut available = 0u32;
                 WinHttpQueryDataAvailable(request.0, &mut available)

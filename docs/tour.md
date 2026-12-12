@@ -605,7 +605,7 @@ Every plugin is off until you switch it on. **Add a plugin** installs one from a
 
 ### About
 
-The app's name, credits, version, and the update check. **Check for update** asks the project's GitHub page for its latest release, only when you press it. If there is a newer version, the words change to say which, and pressing them opens the releases page in your browser. Nothing is downloaded or installed by the app, and it never checks by itself. If this is the latest version, a short notice says so.
+The app's name, credits, version, and the update check. **Check for update** asks the project's GitHub page for its latest release, only when you press it. If there is a newer version, the words change to **Update to version** and its number. Pressing them downloads the new program, with the percent shown, and checks that it is signed by Anchor Watch before it takes the old program's place; a download that fails the check is deleted. The words then read **Restart to use version** and its number: press them, or just close the app, and the next start is the new version, which deletes the old file. A release published without a signed program opens the releases page in your browser instead. The app never checks by itself. If this is the latest version, a short notice says so.
 
 ![Settings, About](screenshots/settings-about.png)
 

@@ -124,6 +124,8 @@ fn main() {
         }
         folders::place_webview();
     }
+    // What an update left beside the program: the version before.
+    update::clear_leftovers();
     // A reset asked for by the last run: before anything of ours is open.
     reset::run_pending();
     // Settings open before any command runs: the host's state starts from them.
@@ -210,6 +212,8 @@ fn main() {
             ui_ready,
             open_link,
             update::check_update,
+            update::install_update,
+            update::restart_updated,
             plugins::plugins_list,
             plugins::check_plugins,
             plugins::set_plugin_on,

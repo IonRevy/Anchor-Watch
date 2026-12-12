@@ -61,8 +61,9 @@ const DEV: &str = "plugins.dev";
 /// id: no other key is taken for that id after.
 const AUTHORS: &str = "plugins.authors";
 
-/// The key Anchor Watch's own plugins are signed with (`aw_plugin::sign`).
-const OWN_KEY: &str = "5b01de15d4aa06dfd194d0beea9f85e252447940f366a8b6d248652137c5af5e5b429fae8a0012f9ae8382e58fdc762f7652bd9d7cbe25f2a5490aa50aeb3251";
+/// The key Anchor Watch's own plugins are signed with (`aw_plugin::sign`), and its
+/// releases (`update.rs`).
+pub(crate) const OWN_KEY: &str = "5b01de15d4aa06dfd194d0beea9f85e252447940f366a8b6d248652137c5af5e5b429fae8a0012f9ae8382e58fdc762f7652bd9d7cbe25f2a5490aa50aeb3251";
 
 /// Why an installed plugin signed by `signer` is not taken, given the key remembered for
 /// its id; None if it is. A plugin must be signed, and by the key its id was first seen
