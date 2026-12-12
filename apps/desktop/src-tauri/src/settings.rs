@@ -12,7 +12,6 @@ use anyhow::Result;
 use aw_db::{AudioTrackRow, Clip, Db, EncoderProfile, NewClip};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tauri::AppHandle;
 
 const FILE_NAME: &str = "anchor-watch.db";
 const MAX_NAME_CHARS: usize = 40;
@@ -52,7 +51,7 @@ pub struct Settings {
 impl Settings {
     /// Opens the database. `AW_DATA_DIR` puts it in another folder (a test uses a fresh
     /// one).
-    pub fn open(_app: &AppHandle) -> Settings {
+    pub fn open() -> Settings {
         let dir = match crate::dev_var("AW_DATA_DIR") {
             Some(dir) => Ok(PathBuf::from(dir)),
             None => crate::folders::data(),
@@ -107,6 +106,28 @@ impl Settings {
 
     pub fn set<T: Serialize + ?Sized>(&self, key: &str, value: &T) {
         self.write(key, |db| db.set_setting(key, value));
+    }
+
+    /// A setting that holds a secret (a stream key, a passphrase): read back from what
+    /// [`Settings::set_sealed`] wrote. Anything else under the key reads as not set.
+    pub fn get_sealed<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let hex: String = self.get(key)?;
+        if hex.len() % 2 != 0 || !hex.is_ascii() {
+            return None;
+        }
+        let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()?;
+        let plain = aw_social::crypto::unprotect(&bytes).ok()?;
+        serde_json::from_slice(&plain).ok()
+    }
+
+    /// Saves a setting that holds a secret: sealed for this Windows user (DPAPI, as the
+    /// identity file is) and kept as hex, so the database file alone gives nothing away.
+    pub fn set_sealed<T: Serialize + ?Sized>(&self, key: &str, value: &T) {
+        let sealed = serde_json::to_vec(value).map_err(|e| e.to_string()).and_then(|plain| aw_social::crypto::protect(&plain).map_err(|e| format!("{e:#}")));
+        match sealed {
+            Ok(bytes) => self.set(key, &bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            Err(e) => eprintln!("settings: could not seal {key}, so it is not saved: {e}"),
+        }
     }
 
     pub fn encoder_profile(&self, name: &str) -> Option<EncoderProfile> {

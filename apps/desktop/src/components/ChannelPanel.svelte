@@ -10,6 +10,7 @@
    * longer. Only the open channel has a border.
    */
   import { app } from '../lib/app.svelte';
+  import { introOff, setIntroOff } from '../lib/alerts';
   import { editGroup, formatBytes, readRoom, setSaved, type ChannelView, type Person } from '../lib/social';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -63,7 +64,7 @@
           void setSaved(room, true, days)
             .then(() => app.refresh())
             .then(() => app.say(days ? `Kept for ${label}.` : 'Kept until you stop saving it.'))
-            .catch((e) => app.say(String(e))),
+            .catch((e) => app.fail(String(e))),
       });
     }
     if (saved) items.push({ label: 'Stop saving (delete when the app closes)', danger: true, action: () => void setSaved(room, false, null).then(() => app.refresh()) });
@@ -85,8 +86,7 @@
 
   /** Someone in a voice channel: their card, and what we hear of them. */
   function voicerMenu(e: MouseEvent, p: Person, room: string) {
-    if (!g) return;
-    const gid = g.id;
+    const gid = g?.id ?? null;
     const row = e.currentTarget as HTMLElement;
     if (p.me) {
       const items: MenuItem[] = [{ label: 'Profile and friends', action: () => (app.popup = { kind: 'profile' }) }];
@@ -99,13 +99,20 @@
       }
       return contextMenu.open(e, items);
     }
+    // The same menu in a group's voice channel and in a call between two people.
     const items: MenuItem[] = [{ label: 'Open card', action: () => (app.popup = { kind: 'member', id: p.id, group: gid, top: row.getBoundingClientRect().top }) }];
+    // Their intro (the sound button that plays when they join) is heard, or the join sound in its place.
+    const noIntro = introOff(p.id);
+    items.push({ label: noIntro ? 'Enable custom intro' : 'Disable custom intro', action: () => setIntroOff(p.id, !noIntro) });
     if (app.me?.voice === room) {
       const silent = (voice.settings.volumes[p.id] ?? 1) === 0;
       items.push(
         { label: silent ? 'Unmute for me' : 'Mute for me', action: () => (voice.setVolume(p.id, silent ? 1 : 0), (volumesSet += 1)) },
-        // Their voice is evened out by itself (0 to 500%); this is where it stands now.
-        ...(voice.settings.leveling ? [{ label: 'Evened out at', shows: { read: () => { const g = voice.levelOf(p.id); return g === null ? null : g * 100; }, unit: '%' } }] : []),
+        // Their voice is evened out by itself (0 to 500%): this is where it stands now.
+        // Clicked, it is set by hand instead, on a slider; the number hands it back.
+        ...(voice.settings.leveling || voice.manualOf(p.id) !== null
+          ? [{ label: 'Evened out at', level: { read: () => { const g = voice.levelOf(p.id); return g === null ? null : g * 100; }, manual: ((m) => (m === null ? null : m * 100))(voice.manualOf(p.id)), max: 500, set: (v: number | null) => voice.setManual(p.id, v === null ? null : v / 100) } }]
+          : []),
       );
       // What they may do with what we share through a plugin: its grants, in its words.
       const shared = app.sharedPlugin ? plugins.part(app.sharedPlugin) : null;
@@ -143,7 +150,7 @@
       await editGroup(g.id, { kind: 'deleteChannel', channel: c.id });
       await app.refresh();
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     } finally {
       deleting = null;
     }
@@ -183,6 +190,14 @@
           {#if d.unread}<span class="badge">{d.unread}</span>{/if}
           <span class="size">{d.saved ? '● ' : ''}{formatBytes(d.size)}</span>
         </button>
+        <!-- The chat's call, while someone is in it: its row and who is there, as a group's voice channel. -->
+        {#if app.inVoice(d.room).length}
+          <button class="row" aria-label={app.me?.voice === d.room ? `Voice chat with ${d.name}` : `Join the voice chat with ${d.name}`} onclick={() => (app.me?.voice === d.room ? (app.room = d.room) : void app.joinVoice(d.room))}>
+            <Icon name="volume-max" size={22} />
+            <span class="name">Voice chat</span>
+          </button>
+          {@render voicers(d.room)}
+        {/if}
       {:else}
         <p class="empty">No chats yet. Open a friend's card and choose Send Message.</p>
       {/each}
@@ -218,7 +233,20 @@
             {#if c.saved}<span class="size">{formatBytes(c.size)}</span>{/if}
           </button>
           {#if c.kind === 'voice'}
-            {@const people = app.inVoice(c.room)}
+            {@render voicers(c.room)}
+          {/if}
+        {/if}
+      {/each}
+    </div>
+  {:else}
+    <p class="empty">Make a group with +, or join one from an invite.</p>
+  {/if}
+</section>
+
+<!-- Who is in a voice channel or a call, under its row. -->
+{#snippet voicers(room: string)}
+            {@const people = app.inVoice(room)}
+            {@const c = { room }}
             {#if people.length}
               <div class="voicers">
                 {#each people as p (p.id)}
@@ -247,14 +275,7 @@
                 {/each}
               </div>
             {/if}
-          {/if}
-        {/if}
-      {/each}
-    </div>
-  {:else}
-    <p class="empty">Make a group with +, or join one from an invite.</p>
-  {/if}
-</section>
+{/snippet}
 
 {#if menu}
   <Menu {...menu} onclose={() => (menu = null)} />
@@ -274,7 +295,7 @@
   /* 40px in all, which puts the divider under it level with the one under the profile
      picture (GroupRail): 58px of picture there, a border, the padding and this here. */
   h1 {
-    margin: 0 0 6px;
+    margin: 0 0 var(--btn-gap);
     font-size: var(--fs-group);
     line-height: 34px;
     font-weight: 400;
@@ -311,9 +332,9 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 36px;
-    padding: 0 10px 0 4px;
+    gap: var(--gap);
+    min-height: var(--ctl-h);
+    padding: 0 var(--pad-1) 0 var(--gap-sm);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -337,12 +358,12 @@
     min-height: 30px;
   }
   .confirm {
-    padding-left: 10px;
+    padding-left: var(--step);
     color: var(--c-text);
   }
   .confirm .btn {
     min-height: 28px;
-    padding: 0 10px;
+    padding: 0 var(--step);
   }
   .name {
     flex: 1;
@@ -353,8 +374,8 @@
   }
   .badge {
     min-width: 20px;
-    padding: 0 6px;
-    border-radius: 10px;
+    padding: 0 var(--btn-gap);
+    border-radius: var(--r-pill);
     background: var(--c-love);
     color: var(--c-base);
     text-align: center;
@@ -367,14 +388,14 @@
   .voicers {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
     padding: 0 0 4px calc(36px - var(--pad-2) - 1px);
   }
   .voicer {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
     color: var(--c-subtle);
   }
   /* Their volume for you, there when the pointer is on the row. */
@@ -383,7 +404,7 @@
     width: 84px;
     min-width: 0;
     /* Clear of the panel's edge: the knob at 200% (larger while held) stays inside it. */
-    margin: 0 8px 0 auto;
+    margin: 0 var(--gap) 0 auto;
     opacity: 0;
   }
   .voicer:hover .vol,
@@ -404,11 +425,11 @@
     overflow: hidden;
   }
   .face.speaking {
-    box-shadow: 0 0 0 2px var(--c-foam);
+    box-shadow: 0 0 0 var(--border-w-2) var(--c-foam);
   }
   /* Muted for me: the same outline, there all the time. */
   .face.silenced {
-    box-shadow: 0 0 0 2px var(--c-love);
+    box-shadow: 0 0 0 var(--border-w-2) var(--c-love);
   }
   .face img {
     width: 100%;
@@ -420,8 +441,8 @@
   .music {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding-left: 18px;
+    gap: var(--gap);
+    padding-left: calc(2 * var(--step));
     color: var(--c-subtle);
   }
   /* Live: a dot to the left of the person's picture, blinking. */
@@ -448,6 +469,6 @@
   }
   .empty {
     color: var(--c-muted);
-    padding: 8px 6px;
+    padding: var(--gap) var(--btn-gap);
   }
 </style>

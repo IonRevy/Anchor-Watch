@@ -551,16 +551,50 @@ pub struct Recorder {
     /// Nothing is kept until the first keyframe: a recording starts with one.
     keyframed: AtomicBool,
     bytes: AtomicU64,
+    /// Writing failed: said once, and nothing more is written.
+    broken: AtomicBool,
+    /// The disk was found almost full: said once.
+    low: AtomicBool,
+    /// How much was written when the disk's room was last looked at.
+    looked: AtomicU64,
 }
+
+/// The disk's room is looked at each time this much more was recorded.
+const LOOK_EVERY: u64 = 64 << 20;
+/// Less room than this is almost full.
+const ALMOST_FULL: u64 = 2 << 30;
 
 impl Recorder {
     fn keep(&self, record: Record) {
-        self.bytes
-            .fetch_add(record.data.len() as u64, Ordering::Relaxed);
+        if self.broken.load(Ordering::Relaxed) {
+            return;
+        }
+        let bytes = self.bytes.fetch_add(record.data.len() as u64, Ordering::Relaxed);
         if let Err(e) = self.cache.append(&record) {
             eprintln!("recording: {e:#}");
+            if !self.broken.swap(true, Ordering::Relaxed) {
+                crate::notice::fail("The recording stopped: it could not be written to the disk.");
+            }
+            return;
+        }
+        if bytes >= self.looked.load(Ordering::Relaxed) && !self.low.load(Ordering::Relaxed) {
+            self.looked.store(bytes + LOOK_EVERY, Ordering::Relaxed);
+            if free_room(self.cache.dir()).is_some_and(|free| free < ALMOST_FULL) && !self.low.swap(true, Ordering::Relaxed) {
+                crate::notice::fail("The disk is almost full: the recording will stop when it is.");
+            }
         }
     }
+}
+
+/// How many bytes the disk a folder is on has left for this user.
+fn free_room(folder: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::core::PCWSTR;
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
 }
 
 fn now_ms() -> f64 {
@@ -606,7 +640,7 @@ pub fn record_audio(track: usize, data: &[u8], captured: Option<SystemTime>) {
     });
 }
 
-fn cache_dir(_app: &AppHandle, mode: RecordMode) -> Result<PathBuf, String> {
+fn cache_dir(mode: RecordMode) -> Result<PathBuf, String> {
     let base = crate::folders::local().map_err(|e| format!("Could not find the app's cache folder: {e}."))?;
     Ok(base.join(match mode {
         RecordMode::Continuous => "studio-recording",
@@ -682,7 +716,7 @@ pub fn set_studio_settings(
     settings.set(CONFIG_KEY, &config);
     // A server that was removed takes its stream key with it.
     for gone in old.targets.iter().filter(|o| !config.targets.iter().any(|t| t.id == o.id)) {
-        settings.set(&service_key(&gone.id), &String::new());
+        settings.set_sealed(&service_key(&gone.id), &String::new());
     }
     let idle = p.uses.lock().unwrap().0.is_empty();
     if idle && p.channel.lock().unwrap().is_some() {
@@ -786,7 +820,6 @@ pub fn program_end(state: State<'_, HostState>, what: Use) {
 /// remembered.
 #[tauri::command]
 pub fn start_recording(
-    app: AppHandle,
     state: State<'_, HostState>,
     settings: State<'_, Settings>,
     mode: Option<RecordMode>,
@@ -805,7 +838,7 @@ pub fn start_recording(
     }
     let config = config();
     let mode = config.record.mode;
-    let dir = cache_dir(&app, mode)?;
+    let dir = cache_dir(mode)?;
     // A continuous recording's cache is cleared once it is saved (`stop_recording`), so
     // one still here was never saved: it is set aside, with the time, not thrown away.
     if mode == RecordMode::Continuous && dir.exists() {
@@ -860,6 +893,9 @@ pub fn start_recording(
         audio_tracks: tracks.len(),
         keyframed: AtomicBool::new(false),
         bytes: AtomicU64::new(0),
+        broken: AtomicBool::new(false),
+        low: AtomicBool::new(false),
+        looked: AtomicU64::new(0),
     }));
     crate::studio_audio::start_recording(tracks);
     // The set-aside folder is told once, with this start; later views leave it out.
@@ -914,7 +950,7 @@ pub async fn stop_recording(
     // next start is one that was never saved. A failed save keeps it for another try.
     if saved.is_ok() || matches!(&saved, Err(e) if e == NOTHING_RECORDED) {
         drop(r);
-        if let Ok(dir) = cache_dir(&app, RecordMode::Continuous) {
+        if let Ok(dir) = cache_dir(RecordMode::Continuous) {
             let _ = tauri::async_runtime::spawn_blocking(move || remove_cache(&dir)).await;
         }
     }
@@ -1148,7 +1184,7 @@ pub fn service_keys(settings: State<'_, Settings>) -> BTreeMap<String, bool> {
         .filter(|t| t.kind == "custom")
         .map(|t| {
             let has = settings
-                .get::<String>(&service_key(&t.id))
+                .get_sealed::<String>(&service_key(&t.id))
                 .is_some_and(|k| !k.is_empty());
             (t.id.clone(), has)
         })
@@ -1168,7 +1204,7 @@ pub fn set_service_key(
     {
         return Err("There is no such server.".into());
     }
-    settings.set(
+    settings.set_sealed(
         &service_key(&service),
         &key.map(|k| k.trim().to_string()).unwrap_or_default(),
     );

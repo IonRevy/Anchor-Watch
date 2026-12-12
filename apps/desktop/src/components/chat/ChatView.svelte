@@ -15,6 +15,7 @@
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { isTauri } from '@tauri-apps/api/core';
   import { app } from '../../lib/app.svelte';
+  import { mentions } from '../../lib/alerts';
   import { CHAT_AVATAR, copyPicture, displayName, llmPrefix, olderMessages, onChat, onChatHistory, onChatWaiting, onLlm, openRoom, PICTURE_BURST, PICTURE_BURST_MS, isPicture, readRoom, sendMessage, waitingMessages, type Message } from '../../lib/social';
   import Avatar from '../Avatar.svelte';
   import Icon from '../Icon.svelte';
@@ -135,11 +136,11 @@
       keep(onChatWaiting(() => void loadWaiting())),
       keep(onLlm((e) => {
         if (e.room !== room) return;
-        if (e.thinking) thinking = { ...thinking, [e.message]: 'thinking' };
+        if (e.thinking) thinking = { ...thinking, [e.message]: e.thinking };
         else {
           const { [e.message]: _, ...rest } = thinking;
           thinking = rest;
-          if (e.error) app.say(e.error);
+          if (e.error) app.fail(e.error);
         }
       })),
     ]);
@@ -198,7 +199,7 @@
 
   async function load() {
     const r = room;
-    const got = await openRoom(r).catch((e) => (app.say(String(e)), []));
+    const got = await openRoom(r).catch((e) => (app.fail(String(e)), []));
     if (r !== room) return;
     const merged = new Map(messages.map((m) => [m.id, m]));
     for (const m of got) merged.set(m.id, m);
@@ -243,10 +244,23 @@
         return m.body.text || m.body.files.map((f) => f.name).join(', ');
       case 'memo':
         return 'Voice memo';
+      case 'call':
+        return callText(m);
       default:
         return '';
     }
   }
+
+  /** What a call's line says: who started it. */
+  const callText = (m: Message) => (m.author === app.me?.id ? 'You started a call.' : `${nameOf(m.author)} started a call.`);
+  /** The line of the call that is on and not answered or ignored: the last one from someone calling us now. It has Join and Ignore. */
+  const openCall = $derived.by(() => {
+    const callers = app.calling.filter((f) => f.room === room).map((f) => f.id);
+    if (!callers.length) return null;
+    return [...shown].reverse().find((m) => m.body.type === 'call' && callers.includes(m.author))?.id ?? null;
+  });
+  /** A line from the app, not from a person: an LLM's answer, a call. */
+  const fromApp = (m: Message) => m.body.type === 'llm' || m.body.type === 'call';
 
   function nameOf(id: string) {
     const p = app.person(id);
@@ -260,7 +274,7 @@
     const shown = (e.currentTarget as HTMLElement).querySelectorAll<HTMLImageElement>('.files .picture img');
     const under = e.target instanceof Element ? e.target.closest('.picture')?.querySelector('img') : null;
     const picture = under ?? (shown.length === 1 ? shown[0] : null);
-    if (picture) items.push({ label: 'Copy picture', action: () => void copyPicture(picture).catch((err) => app.say(String(err))) });
+    if (picture) items.push({ label: 'Copy picture', action: () => void copyPicture(picture).catch((err) => app.fail(String(err))) });
     // What was written is copied as text; of files sent with no note, their names.
     const text = m.body.type === 'files' ? (m.body.text ?? '') : textOf(m);
     if (text) items.push({ label: 'Copy text', action: () => void navigator.clipboard.writeText(text) });
@@ -274,7 +288,14 @@
     if (i === 0) return true;
     const a = shown[i - 1];
     const b = shown[i];
-    return a.author !== b.author || b.ts - a.ts > 5 * 60_000 || a.body.type === 'llm' || b.body.type === 'llm' || !!b.replyTo;
+    return a.author !== b.author || b.ts - a.ts > 5 * 60_000 || fromApp(a) || fromApp(b) || !!b.replyTo;
+  }
+
+  /** Whether someone else's message names us with an `@`: it is shown in gold here. */
+  function namesMe(m: Message) {
+    const me = app.me;
+    if (!me || m.author === me.id || (m.body.type !== 'text' && m.body.type !== 'files')) return false;
+    return mentions(m.body.text ?? '', me.name);
   }
 
   /** Whether message `i` answers the one just before it. */
@@ -296,14 +317,14 @@
 
   async function sendPoll() {
     const options = pollOptions.map((o) => o.trim()).filter(Boolean);
-    if (!pollTitle.trim() || options.length < 2) return app.say('A poll needs a title and at least two options.');
+    if (!pollTitle.trim() || options.length < 2) return app.fail('A poll needs a title and at least two options.');
     try {
       await sendMessage(room, { type: 'poll', title: pollTitle.trim(), options });
       dialog = null;
       pollTitle = '';
       pollOptions = ['', ''];
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     }
   }
 </script>
@@ -324,14 +345,16 @@
       {@const joinedDown = i + 1 < shown.length && answersPrevious(i + 1)}
       {@const quoted = m.replyTo && !joinedUp ? byId.get(m.replyTo) : null}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="msg" class:first class:alt={i % 2 === 1} oncontextmenu={(e) => context(e, m)}>
+      <div class="msg" class:first class:alt={i % 2 === 1} class:mention={namesMe(m)} oncontextmenu={(e) => context(e, m)}>
         {#if m.replyTo && !joinedUp}
           <div class="quote" style:--avatar="{CHAT_AVATAR}px"><span class="curve"></span>{quoted ? `${nameOf(quoted.author)}: ${textOf(quoted).slice(0, 100)}` : 'a message not here'}</div>
         {/if}
         <div class="line">
           <div class="gutter" class:up={joinedUp} class:down={joinedDown} class:pictured={first} style:--avatar="{CHAT_AVATAR}px">
             {#if first}
-              {#if m.body.type === 'llm'}
+              {#if m.body.type === 'call'}
+                <span class="bot-icon"><Icon name="volume-max" size={CHAT_AVATAR} /></span>
+              {:else if m.body.type === 'llm'}
                 <span class="bot-icon"><Icon name="llm" size={CHAT_AVATAR} /></span>
               {:else if author}
                 <Avatar person={author} size={CHAT_AVATAR} bubble={false} />
@@ -343,27 +366,35 @@
           <div class="content">
             {#if first}
               <div class="head">
-                <span class="who" class:bot={m.body.type === 'llm'}>{m.body.type === 'llm' ? `${m.body.provider} · for ${nameOf(m.author)}` : nameOf(m.author)}</span>
+                <span class="who" class:bot={fromApp(m)}>{m.body.type === 'call' ? 'System' : m.body.type === 'llm' ? `${m.body.provider} · for ${nameOf(m.author)}` : nameOf(m.author)}</span>
                 <span class="when">{timeText(m.ts)}</span>
               </div>
             {/if}
             {#if m.body.type === 'text'}
               {@const p = llmPrefix(m.body.text)}
               <div class="text">{#if p}<span class="llm-cmd">{p.prefix}</span><LinkedText text={p.rest} />{:else}<LinkedText text={m.body.text} />{/if}</div>
-              {#if thinking[m.id]}<div class="muted thinking">Asking {p?.prefix === '/gpt' ? 'GPT' : 'Claude'}…</div>{/if}
+              {#if thinking[m.id]}<div class="muted thinking">Asking {thinking[m.id]}…</div>{/if}
             {:else if m.body.type === 'llm'}
               <div class="text"><LinkedText text={m.body.text} /></div>
             {:else if m.body.type === 'files'}
               {#if m.body.text}
                 {@const p = llmPrefix(m.body.text)}
                 <div class="text">{#if p}<span class="llm-cmd">{p.prefix}</span><LinkedText text={p.rest} />{:else}<LinkedText text={m.body.text} />{/if}</div>
-                {#if thinking[m.id]}<div class="muted thinking">Asking {p?.prefix === '/gpt' ? 'GPT' : 'Claude'}…</div>{/if}
+                {#if thinking[m.id]}<div class="muted thinking">Asking {thinking[m.id]}…</div>{/if}
               {/if}
               <div class="files">
                 {#each m.body.files as file, n (n)}
                   <FileItem {file} {room} held={held.has(m.id)} small={m.body.files.length > 1} />
                 {/each}
               </div>
+            {:else if m.body.type === 'call'}
+              <div class="text">{callText(m)}</div>
+              {#if m.id === openCall}
+                <div class="callrow">
+                  <button class="btn primary" onclick={() => void app.joinVoice(room)}>Join</button>
+                  <button class="btn" onclick={() => app.ignoreCall(m.author)}>Ignore</button>
+                </div>
+              {/if}
             {:else}
               <Attachment body={m.body} {room} id={m.id} tick={tickCount} />
             {/if}
@@ -447,7 +478,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 8px 18px 12px;
+    padding: var(--gap) calc(2 * var(--step)) var(--step);
     user-select: text;
     display: flex;
     flex-direction: column;
@@ -460,10 +491,10 @@
   }
   .start {
     text-align: center;
-    margin: 18px 0;
+    margin: calc(2 * var(--step)) 0;
   }
   .msg {
-    padding: 1px 4px;
+    padding: 1px var(--gap-sm);
     border-radius: var(--r-sm);
   }
   /* Every other message is shaded, so each is easy to follow across. */
@@ -473,12 +504,19 @@
   .msg:hover {
     background: var(--c-overlay);
   }
+  /* A message that names us (`@name`): gold, shaded or not, pointed at or not. */
+  .msg.mention {
+    background: color-mix(in srgb, var(--c-gold) 20%, transparent);
+  }
+  .msg.mention:hover {
+    background: color-mix(in srgb, var(--c-gold) 30%, transparent);
+  }
   .msg.first {
-    margin-top: 14px;
+    margin-top: calc(2 * var(--step));
   }
   .line {
     display: flex;
-    gap: 12px;
+    gap: var(--step);
   }
   .gutter {
     position: relative;
@@ -518,7 +556,7 @@
   .head {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    gap: var(--gap);
   }
   .who {
     color: var(--c-text);
@@ -534,18 +572,24 @@
     word-wrap: break-word;
     color: var(--c-text);
   }
+  /* Join and Ignore under a call's line. */
+  .callrow {
+    display: flex;
+    gap: var(--btn-gap);
+    margin: var(--gap-sm) 0;
+  }
   /* A message's files: side by side while there is room, each as wide as it is. */
   .files {
     display: flex;
     flex-wrap: wrap;
     align-items: flex-start;
     gap: var(--btn-gap);
-    margin: 2px 0;
+    margin: var(--gap-xs) 0;
   }
   .waiting {
-    margin-top: 2px;
+    margin-top: var(--gap-xs);
     color: var(--c-subtle);
-    font-size: var(--fs-sm, 12px);
+    font-size: var(--fs-sm);
     font-style: italic;
   }
   .thinking {
@@ -558,7 +602,7 @@
   .quote {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     /* The line comes up from the middle of the picture under it, whatever its size. */
     margin: 8px 0 2px calc(var(--avatar) / 2 - 1px);
     color: var(--c-muted);
@@ -570,10 +614,10 @@
     /* From the picture's middle to where the text beside it starts. */
     width: calc(var(--avatar) / 2 + 7px);
     height: 10px;
-    margin-top: 8px;
-    border-left: 2px solid var(--c-hl-high);
-    border-top: 2px solid var(--c-hl-high);
-    border-top-left-radius: 6px;
+    margin-top: var(--gap);
+    border-left: var(--border-w-2) solid var(--c-hl-high);
+    border-top: var(--border-w-2) solid var(--c-hl-high);
+    border-top-left-radius: var(--r-sm);
     flex: none;
   }
   /* The text box is a sub panel: a step inside the chat panel. */
@@ -586,9 +630,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 2px dashed var(--c-iris);
+    border: var(--border-w-2) dashed var(--c-iris);
     border-radius: var(--r-md);
-    background: #191724cc;
+    background: color-mix(in srgb, var(--c-base) 80%, transparent);
     font-size: var(--fs-lg);
     pointer-events: none;
   }
@@ -599,7 +643,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0008;
+    background: var(--scrim);
   }
   .filebox {
     width: min(620px, 90vw);
@@ -608,7 +652,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 8px;
+    gap: var(--gap);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
@@ -619,7 +663,7 @@
   }
   .up {
     color: var(--c-subtle);
-    margin-bottom: 18px;
+    margin-bottom: calc(2 * var(--step));
   }
   .big {
     font-size: var(--fs-lg);
@@ -640,7 +684,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--btn-gap);
-    margin-top: 7px;
+    margin-top: var(--btn-gap);
     padding: var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
@@ -651,14 +695,14 @@
   .opts {
     display: flex;
     flex-direction: column;
-    padding: 4px 10px;
+    padding: var(--gap-sm) var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
   }
   .opt {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
     min-height: 40px;
     border-bottom: var(--border-w) solid var(--border);
   }

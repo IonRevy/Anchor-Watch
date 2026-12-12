@@ -23,6 +23,7 @@
     type WidgetBundle,
   } from '../../lib/widget/layout';
   import { iconSvg } from '../../lib/icons';
+  import { pattern } from '../../lib/pattern.svelte';
   import { paintDrawList, paintWave, theme } from '../../lib/widget/paint';
 
   let {
@@ -72,6 +73,35 @@
     if (el.kind !== 'picture') return undefined;
     const v = el.source?.startsWith('{') ? bound(scope, el.source) : el.source;
     return typeof v === 'string' ? (resources[v] ?? bundle.pictures[v]) : undefined;
+  });
+
+  // A tall picture is as tall as the row it is in (and no smaller than its size): the
+  // tallest of what is beside it, measured, since a square cannot take its width from a height the row has yet to find.
+  let pictureEl: HTMLSpanElement | undefined = $state();
+  let tallSide = $state(0);
+  $effect(() => {
+    const row = el.kind === 'picture' && el.tall ? pictureEl?.parentElement : null;
+    if (!row || !pictureEl) return;
+    const self = pictureEl;
+    const sizes = new ResizeObserver(() => measure());
+    const measure = () => {
+      let h = 0;
+      for (const c of row.children) if (c !== self) h = Math.max(h, (c as HTMLElement).offsetHeight);
+      tallSide = h;
+    };
+    const watch = () => {
+      sizes.disconnect();
+      for (const c of row.children) if (c !== self) sizes.observe(c);
+      measure();
+    };
+    // What is beside it comes and goes with the state.
+    const kin = new MutationObserver(watch);
+    kin.observe(row, { childList: true });
+    watch();
+    return () => {
+      sizes.disconnect();
+      kin.disconnect();
+    };
   });
 
   // ---- The timeline: it moves on by itself while `moving` holds, from where it was told.
@@ -138,7 +168,9 @@
   });
   $effect(() => {
     if (!waveCanvas || !peaks || !trackWidth) return;
-    const t = theme();
+    // Painted again when a pattern behind the app has set other colors.
+    void pattern.report;
+    const t = theme(waveCanvas);
     const dpr = window.devicePixelRatio || 1;
     const h = waveCanvas.clientHeight;
     waveCanvas.width = Math.round(trackWidth * dpr);
@@ -184,6 +216,7 @@
   });
   $effect(() => {
     void version;
+    void pattern.report;
     if (!drawCanvas || !drawWidth || el.kind !== 'draw') return;
     const dpr = window.devicePixelRatio || 1;
     const h = drawCanvas.clientHeight;
@@ -192,7 +225,7 @@
     const g = drawCanvas.getContext('2d')!;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, drawWidth, h);
-    paintDrawList(g, theme(), 0, 0, drawWidth, h, draw(el.name ?? '', drawWidth, h));
+    paintDrawList(g, theme(drawCanvas), 0, 0, drawWidth, h, draw(el.name ?? '', drawWidth, h));
   });
 
   const flexAlign = (a: Element['align']) => (a === 'start' ? 'flex-start' : a === 'end' ? 'flex-end' : a === 'stretch' ? 'stretch' : 'center');
@@ -229,7 +262,8 @@
     class:wide={el.shape === 'wide'}
     role={el.label ? 'img' : undefined}
     aria-label={el.label ? fill(scope, el.label) : undefined}
-    style:--side="calc({PICTURE_STEPS[el.size ?? 'normal']} * var(--step))"
+    bind:this={pictureEl}
+    style:--side={el.tall ? `max(${tallSide}px, calc(${PICTURE_STEPS[el.size ?? 'normal']} * var(--step)))` : `calc(${PICTURE_STEPS[el.size ?? 'normal']} * var(--step))`}
     style:border-radius={radius}
   >
     {#if pictureUrl}<img src={pictureUrl} alt="" draggable="false" />{/if}
@@ -245,8 +279,7 @@
     class:borderless={!el.border}
     class:bordered={el.border}
     disabled={!enabled || link === null}
-    aria-label={el.label ? fill(scope, el.label) : undefined}
-    title={linkHost ? `${el.label ? fill(scope, el.label) + ' · ' : ''}Opens ${linkHost}` : el.label ? fill(scope, el.label) : undefined}
+    aria-label={linkHost ? `${el.label ? fill(scope, el.label) + ' · ' : ''}Opens ${linkHost}` : el.label ? fill(scope, el.label) : undefined}
     style:color
     style:--px="{GLYPH_PX[el.size ?? 'normal']}px"
     style:min-height={el.look === 'glyph' ? undefined : `calc(${BUTTON_STEPS[el.size ?? 'normal']} * var(--step))`}
@@ -431,8 +464,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    padding: 4px;
+    gap: var(--gap);
+    padding: var(--gap-sm);
     border: none;
     border-radius: var(--r-sm);
     background: none;
@@ -510,7 +543,7 @@
     display: flex;
     justify-content: center;
     width: 100%;
-    padding: 2px 0;
+    padding: var(--gap-xs) 0;
     border: none;
     border-radius: var(--r-sm);
     background: none;
@@ -526,7 +559,7 @@
   }
   .row-item {
     border-radius: var(--r-sm);
-    padding: 2px 4px;
+    padding: var(--gap-xs) var(--gap-sm);
   }
   .row-item.pickable {
     cursor: pointer;

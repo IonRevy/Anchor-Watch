@@ -68,12 +68,12 @@
   .list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   .name {
     flex: 1;

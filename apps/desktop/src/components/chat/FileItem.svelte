@@ -10,8 +10,10 @@
    */
   import { onDestroy, untrack } from 'svelte';
   import { app } from '../../lib/app.svelte';
-  import { copyPicture, fetchFile, fileBytes, formatBytes, isPicture, isVideo, onFileProgress, saveFileAs, SHOWN_PICTURE_MAX, type Attached } from '../../lib/social';
+  import { copyPicture, fetchFile, fileBytes, formatBytes, isPicture, isVideo, CANCELED, cancelFile, pauseFile, resumeFile, saveFileAs, SHOWN_PICTURE_MAX, type Attached } from '../../lib/social';
+  import { transfers } from '../../lib/transfers.svelte';
   import Icon from '../Icon.svelte';
+  import Uploads from './Uploads.svelte';
   import VideoItem from './VideoItem.svelte';
 
   let { file, room, held = false, small = false }: { file: Attached; room: string; held?: boolean; small?: boolean } = $props();
@@ -19,12 +21,13 @@
   let url = $state<string | null>(null);
   let busy = $state(false);
   let error = $state('');
+  /** The file as it comes, while this box is fetching it. */
+  const down = $derived(busy ? transfers.down[file.hash] : undefined);
   /** How much of the file has come, 0 to 1, while it is being fetched; null otherwise. */
-  let progress = $state<number | null>(null);
-  /** How fast it comes, in bytes a second, over the last two seconds; null until that can be said. */
-  let speed = $state<number | null>(null);
-  /** When how much had come: what the speed is worked out from. */
-  let marks: { at: number; received: number }[] = [];
+  const progress = $derived(down ? Math.min(1, down.received / down.size) : null);
+  /** How fast it comes, in bytes a second; null until that can be said. */
+  const speed = $derived(down?.speed ?? null);
+  const paused = $derived(down?.paused ?? false);
   /** Being fetched to be shown, before the first word of how far it is. */
   let fetching = $state(false);
   let saved = $state('');
@@ -36,22 +39,7 @@
 
   const picture = $derived(isPicture(file) && file.size < SHOWN_PICTURE_MAX);
 
-  // The back end says how far a file being fetched is, by its hash.
-  let unlisten: (() => void) | undefined;
-  let gone = false;
-  void onFileProgress((hash, received, size) => {
-    if (!busy || file.hash !== hash) return;
-    progress = size > 0 ? Math.min(1, received / size) : null;
-    const at = performance.now();
-    marks.push({ at, received });
-    while (marks.length > 2 && at - marks[0].at > 2000) marks.shift();
-    const from = marks[0];
-    if (size > 0 && at - from.at >= 300) speed = ((received - from.received) * 1000) / (at - from.at);
-  }).then((off) => (gone ? off() : (unlisten = off)));
-
   onDestroy(() => {
-    gone = true;
-    unlisten?.();
     if (url) URL.revokeObjectURL(url);
   });
 
@@ -71,7 +59,7 @@
       await fetchFile(room, file.hash, file.size);
       url = URL.createObjectURL(new Blob([await fileBytes(file.hash)], { type: file.mime }));
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = said(e);
     } finally {
       end();
     }
@@ -80,16 +68,22 @@
   function begin() {
     busy = true;
     error = '';
-    marks = [];
-    speed = null;
   }
 
   function end() {
     busy = false;
     fetching = false;
-    progress = null;
-    speed = null;
+    transfers.forget(file.hash);
   }
+
+  /** What a failure says; nothing for a download the user gave up. */
+  const said = (e: unknown) => {
+    const text = e instanceof Error ? e.message : String(e);
+    return text.includes(CANCELED) ? '' : text;
+  };
+
+  /** Pauses the download, or takes it up again. */
+  const pause = () => void (paused ? resumeFile(file.hash) : pauseFile(file.hash));
 
   /** Saves a copy where the user says. The back end asks, fetches and copies: the page never holds the file. */
   async function saveAs() {
@@ -104,8 +98,8 @@
         if (full) app.say(`Saved to ${to}`);
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-      if (full) app.say(error);
+      error = said(e);
+      if (full && error) app.fail(error);
     } finally {
       end();
     }
@@ -128,7 +122,7 @@
     <div class="viewer" onclick={() => (full = false)}>
       <img src={url} alt={file.name} draggable="false" bind:this={large} />
       <div class="tools">
-        <button class="btn" onclick={(e) => (e.stopPropagation(), large && void copyPicture(large).then(() => app.say('Picture copied.'), (err) => app.say(String(err))))}><Icon name="copy" size={16} /> Copy</button>
+        <button class="btn" onclick={(e) => (e.stopPropagation(), large && void copyPicture(large).then(() => app.fail('Picture copied.'), (err) => app.fail(String(err))))}><Icon name="copy" size={16} /> Copy</button>
         <button class="btn" onclick={(e) => (e.stopPropagation(), void saveAs())}><Icon name="download" size={16} /> Save</button>
       </div>
     </div>
@@ -139,18 +133,22 @@
       <Icon name="file" size={26} />
       <div class="meta">
         <span class="fname">{file.name}</span>
-        <span class="muted">{formatBytes(file.size)}{busy && progress !== null ? ` · ${Math.floor(progress * 100)}%${speed !== null ? ` · ${formatBytes(Math.round(speed))}/s` : ''}` : fetching ? ' · fetching…' : picture && held ? ' · not shown: too many pictures at once' : ''}</span>
+        <span class="muted">{formatBytes(file.size)}{busy && progress !== null ? ` · ${Math.floor(progress * 100)}%${paused ? ' · Paused' : speed !== null ? ` · ${formatBytes(Math.round(speed))}/s` : ''}` : fetching ? ' · fetching…' : picture && held ? ' · not shown: too many pictures at once' : ''}</span>
       </div>
       {#if picture && held}
         <button class="btn" onclick={show} disabled={busy}>Show</button>
+      {:else if busy && progress !== null}
+        <button class="btn" onclick={pause}><Icon name={paused ? 'play' : 'pause'} size={16} /> {paused ? 'Resume' : 'Pause'}</button>
+        <button class="btn" onclick={() => void cancelFile(file.hash)}><Icon name="circle-x" size={16} /> Cancel</button>
       {:else}
         <button class="btn" onclick={saveAs} disabled={busy} aria-label="Save a copy"><Icon name="download" size={16} /> Save</button>
       {/if}
     </div>
+    <Uploads hash={file.hash} />
     {#if error}<span class="error">{error}</span>{/if}
     {#if saved}<span class="muted">Saved to {saved}</span>{/if}
     {#if busy && progress !== null}
-      <div class="progress" role="progressbar" aria-label="Downloading {file.name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.floor(progress * 100)}><span style:width="{progress * 100}%"></span></div>
+      <div class="progress" class:paused role="progressbar" aria-label="Downloading {file.name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.floor(progress * 100)}><span style:width="{progress * 100}%"></span></div>
     {/if}
   </div>
 {/if}
@@ -195,7 +193,7 @@
     align-items: center;
     justify-content: center;
     padding: 48px;
-    background: #000d;
+    background: var(--scrim-heavy);
     cursor: zoom-out;
   }
   .viewer img {
@@ -214,7 +212,7 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   /* How far a download is: along the bottom of the file's box, inside its border. */
   .progress {
@@ -230,6 +228,9 @@
     height: 100%;
     background: var(--c-foam);
     transition: width 120ms linear;
+  }
+  .progress.paused span {
+    background: var(--c-muted);
   }
   .meta {
     flex: 1;

@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * A plugin's window, from the settings glyph beside its switch in Settings › System ›
-   * Plugins; every plugin has one. A built-in part of the app says where its settings
-   * are, and cannot be deleted. For an installed plugin, on top, what it needs that is missing on this PC, each with the
+   * Plugins; every plugin has one. A built-in part of the app shows its description
+   * (and its own settings, if it has any). For an installed plugin, on top, what it needs that is missing on this PC, each with the
    * button the plugin chose (a direct download, or the download page); both open in the
    * default browser. Then where it is used: the places its parts' roles put them, and the
    * places that use them now. Under that, its settings, in two kinds: the plugin's own (one value
@@ -23,6 +23,7 @@
   import Icon from '../Icon.svelte';
   import PluginSetting_ from '../PluginSetting.svelte';
   import PluginRows from './PluginRows.svelte';
+  import Select from '../Select.svelte';
 
   let { id, builtIn = false, onclose }: { id: string; builtIn?: boolean; onclose: () => void } = $props();
 
@@ -60,7 +61,7 @@
     return p ? p.nickname || p.name : 'Someone no longer in your groups';
   };
 
-  const fail = (e: unknown) => app.say(e instanceof Error ? e.message : String(e));
+  const fail = (e: unknown) => app.fail(e instanceof Error ? e.message : String(e));
 
   function setOwn(p: InstalledPlugin, key: string, value: number) {
     void plugins.setSettings(p.id, { ...p.values, [key]: value }).catch(fail);
@@ -207,9 +208,7 @@
         <span class="tag">Built in</span>
       </header>
       <p class="muted">{appPart.what}</p>
-      {#if appPart.settingsAt}<p>{appPart.settingsAt}</p>{/if}
       {#if appPart.id === 'web-widgets'}<WebWidgetsSettings />{/if}
-      <p class="muted small">It is part of Anchor Watch, so it cannot be deleted; turn it off instead.</p>
       <div class="buttons">
         <span class="grow"></span>
         <button class="btn primary" onclick={onclose}>Done</button>
@@ -217,7 +216,7 @@
     {:else if plugin}
       <header>
         <span class="title">{plugin.name}</span>
-        <span class="muted">{plugin.version} · {plugin.author}</span>
+        <span class="muted">{plugin.version} · {plugin.author} · {plugin.signed}</span>
       </header>
 
       {#if plugin.missing.length}
@@ -354,10 +353,7 @@
           {/if}
           {#if others.length}
             <div class="add">
-              <select bind:value={adding} aria-label="Someone to restrict">
-                <option value="">Choose someone…</option>
-                {#each others as x (x.id)}<option value={x.id}>{x.name}</option>{/each}
-              </select>
+              <Select class="who" bind:value={adding} label="Someone to restrict" options={[{ value: '', label: 'Choose someone…' }, ...others.map((x) => ({ value: x.id, label: x.name }))]} />
               <button class="btn" disabled={!adding} onclick={() => (shares.setRestricted(plugin.id, adding, true), (adding = ''))}>Restrict</button>
             </div>
           {/if}
@@ -367,7 +363,7 @@
       {#if plugin.credits.length}
         <!-- Credits, as the plugin's licenses ask: names linked to their repositories or sites. -->
         <p class="credits">
-          {#each plugin.credits as c, i (c.name)}{#if i > 0}<span class="dot" aria-hidden="true">·</span>{/if}<a class="credit" href={c.url} title={c.host ?? ''} onclick={(e) => (e.preventDefault(), void plugins.openCredit(plugin.id, i).catch(fail))}>{c.name}</a>{/each}
+          {#each plugin.credits as c, i (c.name)}{#if i > 0}<span class="dot" aria-hidden="true">·</span>{/if}<a class="credit" href={c.url} onclick={(e) => (e.preventDefault(), void plugins.openCredit(plugin.id, i).catch(fail))}>{c.name}</a>{/each}
         </p>
       {/if}
 
@@ -394,7 +390,7 @@
     display: grid;
     grid-template-columns: 140px minmax(0, 1fr);
     align-items: center;
-    gap: 4px 10px;
+    gap: var(--gap-sm) var(--step);
   }
   .veil {
     position: fixed;
@@ -403,7 +399,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0007;
+    background: var(--scrim);
   }
   .card {
     width: 560px;
@@ -414,12 +410,12 @@
     scrollbar-width: none;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--step);
     padding: var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
-    box-shadow: 0 20px 50px #000a;
+    box-shadow: var(--shadow);
   }
   .card::-webkit-scrollbar {
     display: none;
@@ -427,15 +423,15 @@
   header {
     display: flex;
     align-items: baseline;
-    gap: 10px;
+    gap: var(--step);
   }
   .title {
-    font-size: 18px;
+    font-size: var(--fs-lg);
   }
   .missing {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
     padding: var(--pad-1) var(--pad-2);
     border: var(--border-w) solid var(--c-love);
     border-radius: var(--r-md);
@@ -453,22 +449,22 @@
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
   }
   li {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
   }
   .text {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-xs);
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .problem {
     color: var(--c-love);
@@ -476,7 +472,7 @@
   section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
     padding: var(--pad-1) var(--pad-2) var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
@@ -495,31 +491,31 @@
   }
   h3 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-sm);
     font-weight: normal;
   }
   .buttons {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .grow {
     flex: 1;
   }
   .tag {
-    padding: 0 6px;
-    border-radius: 4px;
+    padding: 0 var(--btn-gap);
+    border-radius: var(--r-xs);
     background: var(--c-overlay);
     color: var(--c-subtle);
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .credits {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--c-muted);
   }
   .dot {
-    margin: 0 6px;
+    margin: 0 var(--btn-gap);
   }
   /* A link: the name alone, underlined while pointed at. */
   .credit {
@@ -531,11 +527,11 @@
     text-decoration: underline;
   }
   .kind {
-    margin-top: 4px;
+    margin-top: var(--gap-sm);
   }
   .places {
-    gap: 2px;
-    padding-left: 18px;
+    gap: var(--gap-xs);
+    padding-left: calc(2 * var(--step));
     list-style: disc;
   }
   .places li {
@@ -548,13 +544,9 @@
     display: flex;
     gap: var(--btn-gap);
   }
-  .add select {
+  .add :global(.who) {
     flex: 1;
     min-width: 0;
-    min-height: 36px;
-    padding: 6px 10px;
-    border: var(--border-w) solid var(--border);
-    border-radius: var(--r-sm);
     background: var(--c-base);
   }
 </style>

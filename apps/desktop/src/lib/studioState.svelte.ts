@@ -37,6 +37,7 @@ import {
   studioEndLive,
   studioGoLive,
   studioPreview,
+  saveStudioSettings,
   studioSettings,
   type PreviewOptions,
   type ProgramView,
@@ -69,15 +70,6 @@ interface Saved {
 }
 
 const KEY = 'aw.studio.scenes';
-const RECORD_MODE_KEY = 'aw.studio.recordMode';
-
-function loadRecordMode(): RecordMode {
-  try {
-    return localStorage.getItem(RECORD_MODE_KEY) === 'cached' ? 'cached' : 'continuous';
-  } catch {
-    return 'continuous';
-  }
-}
 export const MAX_NAME = 40;
 const PROGRAM: SourceRef = { kind: 'program' };
 
@@ -85,19 +77,42 @@ function fresh(): Saved {
   return { scenes: [{ id: 1, name: 'Scene 1', layers: [] }], active: 1, channel: null, seeded: false, sceneAudio: false };
 }
 
-function load(): Saved {
+/** The scenes in `raw`, if it is text that holds scenes as this page keeps them. */
+function read(raw: string | null): Saved | null {
   try {
-    const s = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Saved | null;
+    const s = JSON.parse(raw ?? 'null') as Saved | null;
     const whole =
-      s && Array.isArray(s.scenes) && s.scenes.length && s.scenes.every((x) => Array.isArray(x.layers) && x.layers.every((l) => Array.isArray(l.effects) && 'place' in l)) && s.scenes.some((x) => x.id === s.active);
-    if (whole) return { ...s, sceneAudio: !!s.sceneAudio };
+      s &&
+      Array.isArray(s.scenes) &&
+      s.scenes.length &&
+      s.scenes.every((x) => Array.isArray(x.layers) && x.layers.every((l) => Array.isArray(l.effects) && 'place' in l)) &&
+      s.scenes.some((x) => x.id === s.active);
+    return whole ? { ...s, sceneAudio: !!s.sceneAudio } : null;
   } catch {
-    // Unreadable: start again.
+    return null;
   }
+}
+
+/** The page's own copy was missing or could not be used: the back end's is asked for (`restore`). */
+let lost = false;
+
+function load(): Saved {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(KEY);
+  } catch {
+    // No storage: the back end's copy is all there is.
+  }
+  const s = read(raw);
+  if (s) return s;
+  lost = true;
+  // What is there and cannot be used is kept in a file, not thrown away.
+  if (raw && isTauri()) void invoke('keep_unreadable_scenes', { text: raw }).catch(() => {});
   return fresh();
 }
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const text_of = text;
 
 class Studio {
   saved = $state<Saved>(load());
@@ -122,7 +137,7 @@ class Studio {
   next = $state<number | null>(null);
   busy = $state(false);
   /** What the record button starts: a recording, or the clip buffer. Chosen from the button's own list. */
-  recordMode = $state<RecordMode>(loadRecordMode());
+  recordMode = $state<RecordMode>('continuous');
   /** The preview's own options: hidden, its size and its frame rate. */
   preview = $state<PreviewOptions>(PREVIEW_DEFAULT);
   /** What the preview says while it has no picture. */
@@ -135,6 +150,8 @@ class Studio {
   #canvas: HTMLCanvasElement | null = null;
   #timers: ReturnType<typeof setInterval>[] = [];
   #watch: ReturnType<typeof setInterval> | null = null;
+  /** How each place the stream is sent to was doing at the last look, by its id. */
+  #sent: Record<string, string> = {};
   /** Counts opens: what an earlier open was still doing when it closed is dropped. */
   #opened = 0;
   #applying: Promise<void> = Promise.resolve();
@@ -175,12 +192,36 @@ class Studio {
     return on.length ? on.join(', ') : 'the service';
   }
 
+  /** Set while the back end's copy is still being asked for: nothing is written over it. */
+  #restoring = lost && isTauri();
+  #filed = 0;
+
   #keep() {
+    const text = JSON.stringify($state.snapshot(this.saved));
     try {
-      localStorage.setItem(KEY, JSON.stringify($state.snapshot(this.saved)));
+      localStorage.setItem(KEY, text);
     } catch {
-      // Not kept between runs; the Studio still works.
+      // The file below still has them.
     }
+    // And in a file in the data folder (`scenes_kept.rs`), a moment after the last
+    // change: the page's storage alone can be lost, and a scene is a lot of work.
+    if (!isTauri() || this.#restoring) return;
+    clearTimeout(this.#filed);
+    this.#filed = window.setTimeout(() => void invoke('keep_scenes', { text }).catch((e) => app.fail(`The scenes could not be saved to a file: ${text_of(e)}`)), 800);
+  }
+
+  /** At start: the back end's copy takes the place of one this page lost, and gets one it lacks. */
+  async restore() {
+    if (!isTauri()) return;
+    if (this.#restoring) {
+      const kept = read(await invoke<string | null>('kept_scenes').catch(() => null));
+      this.#restoring = false;
+      if (kept) {
+        this.saved = { ...kept, channel: null };
+        app.say('Your scenes were restored from the copy in the app’s data folder.');
+      }
+    }
+    this.#keep();
   }
 
   // ---- Whether it is live or recording, for the panel, Studio open or not
@@ -189,8 +230,25 @@ class Studio {
   watch(): () => void {
     const look = async () => {
       this.program = await programState().catch(() => this.program);
+      // While it is live: a place it is sent to that dropped or refused it is said, once.
+      if (!this.streaming) return void (this.#sent = {});
+      const sent: Record<string, string> = {};
+      for (const o of await outputStatuses().catch(() => [])) {
+        sent[o.id] = o.state;
+        const was = this.#sent[o.id];
+        if (o.state === was) continue;
+        if (o.state === 'failed') app.fail(`${o.server} refused the stream.`, { stay: true, key: `output ${o.id}` });
+        else if (o.state === 'retrying' && was === 'sending') app.fail(`The stream to ${o.server} dropped. Connecting again.`, { stay: true, key: `output ${o.id}` });
+        else if (o.state === 'sending') app.clear(`output ${o.id}`);
+      }
+      this.#sent = sent;
     };
     void look();
+    // What the record button starts, as it was left.
+    void studioSettings().then(
+      (c) => (this.recordMode = c.record.mode),
+      () => {},
+    );
     if (!this.#watch) this.#watch = setInterval(look, 3000);
     return () => {
       if (this.#watch) clearInterval(this.#watch);
@@ -354,7 +412,7 @@ class Studio {
     try {
       this.preview = await setStudioPreview($state.snapshot(this.preview));
     } catch (e) {
-      app.say(text(e));
+      app.fail(text(e));
     }
   }
 
@@ -673,18 +731,23 @@ class Studio {
         this.output = outputSummary(this.outputs);
       }
     } catch (e) {
-      app.say(text(e));
+      app.fail(text(e));
     }
     await this.refresh();
     this.busy = false;
   }
 
-  setRecordMode(mode: RecordMode) {
+  /** The mode is kept with the Studio's settings (the back end's database), nowhere else. */
+  async setRecordMode(mode: RecordMode) {
     this.recordMode = mode;
     try {
-      localStorage.setItem(RECORD_MODE_KEY, mode);
-    } catch {
-      /* not kept */
+      const config = await studioSettings();
+      if (config.record.mode === mode) return;
+      const kept = { ...config, record: { ...config.record, mode } };
+      await saveStudioSettings(kept);
+      if (this.config) this.config = kept;
+    } catch (e) {
+      app.fail(text(e));
     }
   }
 
@@ -701,7 +764,7 @@ class Studio {
         if (started.unsavedRecording) app.say(`An earlier recording was never saved. Its files were kept in ${started.unsavedRecording}.`);
       }
     } catch (e) {
-      app.say(text(e));
+      app.fail(text(e));
     }
     await this.refresh();
     this.busy = false;
@@ -732,7 +795,7 @@ class Studio {
     try {
       await removeStudioAudio(id);
     } catch (e) {
-      app.say(text(e));
+      app.fail(text(e));
     }
     await this.loadAudio();
   }
@@ -741,7 +804,7 @@ class Studio {
   async #dropUnusedAudio() {
     if (!this.saved.sceneAudio) return;
     const used = new Set(this.saved.scenes.flatMap((s) => s.audio ?? []));
-    for (const s of this.audio.filter((x) => !used.has(x.id))) await removeStudioAudio(s.id).catch((e) => app.say(text(e)));
+    for (const s of this.audio.filter((x) => !used.has(x.id))) await removeStudioAudio(s.id).catch((e) => app.fail(text(e)));
     await this.loadAudio();
   }
 
@@ -807,7 +870,7 @@ class Studio {
       const saved = await updateStudioAudio(id, $state.snapshot(change) as StudioAudioChange);
       this.audio = this.audio.map((s) => (s.id === id ? saved : s));
     } catch (e) {
-      app.say(text(e));
+      app.fail(text(e));
       await this.loadAudio();
     }
   }
@@ -821,7 +884,7 @@ class Studio {
     const next = moved(this.audio, id, onto);
     if (next === this.audio) return;
     this.audio = next;
-    await moveStudioAudio(id, next.findIndex((s) => s.id === id)).catch((e) => app.say(text(e)));
+    await moveStudioAudio(id, next.findIndex((s) => s.id === id)).catch((e) => app.fail(text(e)));
   }
 }
 
@@ -838,6 +901,7 @@ export const studio = new Studio();
 // is registered once, with the state, not with the Studio's view. Only the main window
 // answers: a popped-out view has the same code and must not make the change again.
 if (isTauri() && new URLSearchParams(location.search).get('view') !== 'pop') {
+  void studio.restore();
   void listen<{ n: number; by: string; action: StudioAct }>('studio-act', async (e) => {
     const problem = await studio.act(e.payload.action).catch((x) => text(x));
     void invoke('studio_act_done', { by: e.payload.by, problem });

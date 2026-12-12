@@ -51,6 +51,50 @@ const OFFER_LIFETIME: Duration = Duration::from_secs(300);
 const REPLAY_WINDOW: u64 = 64;
 /// The payload keys a short-lived public key travels under: ours, and the other side's
 /// that ours was paired with (so they know we have it).
+/// Bytes a payload carries as they are: a piece of a file. In the payload they are this
+/// field, in base64; sealed, they follow the payload's JSON after a line break, so they
+/// are turned into text once on their way (the envelope's body) and not twice.
+pub const BYTES: &str = "~bytes";
+
+/// `payload` with `bytes` to carry as they are.
+pub fn with_bytes(mut payload: Value, bytes: &[u8]) -> Value {
+    payload[BYTES] = Value::from(base64_encode(bytes));
+    payload
+}
+
+/// The bytes a payload carries, if it carries some.
+pub fn bytes_of(payload: &Value) -> Option<Vec<u8>> {
+    base64_decode(payload.get(BYTES)?.as_str()?)
+}
+
+/// A payload as it is sealed: its JSON, then a line break and its bytes when it has some.
+/// JSON written by `serde_json` has no line break in it.
+fn plain_of(payload: &Value) -> Result<Vec<u8>> {
+    let Some(bytes) = bytes_of(payload) else {
+        return Ok(serde_json::to_vec(payload)?);
+    };
+    let mut bare = payload.clone();
+    if let Some(fields) = bare.as_object_mut() {
+        fields.remove(BYTES);
+    }
+    let mut plain = serde_json::to_vec(&bare)?;
+    plain.push(b'\n');
+    plain.extend_from_slice(&bytes);
+    Ok(plain)
+}
+
+/// The payload that was sealed as `plain`.
+fn payload_of(plain: &[u8]) -> Result<Value> {
+    let Some(at) = plain.iter().position(|b| *b == b'\n') else {
+        return Ok(serde_json::from_slice(plain)?);
+    };
+    let payload: Value = serde_json::from_slice(&plain[..at])?;
+    if !payload.is_object() {
+        bail!("a malformed message");
+    }
+    Ok(with_bytes(payload, &plain[at + 1..]))
+}
+
 const EPHEMERAL_KEY: &str = "_e";
 const PAIRED_KEY: &str = "_p";
 
@@ -476,7 +520,7 @@ impl Identity {
                         &s.key,
                         &nonce,
                         aad.as_bytes(),
-                        &serde_json::to_vec(&payload)?,
+                        &plain_of(&payload)?,
                     )?;
                     return Ok(Envelope {
                         from: self.id.clone(),
@@ -518,7 +562,7 @@ impl Identity {
         let key = self.pair_key(to, to_keys, true)?;
         let nonce = crypto::random::<NONCE_LEN>();
         let aad = format!("{}>{}", self.id, to);
-        let sealed = crypto::seal(&key, &nonce, aad.as_bytes(), &serde_json::to_vec(&payload)?)?;
+        let sealed = crypto::seal(&key, &nonce, aad.as_bytes(), &plain_of(&payload)?)?;
         Ok(Envelope {
             from: self.id.clone(),
             to: to.to_string(),
@@ -675,7 +719,7 @@ impl Identity {
             // Only a known peer whose message really opened gets its secret kept.
             self.remember_pair(&envelope.from, key);
         }
-        let mut payload: Value = serde_json::from_slice(&plain)?;
+        let mut payload: Value = payload_of(&plain)?;
         let ts = payload["ts"].as_f64().unwrap_or(0.0);
         if (now_ms() - ts).abs() > CLOCK_WINDOW.as_millis() as f64 {
             bail!(TOO_OLD);
@@ -745,7 +789,7 @@ impl Identity {
         let plain = crypto::open(&session.key, nonce, aad.as_bytes(), body).ok_or_else(|| {
             anyhow!("that message was changed on the way, or is not from who it says")
         })?;
-        let payload: Value = serde_json::from_slice(&plain)?;
+        let payload: Value = payload_of(&plain)?;
         let ts = payload["ts"].as_f64().unwrap_or(0.0);
         if (now_ms() - ts).abs() > CLOCK_WINDOW.as_millis() as f64 {
             bail!(TOO_OLD);
@@ -760,8 +804,8 @@ impl Identity {
 }
 
 /// How an error from [`Identity::open`] starts when the sender used a session we do not
-/// have (see [`Identity::is_unknown_session`]).
-const UNKNOWN_SESSION: &str = "unknown session";
+/// have (see [`Identity::is_unknown_session`]), and what such a sender is answered.
+pub const UNKNOWN_SESSION: &str = "unknown session";
 /// What a message that opened but is not of now is refused with.
 const TOO_OLD: &str = "that message is too old (or the clocks differ by more than five minutes)";
 
@@ -801,6 +845,25 @@ mod tests {
         assert_eq!(a.id(), b.id());
         assert!(a.keys().verify(b"m", &b.sign(b"m")));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bytes_ride_along_as_they_are_and_cost_one_turn_into_text() {
+        let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let known = |id: &str| (id == a.id()).then(|| a.keys().clone());
+        // Every byte value, line breaks among them, and more than once.
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+        let env = a.seal(b.id(), b.keys(), &with_bytes(json!({"size": 7}), &bytes), false).unwrap();
+        // Sealed once and in base64 once: four characters for three bytes, and little more.
+        assert!(env.body.len() < bytes.len() * 4 / 3 + 400, "{} for {}", env.body.len(), bytes.len());
+        let (_, _, payload) = b.open(&env, known).unwrap();
+        assert_eq!(payload["size"], 7);
+        assert_eq!(bytes_of(&payload).unwrap(), bytes);
+        // None at all is not the same as empty, and a payload without any is as before.
+        let env = a.seal(b.id(), b.keys(), &with_bytes(json!({}), &[]), false).unwrap();
+        assert_eq!(bytes_of(&b.open(&env, known).unwrap().2).unwrap(), Vec::<u8>::new());
+        let env = a.seal(b.id(), b.keys(), &json!({"hi": 1}), false).unwrap();
+        assert!(bytes_of(&b.open(&env, known).unwrap().2).is_none());
     }
 
     #[test]

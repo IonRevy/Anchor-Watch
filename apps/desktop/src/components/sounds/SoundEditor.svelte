@@ -260,7 +260,7 @@
   .editor {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--step);
   }
 
   .muted {
@@ -272,7 +272,7 @@
     display: flex;
     align-items: center;
     min-height: 52px;
-    padding: 6px 14px;
+    padding: var(--btn-gap) var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
     background: var(--c-surface);
@@ -283,7 +283,7 @@
   .namebar input {
     flex: 1;
     min-width: 0;
-    padding: 6px 2px;
+    padding: var(--btn-gap) var(--gap-xs);
     border: none;
     background: none;
     outline: none;
@@ -294,16 +294,16 @@
   .label-row {
     display: flex;
     justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 6px;
-    font-size: 13px;
+    gap: var(--gap);
+    margin-bottom: var(--btn-gap);
+    font-size: var(--fs-xs);
   }
 
   /* Play, as tall as the waveform it stands beside. */
   .wave-row {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
+    gap: var(--gap);
   }
   .wave {
     flex: 1;
@@ -327,8 +327,8 @@
   }
 
   .hint {
-    margin: 6px 0 0;
-    font-size: 12px;
+    margin: var(--btn-gap) 0 0;
+    font-size: var(--fs-xs);
     color: var(--c-subtle);
   }
 
@@ -336,7 +336,7 @@
   .foot {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   .volicon {
     flex: none;
@@ -361,6 +361,6 @@
   .actions {
     display: flex;
     justify-content: flex-end;
-    gap: 8px;
+    gap: var(--gap);
   }
 </style>

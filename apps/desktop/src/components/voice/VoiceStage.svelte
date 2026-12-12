@@ -115,7 +115,7 @@
     let size = 0;
     for (let c = 1; c <= n; c++) {
       const down = Math.ceil(n / c);
-      const w = Math.min((activeW - (c - 1) * 12) / c, (((activeH - (down - 1) * 12) / down) * 16) / 9);
+      const w = Math.min((activeW - (c - 1) * 9) / c, (((activeH - (down - 1) * 9) / down) * 16) / 9);
       if (w > size + 1) [best, size] = [c, w];
     }
     return best;
@@ -125,7 +125,7 @@
   const GAP = 12;
   const ROW_GAP = 18;
   const STRIP_GAP = 28;
-  const BRACKET = 14;
+  const BRACKET = 18;
   /** The box the thumbnails are in, and the panel's size. */
   let restW = $state(0);
   let restH = $state(0);
@@ -141,7 +141,7 @@
   const thumbW = $derived.by(() => {
     const own = mineInStrip ? mineShown.length : 0;
     if (!rows.length && !own) return 0;
-    const w = restW - 40 - 2;
+    const w = restW - 48 - 2;
     const count = rows.reduce((n, g) => n + g.idle.length, 0) + own;
     if (active.length) {
       const groups = rows.length + (own ? 1 : 0);
@@ -266,7 +266,7 @@
       await app.updateSharing();
       await loadMine();
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     } finally {
       ending = ending.filter((id) => id !== c.id);
     }
@@ -385,8 +385,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 14px;
-    padding: 10px 18px;
+    gap: calc(2 * var(--step));
+    padding: var(--step) calc(2 * var(--step));
     color: var(--c-subtle);
   }
   .none {
@@ -404,7 +404,7 @@
     display: grid;
     grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
     grid-auto-rows: minmax(0, 1fr);
-    gap: 12px;
+    gap: var(--step);
     padding: var(--pad-1);
   }
   .slot {
@@ -431,7 +431,7 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    padding: 18px 6px 18px;
+    padding: calc(2 * var(--step)) var(--btn-gap) calc(2 * var(--step));
     overflow: hidden;
   }
   .stage.idle .rest {
@@ -450,8 +450,8 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 18px;
-    padding: 0 14px;
+    gap: calc(2 * var(--step));
+    padding: 0 calc(2 * var(--step));
     overflow: hidden;
   }
   /* Under watched streams: every streamer's row side by side, in one strip. */
@@ -466,7 +466,7 @@
     flex: none;
     display: flex;
     justify-content: center;
-    padding: 0 20px 18px;
+    padding: 0 20px calc(2 * var(--step));
     overflow: hidden;
   }
   .group {
@@ -477,19 +477,19 @@
   }
   /* Several streams of one person: a bracket under them, its ends coming up beside the row. */
   .group.many {
-    padding-bottom: 14px;
+    padding-bottom: calc(2 * var(--step));
   }
   .group.many::after {
     content: '';
     position: absolute;
     /* As far from the previews at its sides as under them (the row's padding, less its own line). */
-    left: -14px;
-    right: -14px;
+    left: calc(var(--rule-w) - 2 * var(--step));
+    right: calc(var(--rule-w) - 2 * var(--step));
     bottom: 0;
     height: 36px;
-    border: 4px solid var(--c-hl-high);
+    border: var(--rule-w) solid var(--c-hl-high);
     border-top: 0;
-    border-radius: 0 0 28px 28px;
+    border-radius: 0 0 calc(var(--r-lg) + var(--rule-w)) calc(var(--r-lg) + var(--rule-w));
     pointer-events: none;
   }
   .thumb {
@@ -547,7 +547,7 @@
     filter: brightness(1.15);
   }
   .end:disabled {
-    opacity: 0.5;
+    opacity: var(--dim);
     cursor: default;
   }
   .end :global(.icon) {
@@ -566,7 +566,7 @@
     padding: 0;
     border: none;
     border-radius: var(--r-sm);
-    background: #000a;
+    background: var(--scrim);
     color: var(--c-text);
     cursor: pointer;
   }
@@ -595,9 +595,9 @@
     right: 0;
     top: 0;
     padding: 0.4em 0.7em 1em;
-    background: linear-gradient(#000b, transparent);
+    background: linear-gradient(var(--scrim), transparent);
     font-size: clamp(11px, calc(var(--w) * 0.075), 34px);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     line-height: 1.2;
     text-align: left;
     white-space: nowrap;
@@ -619,7 +619,7 @@
     aspect-ratio: 1;
     transform: translate(-50%, -50%);
     border-radius: 50%;
-    background: #000a;
+    background: var(--scrim);
   }
   .eye :global(.icon) {
     width: 54% !important;
@@ -635,7 +635,7 @@
     right: 0;
     bottom: 0;
     padding: 1em 0.6em 0.4em;
-    background: linear-gradient(transparent, #000c);
+    background: linear-gradient(transparent, var(--scrim));
     font-size: clamp(10px, calc(var(--w) * 0.06), 15px);
     text-align: center;
     white-space: nowrap;

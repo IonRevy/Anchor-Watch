@@ -206,13 +206,12 @@ fn forget_source(dir: &Path, meta: &SoundMeta) {
     let _ = std::fs::remove_file(part);
 }
 
-/// A check of a bite's bytes (FNV-1a), never 0: what its card says, so a friend can tell
+/// A check of a bite's bytes (FNV-1a): what its card says, so a friend can tell
 /// a copy they kept from the bite as it is now.
 fn mark_of(bytes: &[u8]) -> u32 {
     bytes
         .iter()
         .fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
-        .max(1)
 }
 
 fn card(info: &SoundInfo, bytes: &[u8]) -> SoundCard {
@@ -330,7 +329,7 @@ fn check_bite(bytes: &[u8], id: &str, age: u8, duration_ms: Option<u32>, mark: O
     if duration_ms.is_some_and(|d| d != info.duration_ms) {
         bail!("that sound button has been cropped again");
     }
-    if mark.is_some_and(|m| m != 0 && m != mark_of(bytes)) {
+    if mark.is_some_and(|m| m != mark_of(bytes)) {
         bail!("that sound button has been changed");
     }
     Ok(info)
@@ -842,9 +841,9 @@ fn plain_text(text: &str) -> String {
 /// The picture a button with this icon carries in its file: for a sticker icon
 /// (`s:<name>`), the sticker's 64 px picture, or, once that sticker is gone, the picture
 /// the button already carried for the same icon. An emoji icon has none.
-fn icon_picture(app: &AppHandle, icon: &str, old: Option<&SoundMeta>) -> Option<Vec<u8>> {
+fn icon_picture(icon: &str, old: Option<&SoundMeta>) -> Option<Vec<u8>> {
     let name = icon.strip_prefix(STICKER_ICON)?;
-    crate::stickers::small(app, name)
+    crate::stickers::small(name)
         .filter(|picture| {
             picture.len() <= aw_sound::MAX_PICTURE_BYTES && aw_sound::is_webp(picture)
         })
@@ -881,7 +880,7 @@ fn save_upload(app: &AppHandle, upload: Upload, pcm: &[f32], source: &[u8]) -> R
         name: plain_text(&upload.name),
         icon: plain_text(&upload.icon),
         gain: tidy_gain(upload.gain),
-        picture: icon_picture(app, &plain_text(&upload.icon), None),
+        picture: icon_picture(&plain_text(&upload.icon), None),
     };
     let bytes = aw_sound::encode(pcm, &meta)?;
     let path = aw_sound::path_for(&dir, &meta.id);
@@ -925,7 +924,7 @@ pub fn edit_sound(
             name: plain_text(&name),
             icon: plain_text(&icon),
             gain: tidy_gain(gain),
-            picture: icon_picture(&app, &plain_text(&icon), Some(&old.info.meta)),
+            picture: icon_picture(&plain_text(&icon), Some(&old.info.meta)),
         };
         let bytes = aw_sound::retag(&old.bytes, &meta)?;
         write_file(&aw_sound::path_for(&dir, &meta.id), &bytes)?;
@@ -1035,12 +1034,13 @@ pub fn delete_sound(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 /// Plays one of this user's bites for every friend online (the page plays it here).
+/// `intro`: as this user's intro, on joining a voice channel.
 #[tauri::command]
-pub fn play_sound(app: AppHandle, id: String, age: u8) -> Result<(), String> {
+pub fn play_sound(app: AppHandle, id: String, age: u8, intro: bool) -> Result<(), String> {
     if !aw_sound::is_valid_id(&id) || age > 99 {
         return Err("that is not a sound button".into());
     }
-    app.state::<HostState>().node().play_sound(&id, age);
+    app.state::<HostState>().node().play_sound(&id, age, intro);
     Ok(())
 }
 
@@ -1228,11 +1228,9 @@ mod tests {
         assert!(check_bite(b"OggS not really", "Ana_000", 47, None, None).is_err());
 
         let mut c = card(&info, &bytes);
-        // Another part of the same length is other bytes: the mark tells them apart. A
-        // card that says no mark (0) is taken as it is.
+        // Another part of the same length is other bytes: the mark tells them apart.
         assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms), Some(c.mark)).is_ok());
         assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms), Some(c.mark ^ 1)).is_err());
-        assert!(check_bite(&bytes, "Ana_000", 47, Some(info.duration_ms), Some(0)).is_ok());
         assert!(valid_card(&c));
         c.gain = 3.0;
         assert!(!valid_card(&c));

@@ -34,9 +34,9 @@
   const me = $derived(app.me?.id ?? '');
   const mine = $derived(game.host === me);
   const inside = $derived(gameApps.inside === game.host);
-  const small = $derived(shares.isSmall(GAME_APP_WIDGET));
   const name = (id: string) => (id === me ? 'You' : (app.person(id)?.name ?? 'Someone'));
   const blocked = $derived(inside ? null : gameApps.cannotJoin(game));
+  const small = $derived(shares.isSmall(GAME_APP_WIDGET));
 
   const scope = $derived<Scope>({
     state: {

@@ -330,7 +330,7 @@ impl Gpu {
     }
 }
 
-/// Same approach OBS uses. Returns a description of what Windows actually applied,
+/// Returns a description of what Windows actually applied,
 /// read back after setting, because a request can succeed but be clamped.
 fn apply_gpu_priority(dxgi: &IDXGIDevice, wanted: GpuPriority) -> String {
     let process = unsafe { GetCurrentProcess() };

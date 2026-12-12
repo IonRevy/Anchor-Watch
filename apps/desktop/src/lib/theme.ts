@@ -7,19 +7,26 @@
  */
 import { invoke, isTauri } from '@tauri-apps/api/core';
 
-/** `ref` is one of the color variables, by name: the value is `var(--c-…)`. */
-export type ThemeKind = 'color' | 'px' | 'font' | 'ref';
+/** `ref` is one of the color variables, by name: the value is `var(--c-…)`. `number` has no unit. */
+export type ThemeKind = 'color' | 'px' | 'font' | 'ref' | 'number';
 
 export interface ThemeVar {
   name: string;
   label: string;
   kind: ThemeKind;
-  /** For sizes: the least and the most it may be, in pixels. */
+  /** For sizes and numbers: the least and the most it may be. */
   min?: number;
   max?: number;
+  /** For a number: how far one step of its box goes. */
+  step?: number;
+  /** For a `ref`: the color variables it may name, if not any of them. */
+  among?: string[];
   /** For a `ref`: the color variable app.css gives it. */
   def?: string;
 }
+
+/** What a status may be colored in: the accents, and the muted color that offline has. */
+const STATUS = ['--c-iris', '--c-foam', '--c-gold', '--c-rose', '--c-love', '--c-muted'];
 
 export const THEME: { group: string; vars: ThemeVar[] }[] = [
   {
@@ -48,6 +55,9 @@ export const THEME: { group: string; vars: ThemeVar[] }[] = [
       { name: '--fs-sm', label: 'Text size', kind: 'px', min: 10, max: 24 },
       { name: '--fs-lg', label: 'Name and title size', kind: 'px', min: 12, max: 36 },
       { name: '--fs-group', label: 'Group name size', kind: 'px', min: 12, max: 30 },
+      { name: '--fs-xs', label: 'Small notes and tags size', kind: 'px', min: 8, max: 20 },
+      { name: '--fw-bold', label: 'Bold weight', kind: 'number', min: 400, max: 900, step: 100 },
+      { name: '--font-mono', label: 'Font for code and numbers', kind: 'font' },
     ],
   },
   {
@@ -55,6 +65,8 @@ export const THEME: { group: string; vars: ThemeVar[] }[] = [
     vars: [
       { name: '--border', label: 'Border color', kind: 'ref', def: '--c-hl-med' },
       { name: '--border-w', label: 'Border thickness', kind: 'px', max: 6 },
+      { name: '--border-w-2', label: 'Ring thickness (speaking, chosen, focus)', kind: 'px', max: 8 },
+      { name: '--rule-w', label: 'Divider thickness', kind: 'px', max: 12 },
     ],
   },
   {
@@ -63,6 +75,7 @@ export const THEME: { group: string; vars: ThemeVar[] }[] = [
       { name: '--r-lg', label: 'Panels, windows, dialogs', kind: 'px', max: 48 },
       { name: '--r-md', label: 'Sub panels, menus, sound buttons', kind: 'px', max: 36 },
       { name: '--r-sm', label: 'Buttons, fields, rows', kind: 'px', max: 24 },
+      { name: '--r-xs', label: 'Tags, thumbnails, dividers', kind: 'px', max: 12 },
     ],
   },
   {
@@ -71,6 +84,27 @@ export const THEME: { group: string; vars: ThemeVar[] }[] = [
       { name: '--step', label: 'Step (a box to what is inside it)', kind: 'px', min: 2, max: 24 },
       { name: '--gap', label: 'Between panels', kind: 'px', max: 24 },
       { name: '--btn-gap', label: 'Between buttons side by side', kind: 'px', max: 24 },
+      { name: '--gap-sm', label: 'Between an icon and its text', kind: 'px', max: 16 },
+      { name: '--ctl-h', label: 'Button and field height', kind: 'px', min: 24, max: 56 },
+    ],
+  },
+  {
+    group: 'Shadow and shade',
+    vars: [
+      { name: '--shadow-blur', label: 'Shadow size round floating windows', kind: 'px', max: 120 },
+      { name: '--scrim-color', label: 'Shade and shadow color', kind: 'color' },
+      { name: '--scrim-strength', label: 'Shade and shadow strength', kind: 'number', min: 0, max: 1, step: 0.05 },
+      { name: '--dim', label: 'How faint disabled things are', kind: 'number', min: 0.1, max: 1, step: 0.05 },
+    ],
+  },
+  {
+    group: 'Status',
+    vars: [
+      { name: '--st-online', label: 'Online', kind: 'ref', def: '--c-foam', among: STATUS },
+      { name: '--st-away', label: 'Away', kind: 'ref', def: '--c-gold', among: STATUS },
+      { name: '--st-offline', label: 'Offline', kind: 'ref', def: '--c-muted', among: STATUS },
+      { name: '--st-voice', label: 'In a voice channel', kind: 'ref', def: '--c-iris', among: STATUS },
+      { name: '--st-live', label: 'Live', kind: 'ref', def: '--c-love', among: STATUS },
     ],
   },
 ];
@@ -82,7 +116,7 @@ const NAME_KEY = 'aw.theme.name';
 const PREVIEW_KEY = 'aw.themes';
 const VARS = new Map(THEME.flatMap((g) => g.vars).map((v) => [v.name, v]));
 /** The color variables, which a `ref` may name. */
-export const COLORS = THEME.flatMap((g) => g.vars).filter((v) => v.kind === 'color');
+export const COLORS = THEME.flatMap((g) => g.vars).filter((v) => v.kind === 'color' && v.name.startsWith('--c-'));
 const REF = /^var\((--c-[a-z-]+)\)$/;
 
 export type Theme = Record<string, string>;
@@ -94,7 +128,11 @@ function clean(v: ThemeVar, value: unknown): string | null {
   if (v.kind === 'color') return /^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : null;
   if (v.kind === 'ref') {
     const name = REF.exec(text)?.[1];
-    return name && COLORS.some((c) => c.name === name) ? `var(${name})` : null;
+    return name && (v.among ?? COLORS.map((c) => c.name)).includes(name) ? `var(${name})` : null;
+  }
+  if (v.kind === 'number') {
+    const n = Number(text);
+    return text !== '' && Number.isFinite(n) && n >= (v.min ?? 0) && n <= (v.max ?? 1) ? String(Math.round(n * 100) / 100) : null;
   }
   if (v.kind === 'px') {
     // An empty box is not zero: text at 0px would be a window with nothing to read.
@@ -167,7 +205,7 @@ export function current(v: ThemeVar): string {
   if (v.kind === 'ref') return REF.exec(document.documentElement.style.getPropertyValue(v.name).trim())?.[1] ?? v.def ?? '';
   const value = getComputedStyle(document.documentElement).getPropertyValue(v.name).trim();
   if (v.kind === 'color') return toHex(value);
-  if (v.kind === 'px') return String(parseFloat(value) || 0);
+  if (v.kind === 'px' || v.kind === 'number') return String(parseFloat(value) || 0);
   return value;
 }
 
@@ -214,15 +252,16 @@ export function isValid(v: ThemeVar, value: string): boolean {
 
 /** What a font variable falls back on when the font chosen is not there. */
 const FONT_REST = "'Segoe UI', system-ui, sans-serif";
+const MONO_REST = 'ui-monospace, Consolas, monospace';
 
 /** The first font a font variable names: the one a list of fonts shows as chosen. */
 export function firstFont(value: string): string {
   return (value.split(',')[0] ?? '').trim().replace(/^['"]|['"]$/g, '');
 }
 
-/** A font variable's value for the font named `name`. */
-export function fontValue(name: string): string {
-  return `"${name.replace(/["\\]/g, '')}", ${FONT_REST}`;
+/** The value of the font variable `v` for the font named `name`. */
+export function fontValue(v: ThemeVar, name: string): string {
+  return `"${name.replace(/["\\]/g, '')}", ${v.name === '--font-mono' ? MONO_REST : FONT_REST}`;
 }
 
 /** The fonts installed on this PC, by name. */

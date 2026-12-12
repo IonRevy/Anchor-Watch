@@ -7,6 +7,7 @@
    */
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
+  import { introHeard, introMissed, introOff, joinWaits } from '../../lib/alerts';
   import SoundEditor, { type EditorSource } from './SoundEditor.svelte';
   import SoundGrid from './SoundGrid.svelte';
   import { sounding } from '../../lib/sounding.svelte';
@@ -170,31 +171,45 @@
     return { friend, card: friend?.sounds.find((s) => s.id.toLowerCase() === lower && s.age === age) };
   }
 
-  /** A friend played a bite: play it here unless it is muted or too much is playing. */
-  async function hear(from: string, id: string, age: number) {
-    if (isMuted(board?.mutes ?? [], from, id, age)) return;
-    if (!gate.allow(from) || player.busy) return;
+  /**
+   * A friend's intro (they joined a voice channel). It is not heard from someone whose
+   * intro was switched off here. Heard, it stands in for the join sound; if it does not
+   * play after all, the join sound that waited for it does.
+   */
+  async function hearIntro(from: string, id: string, age: number) {
+    if (introOff(from)) return;
+    const held = joinWaits(from);
+    introHeard(from);
+    if (!(await hear(from, id, age))) introMissed(from, held);
+  }
+
+  /** A friend played a bite: play it here unless it is muted or too much is playing. Whether it plays. */
+  async function hear(from: string, id: string, age: number): Promise<boolean> {
+    if (isMuted(board?.mutes ?? [], from, id, age)) return false;
+    if (!gate.allow(from) || player.busy) return false;
     let { friend, card } = findCard(from, id, age);
     if (!card) {
       // A button made since the last status: their board says what it is.
       await refreshFriends();
       ({ friend, card } = findCard(from, id, age));
     }
-    if (card?.muted) return;
+    if (card?.muted) return false;
     try {
       const buffer = card ? await loadFriend(from, card) : await player.load(`friend/${from}/${id}/${age}`, () => friendBiteBytes(from, id, age, null));
       // While it plays, its icon stands in for their picture in the voice channel's list.
       const shown = card;
       const done = sounding.started(from, shown?.icon ?? '', () => (shown ? sounding.friend(from, shown) : null));
-      if (!player.play(buffer, (card?.gain ?? 1) * friendLevel(from, id), { onended: done, owner: from, inCall: true })) return done();
+      if (!player.play(buffer, (card?.gain ?? 1) * friendLevel(from, id), { onended: done, owner: from, inCall: true })) return done(), false;
       const room = app.person(from)?.voice;
       if (room) playedIn.set(from, room);
       else playedIn.delete(from);
       // The toast is text: a sticker icon shows as the speaker there.
       const icon = card?.icon && iconSticker(card.icon) === null ? card.icon : '🔊';
       toast({ who: friend?.name ?? 'A friend', icon, name: card?.name ?? id, node: from, id, age });
+      return true;
     } catch (e) {
       console.warn(`sound board: could not play ${id} from ${friend?.name ?? from}`, e);
+      return false;
     }
   }
 
@@ -216,7 +231,7 @@
 
   function onNode(event: NodeEvent) {
     if (event.type === 'members') void refreshFriends();
-    else if (event.type === 'sound') void hear(event.from, event.id, event.age);
+    else if (event.type === 'sound') void (event.intro ? hearIntro(event.from, event.id, event.age) : hear(event.from, event.id, event.age));
   }
 
   onMount(() => {
@@ -333,7 +348,7 @@
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
-    box-shadow: 0 8px 28px rgb(0 0 0 / 0.25);
+    box-shadow: var(--shadow);
   }
   /* The editor is fields and buttons, which sit two steps in. */
   .panel.editing {
@@ -341,7 +356,7 @@
   }
 
   .saved {
-    margin: var(--step) var(--step) 4px;
+    margin: var(--step) var(--step) var(--gap-sm);
     font-size: var(--fs-sm);
   }
 
@@ -353,17 +368,17 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 6px;
+    gap: var(--btn-gap);
     pointer-events: none;
   }
 
   .toast {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     max-width: min(360px, calc(100vw - 90px));
-    padding: 6px 12px;
-    border-radius: 999px;
+    padding: var(--btn-gap) var(--step);
+    border-radius: var(--r-pill);
     background: var(--c-iris);
     color: var(--c-base);
     font-size: var(--fs-sm);
@@ -381,7 +396,7 @@
     border: 0;
     background: transparent;
     color: inherit;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     text-decoration: underline;
     cursor: pointer;
   }
@@ -392,11 +407,11 @@
     z-index: 1000;
     display: grid;
     place-items: center;
-    border: 2px dashed var(--c-iris);
+    border: var(--border-w-2) dashed var(--c-iris);
     border-radius: var(--r-md);
     background: color-mix(in srgb, var(--c-base) 80%, transparent);
     font-size: var(--fs-lg);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     pointer-events: none;
   }
 </style>

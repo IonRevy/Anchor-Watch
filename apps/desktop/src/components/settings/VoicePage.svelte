@@ -12,6 +12,7 @@
   import { voice } from '../../lib/rtc';
   import Level from '../Level.svelte';
   import PluginSetting from '../PluginSetting.svelte';
+  import Select from '../Select.svelte';
   import Switch from '../Switch.svelte';
 
   let inputs = $state<MediaDeviceInfo[]>([]);
@@ -57,7 +58,7 @@
         void ctx.close();
         return;
       }
-      if (mic.problem) app.say(mic.problem);
+      if (mic.problem) app.fail(mic.problem);
       // The meter shows what a call would send: the microphone after its noise is taken out.
       const an = ctx.createAnalyser();
       an.fftSize = 512;
@@ -76,7 +77,7 @@
       };
       loop();
     } catch (e) {
-      app.say(`The microphone could not start: ${e instanceof Error ? e.message : e}`);
+      app.fail(`The microphone could not start: ${e instanceof Error ? e.message : e}`);
     }
   }
 
@@ -110,24 +111,33 @@
     retuneSuppressor(vs.suppressor, chosen.part.settings.map((s) => values[s.key] ?? s.default));
   }
 
-  onMount(() => void loadDevices());
+  onMount(() => {
+    void loadDevices();
+    // The lists follow what is plugged in, and the choice follows a switch made for the user.
+    const again = () => {
+      void loadDevices();
+      vs = { ...vs, input: voice.settings.input, output: voice.settings.output };
+    };
+    navigator.mediaDevices?.addEventListener('devicechange', again);
+    const follow = setInterval(() => (vs.input !== voice.settings.input || vs.output !== voice.settings.output) && again(), 1000);
+    return () => {
+      navigator.mediaDevices?.removeEventListener('devicechange', again);
+      clearInterval(follow);
+    };
+  });
   onDestroy(stopTest);
 </script>
 
 <label class="lbl" for="in">Microphone</label>
-<select id="in" class="field" value={vs.input ?? ''} onchange={(e) => changeVoice({ input: (e.currentTarget as HTMLSelectElement).value || null })}>
-  <option value="">Windows default</option>
-  {#each inputs.filter(real) as d (d.deviceId)}
-    <option value={d.deviceId}>{d.label || 'Microphone'}</option>
-  {/each}
-</select>
+<div class="device">
+  <Select id="in" value={vs.input ?? ''} options={[{ value: '', label: 'Windows default' }, ...inputs.filter(real).map((d) => ({ value: d.deviceId, label: d.label || 'Microphone' }))]} onchange={(v) => changeVoice({ input: v || null })} />
+  <div class="toggle"><Switch checked={vs.autoInput} label="Auto switch input device" onchange={(v: boolean) => changeVoice({ autoInput: v })} /><span>Auto switch input device</span></div>
+</div>
 <label class="lbl" for="out">Speakers or headphones</label>
-<select id="out" class="field" value={vs.output ?? ''} onchange={(e) => changeVoice({ output: (e.currentTarget as HTMLSelectElement).value || null })}>
-  <option value="">Windows default</option>
-  {#each outputs.filter(real) as d (d.deviceId)}
-    <option value={d.deviceId}>{d.label || 'Speakers'}</option>
-  {/each}
-</select>
+<div class="device">
+  <Select id="out" value={vs.output ?? ''} options={[{ value: '', label: 'Windows default' }, ...outputs.filter(real).map((d) => ({ value: d.deviceId, label: d.label || 'Speakers' }))]} onchange={(v) => changeVoice({ output: v || null })} />
+  <div class="toggle"><Switch checked={vs.autoOutput} label="Auto switch output device" onchange={(v: boolean) => changeVoice({ autoOutput: v })} /><span>Auto switch output device</span></div>
+</div>
 <span class="lbl">Microphone level</span>
 <div class="gain"><Level value={Math.round(vs.inputGain * 100)} label="Microphone level" oninput={(v) => (vs.inputGain = v / 100)} onchange={(v) => changeVoice({ inputGain: v / 100 })} /></div>
 {#if testing}
@@ -144,12 +154,7 @@
 </div>
 {#if vs.noiseSuppression && (choices.length || vs.suppressor)}
   <label class="lbl" for="sup">Noise suppressor</label>
-  <select id="sup" class="field" value={chosen ? vs.suppressor : ''} onchange={(e) => choose((e.currentTarget as HTMLSelectElement).value)}>
-    <option value="">Built in (RNNoise)</option>
-    {#each choices as c (c.plugin.id + '/' + c.part.id)}
-      <option value={`${c.plugin.id}/${c.part.id}`}>{c.part.name} ({c.plugin.name})</option>
-    {/each}
-  </select>
+  <Select id="sup" value={chosen ? (vs.suppressor ?? '') : ''} options={[{ value: '', label: 'Built in (RNNoise)' }, ...choices.map((c) => ({ value: `${c.plugin.id}/${c.part.id}`, label: `${c.part.name} (${c.plugin.name})` }))]} onchange={(v) => choose(v)} />
   {#if vs.suppressor && !chosen}
     <p class="muted">The plugin chosen here is off or not installed, so the built-in noise suppression is used.</p>
   {:else if chosen}
@@ -182,17 +187,35 @@
     display: flex;
     max-width: 360px;
   }
+  /* A device's dropdown, and to its right the switch that takes a new device at once. */
+  .device {
+    display: flex;
+    align-items: center;
+    gap: var(--step);
+  }
+  .device :global(.field) {
+    flex: 1;
+    min-width: 0;
+  }
+  .device .toggle {
+    /* One width for both, so the two dropdowns end on the same line. */
+    flex: none;
+    width: calc(23 * var(--step));
+    display: flex;
+    align-items: center;
+    gap: var(--gap);
+  }
   .plugin {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
     max-width: 520px;
   }
   .plugin p {
     margin: 0;
   }
   .off {
-    opacity: 0.5;
+    opacity: var(--dim);
   }
   /* The test button and the loudness bar it turns into are the same size. */
   .test,
@@ -215,7 +238,7 @@
   .zones {
     position: absolute;
     inset: 0;
-    background: linear-gradient(to right, #6bd08b 0 70%, #f0a04b 70% 90%, var(--c-love) 90% 100%);
+    background: linear-gradient(to right, var(--c-foam) 0 70%, var(--c-gold) 70% 90%, var(--c-love) 90% 100%);
   }
   /* What is louder than the microphone is now stays dark, with the zones faintly seen. */
   .cover {

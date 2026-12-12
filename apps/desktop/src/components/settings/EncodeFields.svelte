@@ -11,6 +11,7 @@
   import { AUDIO_KBPS, PRESETS, type Encode, type Profile, type RateMode, type VideoCodec } from '../../lib/studioSettings';
   import Level from '../Level.svelte';
   import Segmented from '../Segmented.svelte';
+  import Select from '../Select.svelte';
   import Switch from '../Switch.svelte';
 
   /** `recording`: these are a recording's settings, which can ask for HEVC. */
@@ -41,36 +42,34 @@
 <div class="pair">
   <div>
     <label class="lbl" for="aenc">Audio encoder</label>
-    <select id="aenc" class="field"><option>AAC</option></select>
+    <Select id="aenc" value="AAC" options={[{ value: 'AAC', label: 'AAC' }]} />
   </div>
   <div>
     <label class="lbl" for="akbps">Audio bitrate</label>
-    <select id="akbps" class="field" value={value.audioKbps} onchange={(e) => set({ audioKbps: num(e) })}>
-      {#each AUDIO_KBPS as k (k)}<option value={k}>{k} kbit/s</option>{/each}
-    </select>
+    <Select id="akbps" value={value.audioKbps} options={AUDIO_KBPS.map((k) => ({ value: k, label: `${k} kbit/s` }))} onchange={(v) => set({ audioKbps: v })} />
   </div>
 </div>
 
 <h3>Video</h3>
 <label class="lbl" for="venc">Video encoder</label>
-<select
+<Select
   id="venc"
-  class="field"
   value={choiceKey(value.encoder)}
-  onchange={(e) => {
-    const key = (e.currentTarget as HTMLSelectElement).value;
-    set({ encoder: encoders.find((o) => choiceKey(o.choice) === key)?.choice ?? { kind: 'automatic' } });
-  }}
->
-  {#each encoders as o (choiceKey(o.choice))}<option value={choiceKey(o.choice)}>{optionLabel(o)}</option>{/each}
-</select>
+  options={encoders.map((o) => ({ value: choiceKey(o.choice), label: optionLabel(o) }))}
+  onchange={(key) => set({ encoder: encoders.find((o) => choiceKey(o.choice) === key)?.choice ?? { kind: 'automatic' } })}
+/>
 {#if kind}<p class="muted">{isHevc && hevc ? `${hevc.part.name} · HEVC` : `${kind} · H.264`}</p>{/if}
 {#if recording}
   <label class="lbl" for="vcodec">Video codec</label>
-  <select id="vcodec" class="field" value={value.codec} onchange={(e) => set({ codec: (e.currentTarget as HTMLSelectElement).value as VideoCodec })}>
-    <option value="h264">H.264</option>
-    <option value="hevc" disabled={!hevc && value.codec !== 'hevc'}>HEVC (H.265){hevc ? '' : ' · needs an encoder plugin'}</option>
-  </select>
+  <Select
+    id="vcodec"
+    value={value.codec}
+    options={[
+      { value: 'h264', label: 'H.264' },
+      { value: 'hevc', label: `HEVC (H.265)${hevc ? '' : ' · needs an encoder plugin'}`, disabled: !hevc && value.codec !== 'hevc' },
+    ]}
+    onchange={(v) => set({ codec: v as VideoCodec })}
+  />
   {#if value.codec === 'hevc'}
     <p class="muted">
       {hevc
@@ -106,26 +105,20 @@
   <div class="pair">
     <div>
       <label class="lbl" for="kf">Keyframe interval</label>
-      <select id="kf" class="field" value={value.keyframeS} onchange={(e) => set({ keyframeS: num(e) })}>
-        {#each [1, 2, 3, 4, 5, 10] as s (s)}<option value={s}>{s} s</option>{/each}
-      </select>
+      <Select id="kf" value={value.keyframeS} options={[1, 2, 3, 4, 5, 10].map((s) => ({ value: s, label: `${s} s` }))} onchange={(v) => set({ keyframeS: v })} />
     </div>
     <div>
       <label class="lbl" for="preset">Quality preset</label>
-      <select id="preset" class="field" value={value.preset} onchange={(e) => set({ preset: num(e) })}>
-        {#each PRESETS as [n, label] (n)}<option value={n}>{label}</option>{/each}
-      </select>
+      <Select id="preset" value={value.preset} options={PRESETS.map(([n, label]) => ({ value: n, label }))} onchange={(v) => set({ preset: v })} />
     </div>
   </div>
   <div class="pair">
     <div>
       <label class="lbl" for="profile">Profile</label>
       {#if isHevc}
-        <select id="profile" class="field" disabled><option>Main</option></select>
+        <Select id="profile" disabled value="Main" options={[{ value: 'Main', label: 'Main' }]} />
       {:else}
-        <select id="profile" class="field" value={value.profile} onchange={(e) => set({ profile: (e.currentTarget as HTMLSelectElement).value as Profile })}>
-          {#each PROFILES as [id, label] (id)}<option value={id}>{label}</option>{/each}
-        </select>
+        <Select id="profile" value={value.profile} options={PROFILES.map(([id, label]) => ({ value: id, label }))} onchange={(v) => set({ profile: v })} />
       {/if}
     </div>
     <div>
@@ -138,27 +131,27 @@
 
 <style>
   h3 {
-    margin: 12px 0 0;
-    font-size: var(--fs-md, 15px);
-    font-weight: 500;
+    margin: var(--step) 0 0;
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-bold);
     color: var(--c-text);
   }
   .pair {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 10px;
+    gap: var(--step);
   }
   .pair > div {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--gap-sm);
   }
   .encoder {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding-left: 12px;
-    border-left: 2px solid var(--border);
+    gap: var(--btn-gap);
+    padding-left: var(--step);
+    border-left: var(--border-w-2) solid var(--border);
   }
   .quality {
     display: flex;
@@ -166,7 +159,7 @@
   .twopass {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
     min-height: 32px;
   }
   .muted {

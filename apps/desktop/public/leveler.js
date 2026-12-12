@@ -72,7 +72,6 @@ class Leveler extends AudioWorkletProcessor {
     this.run = 0;
     this.moving = false;
     this.sinceTold = 0;
-    this.spoke = false;
     // The loudness of the last frames that were sound, and when each was (in frames).
     this.recent = [];
     this.at = 0;
@@ -135,7 +134,6 @@ class Leveler extends AudioWorkletProcessor {
       else this.under = 0;
     }
     this.run = speech ? this.run + 1 : 0;
-    if (speech) this.spoke = true;
     // The first frame of a burst is often a click or a breath: speech counts from the second.
     if (this.run >= 2) {
       this.heard += 0.01;
@@ -155,8 +153,7 @@ class Leveler extends AudioWorkletProcessor {
     this.sinceTold += 1;
     if (this.sinceTold >= 25) {
       this.sinceTold = 0;
-      this.port.postMessage({ gain: Math.pow(10, this.gainDb / 20), speaking: this.spoke, settled: !this.moving && this.heard >= HEARD_FIRST_S });
-      this.spoke = false;
+      this.port.postMessage({ gain: Math.pow(10, this.gainDb / 20) });
     }
   }
 

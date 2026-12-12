@@ -10,7 +10,7 @@
    * chosen; each goes out on its own channel, and the chosen ones sit in a row of small
    * thumbnails at the bottom with the quality and frame rate. Other devices has the
    * cameras and incoming streams: Start RTMP server (or SRT) gives an address and key to
-   * send to from OBS, a phone or another PC, as with MonaServer.
+   * send to from a streaming program, a phone or another PC.
    *
    * `camera`: only the cameras, for the camera button when there is more than one.
    *
@@ -23,6 +23,7 @@
   import { FPS_CHOICES, qualityPresets, savedQuality, sharedSources, shareSources, stopSharing, type ShareQuality } from '../../lib/share';
   import {
     addExternal,
+    addExternalKey,
     externalStateText,
     listCameras,
     listExternal,
@@ -238,19 +239,22 @@
       else if (copy) sub = `All of ${name}'s sound · ${plugin.name} isn't linked yet`;
       else if (stands?.running) sub = `${plugin.name} isn't linked in ${name} yet`;
       else sub = `${name} isn't running`;
+      // One that cannot be shared now (its program is not running) is not offered.
+      if (!sends && !copy) return [];
       return [{ key: `p:${id}`, exe: program, pid: sends ? null : (copy?.pid ?? null), title: part.name, sub, ready: sends || !!copy, shared: app.sharedPlugin === id, playing: !!copy?.playing, plugin: id, copy }];
     }),
   );
   /** Apps with sound that no plugin's share stands for. */
   const appCards = $derived(
     audioApps
-      .filter((a) => !shareCards.some((c) => sameExe(c.exe, a.exe)))
+      // Only an app with a window, minimized or not: not something in the background.
+      .filter((a) => a.open && !plugins.forRole('voice.shared-audio').some(({ part }) => part.share?.program && sameExe(part.share.program, a.exe)))
       .map((a): AudioCard => ({
         key: `a:${a.pid}`,
         exe: a.exe,
         pid: a.pid,
         title: a.name,
-        sub: a.windows.length ? a.windows[0].title + (a.windows.length > 1 ? ` · ${a.windows.length - 1} more` : '') : 'No open window',
+        sub: a.windows.length ? a.windows[0].title + (a.windows.length > 1 ? ` · ${a.windows.length - 1} more` : '') : 'Minimized',
         ready: true,
         shared: !app.sharedPlugin && isShared(a),
         playing: a.playing,
@@ -268,7 +272,7 @@
       await work();
       onclose();
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     } finally {
       busy = false;
     }
@@ -320,7 +324,7 @@
 
   function toggle(s: SourceRef) {
     if (isChosen(s)) chosen = chosen.filter((c) => !sameSource(c, s));
-    else if (full) app.say(`At most ${MAX_CHANNELS} sources at once.`);
+    else if (full) app.fail(`At most ${MAX_CHANNELS} sources at once.`);
     else chosen = [...chosen, s];
   }
 
@@ -336,7 +340,7 @@
       onclose();
       return true;
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
       return false;
     } finally {
       busy = false;
@@ -350,7 +354,7 @@
   function pick(s: SourceRef) {
     const cam = s.kind === 'camera' && (mode === 'camera' || !isChosen(s)) ? cameras.find((c) => c.id === s.id) : undefined;
     if (!cam) return toggle(s);
-    if (mode === 'screen' && full) return app.say(`At most ${MAX_CHANNELS} sources at once.`);
+    if (mode === 'screen' && full) return app.fail(`At most ${MAX_CHANNELS} sources at once.`);
     previewing = cam;
   }
 
@@ -371,9 +375,18 @@
       const added = await addExternal({ kind, name: `${kind.toUpperCase()} ${n}` });
       externals = [...externals.filter((e) => e.id !== added.id), added];
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     } finally {
       starting = null;
+    }
+  }
+
+  async function addKey(e: ExternalView) {
+    try {
+      const keyed = await addExternalKey(e.id);
+      externals = externals.map((x) => (x.id === keyed.id ? keyed : x));
+    } catch (err) {
+      app.fail(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -383,7 +396,7 @@
       externals = externals.filter((x) => x.id !== e.id);
       chosen = chosen.filter((c) => !sameSource(c, extRef(e)));
     } catch (err) {
-      app.say(err instanceof Error ? err.message : String(err));
+      app.fail(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -393,7 +406,7 @@
       copied = what;
       setTimeout(() => copied === what && (copied = ''), 1500);
     } catch {
-      app.say('Could not copy that.');
+      app.fail('Could not copy that.');
     }
   }
 
@@ -459,7 +472,6 @@
           {/each}
         </div>
       {:else if tab === 'audio'}
-        <p class="muted">Share one app's sound with everyone in the voice channel. They hear it at once, next to your voice: no one needs to watch a stream. Each person sets its volume for themselves.</p>
         <div class="grid" role="radiogroup" aria-label="The app whose audio is shared">
           {#each audioCards as c (c.key)}
             {@const w = c.copy ? appWindow(c.copy) : null}
@@ -474,6 +486,7 @@
                   <span class="placeholder" class:loading={!!k && thumbs[k] === undefined}><Icon name="music" size={34} /></span>
                 {/if}
                 {#if state}<span class="state" class:now={c.shared}>{state}</span>{/if}
+                {#if c.plugin}<span class="plug"><Icon name="plug" size={18} /></span>{/if}
               </span>
               <span class="label">{c.title}</span>
               <span class="sub">{c.sub}</span>
@@ -492,7 +505,6 @@
           {/each}
         </div>
         <h3>Incoming streams</h3>
-        <p class="muted">Start a server here and send to it from OBS, a phone, a GoPro or another PC, as you would to MonaServer. What it receives can be shared like a screen. To share a phone's screen, a screen broadcasting app on the phone (Larix Screencaster, on iPhone and Android) sends to the RTMP or SRT address shown, with the phone on the same network as this PC.</p>
         <div class="grid">
           {#each externals as e (e.id)}
             {#if e.state === 'receiving'}
@@ -516,6 +528,8 @@
                     <code>{e.key}</code>
                     <button class="icon" aria-label="Copy the key" onclick={() => copy(e.key!, `${e.id}k`)}><Icon name={copied === `${e.id}k` ? 'check' : 'copy'} size={16} /></button>
                   </div>
+                {:else if e.kind === 'rtmp' || e.kind === 'srt'}
+                  <button class="btn" onclick={() => addKey(e)}><Icon name="circle-plus" size={18} /> Add key</button>
                 {/if}
               </div>
             {/if}
@@ -529,6 +543,22 @@
     </div>
 
     {#if mode === 'screen' && tab === 'audio'}
+      {@const now = audioCards.find((c) => c.shared)}
+      <div class="tray" aria-label="The audio shared now">
+        {#if now}
+          {@const w = now.copy ? appWindow(now.copy) : null}
+          {@const url = (w && thumbs[keyOf(w)]) || (now.copy && lastPicture[now.copy.pid])}
+          <div class="mini">
+            <span class="minithumb">
+              {#if url}<img src={url} alt="" draggable="false" />{/if}
+            </span>
+            <span class="mininame">{now.title}</span>
+            <button class="unpick" aria-label="Stop sharing {now.title}" disabled={busy} onclick={() => audio(() => app.stopAudio())}><Icon name="circle-x" size={16} /></button>
+          </div>
+        {:else}
+          <p class="muted hint">Choose a source.</p>
+        {/if}
+      </div>
       <footer>
         <span class="grow"></span>
         {#if app.sharedAudio}
@@ -550,7 +580,7 @@
             <button class="unpick" aria-label="Remove {sourceName(s)}" onclick={() => toggle(s)}><Icon name="circle-x" size={16} /></button>
           </div>
         {:else}
-          <p class="muted hint">Choose one or more. Each is its own channel that people in the call can watch.</p>
+          <p class="muted hint">Choose one or more sources.</p>
         {/each}
       </div>
       <footer>
@@ -589,11 +619,21 @@
     position: absolute;
     left: 6px;
     bottom: 6px;
-    padding: 1px 8px;
+    padding: 1px var(--gap);
     border-radius: var(--r-sm);
-    background: #000a;
+    background: var(--scrim);
     color: var(--c-text);
     font-size: var(--fs-sm);
+  }
+  .plug {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    display: flex;
+    padding: var(--gap-sm);
+    border-radius: var(--r-sm);
+    background: var(--scrim);
+    color: var(--c-text);
   }
   .state.now {
     background: var(--c-text);
@@ -606,7 +646,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0008;
+    background: var(--scrim);
   }
   .box {
     width: min(940px, 94vw);
@@ -626,7 +666,7 @@
   header {
     display: flex;
     align-items: center;
-    gap: 18px;
+    gap: calc(2 * var(--step));
     padding: var(--pad-2) var(--pad-2) 0;
   }
   .title {
@@ -634,12 +674,12 @@
   }
   .tabs {
     display: flex;
-    gap: 6px;
+    gap: var(--btn-gap);
     flex: 1;
   }
   .tabs button {
-    height: 36px;
-    padding: 0 14px;
+    height: var(--ctl-h);
+    padding: 0 var(--pad-2);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -655,7 +695,7 @@
     color: var(--c-text);
   }
   .camera header {
-    padding-bottom: 4px;
+    padding-bottom: var(--gap-sm);
   }
   .camera .title {
     flex: 1;
@@ -675,25 +715,24 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 16px var(--pad-2);
+    padding: calc(2 * var(--step)) var(--pad-2);
   }
   h3 {
-    margin: 4px 0 10px;
+    margin: var(--gap-sm) 0 var(--step);
     font-size: var(--fs-sm);
     font-weight: 400;
     color: var(--c-subtle);
   }
   h3 ~ h3 {
-    margin-top: 22px;
+    margin-top: calc(2 * var(--step));
   }
-  .body > .muted,
-  h3 + .muted {
-    margin: 0 0 12px;
+  .body > .muted {
+    margin: 0 0 var(--step);
   }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 14px;
+    gap: calc(2 * var(--step));
   }
   .grid > .muted {
     grid-column: 1 / -1;
@@ -703,8 +742,8 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 8px;
+    gap: var(--gap-xs);
+    padding: var(--gap);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-md);
     background: none;
@@ -719,7 +758,7 @@
   .thumb {
     position: relative;
     aspect-ratio: 16 / 9;
-    margin-bottom: 6px;
+    margin-bottom: var(--btn-gap);
     display: flex;
     border-radius: var(--r-sm);
     background: var(--c-surface);
@@ -790,15 +829,15 @@
     padding: 0;
     border: none;
     border-radius: var(--r-sm);
-    background: #000a;
+    background: var(--scrim);
     color: var(--c-text);
   }
   .server {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: var(--pad-1) var(--pad-1) var(--pad-1) 12px;
+    gap: var(--btn-gap);
+    padding: var(--pad-1) var(--pad-1) var(--pad-1) var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
   }
@@ -810,16 +849,16 @@
   .copyrow {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   code {
     flex: 1;
     min-width: 0;
-    padding: 4px 8px;
+    padding: var(--gap-sm) var(--gap);
     border-radius: var(--r-sm);
     background: var(--c-surface);
-    font-family: ui-monospace, Consolas, monospace;
-    font-size: 12px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -845,17 +884,17 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 8px;
-    padding: 8px;
+    gap: var(--gap);
+    padding: var(--gap);
   }
   .tray {
     flex: none;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
     min-height: 88px;
-    padding: 10px var(--pad-2);
-    border-top: 4px solid var(--c-hl-med);
+    padding: var(--step) var(--pad-2);
+    border-top: var(--rule-w) solid var(--c-hl-med);
     overflow-x: auto;
   }
   .hint {
@@ -867,7 +906,7 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: var(--gap-sm);
   }
   .minithumb {
     width: 112px;
@@ -883,7 +922,7 @@
     object-fit: cover;
   }
   .mininame {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -903,20 +942,20 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
     padding: var(--step) var(--pad-2) var(--pad-2);
   }
   .seg {
     display: flex;
     align-items: center;
-    gap: 2px;
-    padding: 2px;
+    gap: var(--gap-xs);
+    padding: var(--gap-xs);
     border: var(--border-w) solid var(--border);
     border-radius: calc(var(--r-sm) + 3px);
   }
   .seg button {
     height: 30px;
-    padding: 0 10px;
+    padding: 0 var(--pad-1);
     border: none;
     border-radius: var(--r-sm);
     background: none;
@@ -930,7 +969,7 @@
     color: var(--c-text);
   }
   .unit {
-    padding: 0 8px 0 4px;
+    padding: 0 var(--gap) 0 var(--gap-sm);
     color: var(--c-muted);
   }
   .grow {

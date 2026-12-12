@@ -17,6 +17,11 @@
     /** A row that shows a number the app sets itself, read again four times a second
      *  while the menu is open (null: nothing to show now). */
     shows?: { read: () => number | null; unit: string };
+    /** A row for a level the app sets itself (`read`, in %, as `shows`) that can be set by
+     *  hand instead. Clicked, it becomes the number and a slider, 0 to `max` %, starting
+     *  where the app had it; the number, clicked, hands it back to the app. `set` is told
+     *  each value by hand, and null when it is handed back. The menu stays open. */
+    level?: { read: () => number | null; manual: number | null; max: number; set: (value: number | null) => void };
   }
 </script>
 
@@ -28,6 +33,7 @@
    */
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import Level from './Level.svelte';
 
   let { x, y, items, onclose }: { x: number; y: number; items: MenuItem[]; onclose: () => void } = $props();
 
@@ -62,11 +68,20 @@
   // ---- Numbers the app sets itself: read again while the menu is open.
   let clock = $state(0);
   $effect(() => {
-    if (!items.some((i) => i.shows)) return;
+    if (!items.some((i) => i.shows || i.level)) return;
     const timer = setInterval(() => (clock += 1), 250);
     return () => clearInterval(timer);
   });
-  const read = (item: MenuItem) => (void clock, item.shows!.read());
+  const read = (item: MenuItem) => (void clock, (item.shows ?? item.level)!.read());
+
+  // ---- A level set by hand: as it is now, by the row's place in the menu (undefined:
+  // as the row was given).
+  let byHand = $state<Record<number, number | null>>({});
+  const handOf = (i: number, item: MenuItem) => (i in byHand ? byHand[i] : item.level!.manual);
+  function setLevel(i: number, item: MenuItem, value: number | null) {
+    byHand[i] = value;
+    item.level!.set(value);
+  }
 
   // ---- A number box: its row's number as it is now, by the row's place in the menu.
   let numbers = $state<Record<number, number>>({});
@@ -139,6 +154,20 @@
         <span class="label">{item.label}</span>
         <span class="box shown">{now === null ? '…' : `${Math.round(now)}${item.shows.unit}`}</span>
       </div>
+    {:else if item.level}
+      {@const hand = handOf(i, item)}
+      {#if hand === null}
+        {@const now = read(item)}
+        <button role="menuitem" class="level" aria-label="{item.label} {now === null ? '' : `${Math.round(now)}%`}: set it by hand" onclick={() => setLevel(i, item, Math.min(item.level!.max, Math.max(0, Math.round((now ?? 100) / 5) * 5)))}>
+          <span class="label">{item.label}</span>
+          <span class="pct">{now === null ? '…' : `${Math.round(now)}%`}</span>
+        </button>
+      {:else}
+        <div class="number byhand">
+          <button role="menuitem" class="pct" aria-label="{Math.round(hand)}%, set by hand: back to automatic" onclick={() => setLevel(i, item, null)}>{Math.round(hand)}%</button>
+          <Level value={hand} max={item.level.max} label={item.label} oninput={(v) => setLevel(i, item, v)} />
+        </div>
+      {/if}
     {:else if item.number}
       <label class="number">
         <span class="label">{item.label}</span>
@@ -187,7 +216,7 @@
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
     background: var(--c-base);
-    box-shadow: 0 10px 30px #0008;
+    box-shadow: var(--shadow);
   }
   button {
     display: flex;
@@ -246,7 +275,7 @@
   }
   .box input {
     width: 4ch;
-    padding: 2px 0;
+    padding: var(--gap-xs) 0;
     border: none;
     background: none;
     outline: none;
@@ -255,6 +284,28 @@
     font-variant-numeric: tabular-nums;
     text-align: right;
     cursor: inherit;
+  }
+  /* A level: its number has a frame of one width whatever it reads (0% to 500%), so the
+     slider beside it keeps its length while it is moved. */
+  .pct {
+    flex: none;
+    width: 5ch;
+    padding: 0;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  button.pct {
+    display: block;
+    width: 5ch;
+    padding: var(--gap-xs) 0;
+    text-align: right;
+  }
+  .byhand {
+    gap: var(--step);
+    /* The row is as tall as a row with words in it. */
+    padding-top: calc(var(--btn-gap) - 2px);
+    padding-bottom: calc(var(--btn-gap) - 2px);
   }
   .check {
     color: var(--c-foam);

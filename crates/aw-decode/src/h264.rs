@@ -16,7 +16,7 @@ use crate::sps::{Color, MAX_SIDE, inspect};
 /// Microsoft's decoder does the work, on the GPU through D3D11 (DXVA) when the GPU takes
 /// the stream, otherwise in memory; either way the video processor makes the pictures
 /// BGRA on the GPU. Pictures come out in presentation order, so streams with B-frames
-/// (OBS's x264 default) work, and a new sequence parameter set with another size is
+/// (x264's default) work, and a new sequence parameter set with another size is
 /// followed without a gap.
 ///
 /// Needs COM on the calling thread (`aw_encode::mf::MediaFoundation` starts it).

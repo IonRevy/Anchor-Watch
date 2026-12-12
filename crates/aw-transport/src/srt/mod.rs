@@ -1,4 +1,4 @@
-//! Sending the stream over SRT (Secure Reliable Transport): to MediaMTX, SRS, OBS, vMix,
+//! Sending the stream over SRT (Secure Reliable Transport): to MediaMTX, SRS,
 //! Haivision, and services that take SRT, or to a receiver that connects to this PC.
 //!
 //! SRT is UDP with retransmission inside a latency budget, here in live mode carrying an
@@ -93,7 +93,7 @@ impl Target {
                     let n: u64 = v
                         .parse()
                         .map_err(|_| anyhow!("latency \"{v}\" is not a number"))?;
-                    // ffmpeg (and OBS) give microseconds, libsrt's tools milliseconds.
+                    // ffmpeg gives microseconds, libsrt's tools milliseconds.
                     let ms = if n > 60_000 { n / 1000 } else { n };
                     options.latency_ms = ms.clamp(20, 8000) as u16;
                 }

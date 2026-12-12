@@ -573,7 +573,7 @@
     align-items: center;
     justify-content: center;
     margin: 0;
-    padding: 20px;
+    padding: calc(2 * var(--step));
     text-align: center;
     color: var(--c-subtle);
     pointer-events: none;
@@ -590,7 +590,7 @@
     grid-template-columns: 1fr minmax(0, auto) 1fr;
     /* A side never narrower than what is in it: in a narrow panel the name gives way, not the options. */
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
     pointer-events: none;
     transition: top var(--fold-ms) var(--ease);
   }
@@ -604,7 +604,7 @@
     grid-column: 2;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     min-width: 0;
     color: var(--c-subtle);
     pointer-events: none;
@@ -643,8 +643,8 @@
     justify-self: start;
     display: flex;
     align-items: center;
-    gap: 2px;
-    padding: 2px;
+    gap: var(--gap-xs);
+    padding: var(--gap-xs);
     border-radius: var(--r-sm);
     background: var(--c-overlay);
     font-size: var(--fs-sm);
@@ -665,7 +665,7 @@
     justify-content: center;
     min-width: 26px;
     height: 22px;
-    padding: 0 6px;
+    padding: 0 var(--btn-gap);
     border: 0;
     border-radius: var(--r-sm);
     background: none;
@@ -681,14 +681,14 @@
     color: var(--c-text);
   }
   .pv button:disabled {
-    opacity: 0.45;
+    opacity: var(--dim);
     cursor: default;
   }
   /* A line between the eye, the sizes and the rates. */
   .pv .gap {
     align-self: stretch;
     width: var(--border-w);
-    margin: 3px 5px;
+    margin: var(--gap-sm) var(--btn-gap);
     background: var(--border);
   }
   @media (prefers-reduced-motion: reduce) {
@@ -735,10 +735,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: var(--btn-gap);
     min-height: 34px;
     /* A button at its end is as far from the panel's side as from its top. */
-    padding: var(--pad-1) var(--pad-1) 4px var(--pad-2);
+    padding: var(--pad-1) var(--pad-1) var(--gap-sm) var(--pad-2);
     color: var(--c-subtle);
   }
   .list {
@@ -747,13 +747,13 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-xs);
     padding: 0 var(--pad-1) var(--pad-1);
   }
   .icon {
     display: flex;
     align-items: center;
-    padding: 2px;
+    padding: var(--gap-xs);
     border: none;
     background: none;
     color: var(--c-subtle);
@@ -768,7 +768,7 @@
   .grip {
     display: flex;
     flex: none;
-    padding: 6px 0;
+    padding: var(--btn-gap) 0;
     color: var(--c-muted);
     cursor: grab;
     touch-action: none;
@@ -779,7 +779,7 @@
   :is(.scene, .src):global([data-dragging]) {
     outline: var(--border-w) dashed var(--c-text);
     border-radius: var(--r-sm);
-    opacity: 0.6;
+    opacity: var(--dim);
   }
   /* A scene: a grip and its name as a button. The one on the program has a bar outside
      them, against the panel's left edge. */
@@ -787,7 +787,7 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--gap-xs);
     flex: none;
   }
   .scene.active::before {
@@ -803,8 +803,8 @@
   .name {
     flex: 1;
     min-width: 0;
-    min-height: 36px;
-    padding: 0 10px;
+    min-height: var(--ctl-h);
+    padding: 0 var(--pad-1);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -841,10 +841,10 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     min-height: 32px;
     flex: none;
-    padding: 0 4px 0 0;
+    padding: 0 var(--gap-sm) 0 0;
     border-radius: var(--r-sm);
     color: var(--c-text);
   }
@@ -857,7 +857,7 @@
   }
   .src.off .grow,
   .src.off > :global(.icon) {
-    opacity: 0.45;
+    opacity: var(--dim);
   }
   .src.wrong .grow {
     color: var(--c-love);
@@ -871,8 +871,8 @@
     bottom: 0;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding-left: 10px;
+    gap: var(--btn-gap);
+    padding-left: var(--step);
     background: linear-gradient(to right, transparent, var(--c-overlay) 10px);
     visibility: hidden;
   }
@@ -894,7 +894,7 @@
     min-width: 0;
     height: 26px;
     min-height: 0;
-    padding: 0 6px;
+    padding: 0 var(--btn-gap);
   }
   .grow {
     flex: 1;
@@ -906,10 +906,10 @@
   /* Between the video sources and the audio ones: as wide as the rows. */
   .list hr {
     height: 2px;
-    margin: 4px 0;
+    margin: var(--gap-sm) 0;
   }
   .hint {
-    margin: 6px 4px;
+    margin: var(--btn-gap) var(--gap-sm);
     color: var(--c-muted);
   }
   .strip {
@@ -917,9 +917,9 @@
     grid-template-columns: 26px minmax(0, 1fr);
     grid-template-areas: '. name' 'btn bar';
     align-items: center;
-    column-gap: 6px;
+    column-gap: var(--btn-gap);
     flex: none;
-    padding: 2px 4px 4px;
+    padding: var(--gap-xs) var(--gap-sm) var(--gap-sm);
   }
   .tname {
     grid-area: name;

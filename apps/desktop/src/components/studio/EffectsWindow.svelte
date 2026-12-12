@@ -28,10 +28,12 @@
   import { studio } from '../../lib/studioState.svelte';
   import type { AudioEffectItem } from '../../lib/studioAudio';
   import { plugins } from '../../lib/plugins.svelte';
+  import ColorField from '../ColorField.svelte';
   import Icon from '../Icon.svelte';
   import Level from '../Level.svelte';
   import PluginSetting from '../PluginSetting.svelte';
   import Popover from '../Popover.svelte';
+  import Select from '../Select.svelte';
   import Segmented from '../Segmented.svelte';
   import Switch from '../Switch.svelte';
   import CameraSettings from './CameraSettings.svelte';
@@ -103,7 +105,7 @@
   const change = (id: number, fields: Record<string, unknown>) => set(items.map((e) => (e.id === id ? { ...e, ...fields } : e)));
 
   function add(k: EffectKind<{ kind: string }>) {
-    if (items.length >= MAX_EFFECTS) return app.say(`A source can have up to ${MAX_EFFECTS} effects.`);
+    if (items.length >= MAX_EFFECTS) return app.fail(`A source can have up to ${MAX_EFFECTS} effects.`);
     const id = Math.max(0, ...items.map((e) => e.id)) + 1;
     set([{ ...k.make(), id, on: true }, ...items]);
     picked = id;
@@ -111,7 +113,7 @@
 
   /** A plugin's effect, starting with what its plugin's window says a new one starts with. */
   function addPlugin(plugin: string, part: string, values: Record<string, number>) {
-    if (items.length >= MAX_EFFECTS) return app.say(`A source can have up to ${MAX_EFFECTS} effects.`);
+    if (items.length >= MAX_EFFECTS) return app.fail(`A source can have up to ${MAX_EFFECTS} effects.`);
     const id = Math.max(0, ...items.map((e) => e.id)) + 1;
     set([{ kind: 'plugin', part: `${plugin}/${part}`, settings: { ...values }, id, on: true }, ...items]);
     picked = id;
@@ -149,7 +151,7 @@
     try {
       change(item.id, { shape: 'image', image: await saveMaskImage(file), imageName: file.name });
     } catch (err) {
-      app.say(err instanceof Error ? err.message : 'That image could not be read.');
+      app.fail(err instanceof Error ? err.message : 'That image could not be read.');
     }
   }
 
@@ -162,7 +164,7 @@
     try {
       change(id, { image: await saveTable(file), imageName: file.name });
     } catch (err) {
-      app.say(err instanceof Error ? err.message : 'That file could not be read.');
+      app.fail(err instanceof Error ? err.message : 'That file could not be read.');
     }
   }
 
@@ -173,7 +175,7 @@
     try {
       change(id, await saveCharacters(chars));
     } catch (err) {
-      app.say(err instanceof Error ? err.message : 'Those characters could not be drawn.');
+      app.fail(err instanceof Error ? err.message : 'Those characters could not be drawn.');
     } finally {
       drawing.delete(id);
     }
@@ -262,7 +264,9 @@
 <Popover {onclose} width={780}>
   {#if video}
     <div class="preview">
-      {#if picture}<img src={picture} alt="" draggable="false" />{:else}<span class="muted">Waiting for {name}'s picture…</span>{/if}
+      {#if picture}
+        <img src={picture} alt="" draggable="false" />
+      {:else}<span class="muted">Waiting for {name}'s picture…</span>{/if}
     </div>
   {:else if sound}
     <div class="sound">
@@ -361,7 +365,7 @@
           {#if item.kind === 'chromaKey'}
             <div class="row">
               <label class="lbl" for="key">Key color</label>
-              <input id="key" type="color" value={String(item.color)} oninput={(e) => change(item.id, { color: e.currentTarget.value })} />
+              <ColorField id="key" value={String(item.color)} oninput={(c) => change(item.id, { color: c })} />
               <button class="btn" onclick={() => change(item.id, { color: '#00ff00' })}>Green</button>
               <button class="btn" onclick={() => change(item.id, { color: '#0000ff' })}>Blue</button>
             </div>
@@ -374,22 +378,27 @@
           {/if}
           {#if item.kind === 'ascii'}
             <label class="lbl" for="chars">Characters</label>
-            <select id="chars" class="field" value={String(item.preset ?? 'custom')} onchange={(e) => { const set = CHARACTER_SETS.find((s) => s.id === e.currentTarget.value); void characters(item.id, set?.id ?? 'custom', set?.chars ?? String(item.chars ?? '')); }}>
-              {#each CHARACTER_SETS as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
-              <option value="custom">Your own</option>
-            </select>
+            <Select
+              id="chars"
+              value={String(item.preset ?? 'custom')}
+              options={[...CHARACTER_SETS.map((s) => ({ value: String(s.id), label: s.name })), { value: 'custom', label: 'Your own' }]}
+              onchange={(v) => {
+                const set = CHARACTER_SETS.find((s) => s.id === v);
+                void characters(item.id, set?.id ?? 'custom', set?.chars ?? String(item.chars ?? ''));
+              }}
+            />
             <input class="field" aria-label="The characters" maxlength="96" spellcheck="false" value={String(item.chars ?? '')} onchange={(e) => void characters(item.id, 'custom', e.currentTarget.value)} />
           {/if}
           {#each kind.colors ?? [] as c (c.key)}
             <div class="row">
               <label class="lbl" for="color-{c.key}">{c.label}</label>
-              <input id="color-{c.key}" type="color" value={String(item[c.key])} oninput={(e) => change(item.id, { [c.key]: e.currentTarget.value })} />
+              <ColorField id="color-{c.key}" value={String(item[c.key])} oninput={(color) => change(item.id, { [c.key]: color })} />
             </div>
           {/each}
           {#each kind.params.filter(applies) as p (p.key)}
             <div class="param">
               <span class="lbl">{p.label}</span>
-              {#if p.key === 'tintAmount'}<input type="color" aria-label="Tint color" value={String(item.tint)} oninput={(e) => change(item.id, { tint: e.currentTarget.value })} />{/if}
+              {#if p.key === 'tintAmount'}<ColorField label="Tint color" value={String(item.tint)} oninput={(c) => change(item.id, { tint: c })} />{/if}
               <Level
                 value={value(p) - p.min}
                 max={p.max - p.min}
@@ -493,7 +502,7 @@
   .sound {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
     padding: var(--pad-1) var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
@@ -526,8 +535,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: var(--pad-1) var(--pad-1) 6px var(--pad-2);
+    gap: var(--gap);
+    padding: var(--pad-1) var(--pad-1) var(--btn-gap) var(--pad-2);
     color: var(--c-subtle);
   }
   .list,
@@ -539,23 +548,23 @@
     flex-direction: column;
   }
   .list {
-    gap: 2px;
-    padding: 0 var(--pad-1) var(--pad-1) 2px;
+    gap: var(--gap-xs);
+    padding: 0 var(--pad-1) var(--pad-1) var(--gap-xs);
   }
   .settings {
-    gap: 8px;
+    gap: var(--gap);
     padding: 0 var(--pad-2) var(--pad-2);
   }
   .settings > p {
     margin: 0;
   }
   .hint {
-    margin: 8px var(--pad-2);
+    margin: var(--gap) var(--pad-2);
   }
   .effect {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--gap-xs);
     flex: none;
     border-radius: var(--r-sm);
   }
@@ -564,21 +573,17 @@
     margin-top: auto;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding-top: 4px;
+    gap: var(--gap-xs);
+    padding-top: var(--gap-sm);
     border-top: var(--border-w) solid var(--border);
-  }
-  /* In line with the names above it, which have a grip before them. */
-  .own {
-    padding-left: 16px;
   }
   .effect:global([data-dragging]) {
     outline: var(--border-w) dashed var(--c-text);
-    opacity: 0.6;
+    opacity: var(--dim);
   }
   .grip {
     display: flex;
-    padding: 6px 0;
+    padding: var(--btn-gap) 0;
     color: var(--c-muted);
     cursor: grab;
     touch-action: none;
@@ -590,7 +595,7 @@
     flex: 1;
     min-width: 0;
     min-height: 34px;
-    padding: 0 10px;
+    padding: 0 var(--pad-1);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -610,12 +615,12 @@
     color: var(--c-text);
   }
   .off .ename {
-    opacity: 0.5;
+    opacity: var(--dim);
   }
   .icon {
     display: flex;
     align-items: center;
-    padding: 4px;
+    padding: var(--gap-sm);
     border: none;
     background: none;
     color: var(--c-subtle);
@@ -634,7 +639,7 @@
     display: grid;
     grid-template-columns: 120px auto minmax(0, 1fr) 64px;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   .param :global(.level) {
     grid-column: 3;
@@ -648,7 +653,7 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   .grow {
     flex: 1;
@@ -657,13 +662,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  input[type='color'] {
-    width: 34px;
-    height: 26px;
-    padding: 0;
-    border: var(--border-w) solid var(--border);
-    border-radius: var(--r-sm);
-    background: none;
+  /* The color swatches' size here (ColorField.svelte). */
+  .settings {
+    --color-w: 34px;
+    --color-h: 26px;
+    --color-pad: var(--gap-xs);
   }
   .buttons {
     display: flex;

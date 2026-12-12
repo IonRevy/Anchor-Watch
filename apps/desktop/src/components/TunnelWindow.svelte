@@ -13,6 +13,7 @@
   import { displayName, type Person, type TunnelOffer } from '../lib/social';
   import Icon from './Icon.svelte';
   import Popover from './Popover.svelte';
+  import Select from './Select.svelte';
 
   interface Listening {
     port: number;
@@ -40,9 +41,20 @@
 
   const offers = $derived((g?.members ?? []).filter((m): m is Person & { tunnel: TunnelOffer } => !m.me && m.state !== 'offline' && validOffer(m.tunnel, g?.id)));
 
-  onMount(() => tunnel.subscribe(() => (guests = tunnel.guests)));
+  // The tunnel can be left from its widget too, or end by itself: this window follows.
+  onMount(() =>
+    tunnel.subscribe(() => {
+      guests = tunnel.guests;
+      const host = tunnel.joinedHost;
+      const address = tunnel.joinedAddress;
+      if (!host) joined = null;
+      else if (address) joined = { host, address };
+    }),
+  );
   onMount(async () => {
     if (isTauri()) ports = await invoke<Listening[]>('listening_ports').catch(() => []);
+    // The browser preview has no programs to list: two stand-ins.
+    else ports = [{ port: 25565, proto: 'tcp', app: 'java.exe' }, { port: 7777, proto: 'udp', app: 'SkyRacersServer.exe' }];
     guests = tunnel.guests;
     const host = tunnel.joinedHost;
     if (host && isTauri()) {
@@ -62,7 +74,7 @@
       await app.refresh();
       app.say(`Shared with ${g.name}. Members see it in their tunnel menu.`);
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     } finally {
       busy = false;
     }
@@ -81,7 +93,7 @@
       joined = { host: p.id, address: j.address };
       await navigator.clipboard.writeText(j.address).catch(() => {});
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     } finally {
       busy = false;
     }
@@ -140,11 +152,15 @@
     {#if !chosen}
       <div class="manual">
         <input class="field" placeholder="Port, like 25565" bind:value={manualPort} inputmode="numeric" pattern="[0-9]*" />
-        <select class="field" bind:value={manualProto}>
-          <option value="tcp">TCP</option>
-          <option value="udp">UDP</option>
-          <option value="both">Both</option>
-        </select>
+        <Select
+          class="proto"
+          bind:value={manualProto}
+          options={[
+            { value: 'tcp', label: 'TCP' },
+            { value: 'udp', label: 'UDP' },
+            { value: 'both', label: 'Both' },
+          ]}
+        />
       </div>
     {/if}
     <input class="field" placeholder="Name it (e.g. Minecraft)" bind:value={name} maxlength="40" />
@@ -156,21 +172,21 @@
   .title {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
     font-size: var(--fs-lg);
   }
   p {
     margin: 0;
   }
   .sub {
-    margin-top: 6px;
+    margin-top: var(--btn-gap);
     color: var(--c-subtle);
   }
   .row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
+    gap: var(--step);
+    padding: var(--pad-1) var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
   }
@@ -181,14 +197,14 @@
   .ports {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--gap-sm);
     max-height: 200px;
     overflow-y: auto;
   }
   .port {
     display: flex;
-    gap: 10px;
-    padding: 7px 10px;
+    gap: var(--step);
+    padding: var(--btn-gap) var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
     background: none;
@@ -203,9 +219,9 @@
   }
   .manual {
     display: flex;
-    gap: 8px;
+    gap: var(--gap);
   }
-  .manual select {
+  .manual :global(.proto) {
     width: 110px;
   }
   .ok {

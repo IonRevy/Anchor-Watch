@@ -16,9 +16,9 @@
 
 <style>
   .box {
-    min-height: 36px;
+    min-height: var(--ctl-h);
     min-width: 0;
-    padding: 6px 14px;
+    padding: var(--btn-gap) var(--pad-2);
     border: var(--border-w) dashed var(--border);
     border-radius: var(--r-sm);
     background: var(--c-surface);

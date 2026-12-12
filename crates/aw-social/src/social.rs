@@ -1,4 +1,4 @@
-//! Friends, invites and where people were last reached, kept in `social.json` in the
+//! Friends, invites and where people were last reached, kept in `social.bin` in the
 //! app's data folder; and the groups, whose logs and keys are kept beside it in
 //! `groups.bin`, sealed for this Windows account (see [`crate::group`] for how a group
 //! works).
@@ -358,12 +358,12 @@ impl Member {
     }
 }
 
-/// Where a `social.json` that cannot be used is put so that it is not lost:
-/// `social.json.broken` beside it, or a timestamped name when that is taken.
+/// Where a `social.bin` that cannot be used is put so that it is not lost:
+/// `social.bin.broken` beside it, or a timestamped name when that is taken.
 fn aside(path: &Path) -> PathBuf {
-    let broken = path.with_extension("json.broken");
+    let broken = path.with_extension("bin.broken");
     if broken.exists() {
-        path.with_extension(format!("json.broken-{}", now_ms() as u64))
+        path.with_extension(format!("bin.broken-{}", now_ms() as u64))
     } else {
         broken
     }
@@ -550,7 +550,7 @@ pub enum Loaded {
     Ok,
     /// The file was there but could not be read or understood, so the data starts
     /// empty. `path` is the file itself. `kept` is where a copy of it was put
-    /// (`social.json.broken`), so nothing is lost; it is None when no copy could be
+    /// (`social.bin.broken`), so nothing is lost; it is None when no copy could be
     /// made (the file locked, no permission), in which case the file is still in
     /// place at `path`, and the next save will write over it.
     Damaged {
@@ -588,7 +588,7 @@ pub struct Left {
     pub unheard: BTreeMap<String, PeerKeys>,
 }
 
-/// The groups file that goes with a `social.json`.
+/// The groups file that goes with a `social.bin`.
 fn groups_path(social: &Path) -> PathBuf {
     social.with_file_name("groups.bin")
 }
@@ -600,7 +600,7 @@ pub struct SocialData {
     pub requests: BTreeMap<String, Request>,
     pub blocked: BTreeSet<String>,
     /// The groups we are in: their logs and keys. Kept in `groups.bin`, sealed, not in
-    /// `social.json`.
+    /// `social.bin`.
     #[serde(skip)]
     pub groups: BTreeMap<String, Group>,
     /// The groups we left or were taken out of, by ID: the one event that took us
@@ -662,7 +662,9 @@ impl SocialData {
                 );
             }
         };
-        match serde_json::from_slice::<Self>(&bytes) {
+        // Sealed for this Windows account (`crypto::protect`), as the groups are.
+        let read = crypto::unprotect(&bytes).map_err(|e| format!("{e:#}")).and_then(|plain| serde_json::from_slice::<Self>(&plain).map_err(|e| e.to_string()));
+        match read {
             Ok(mut data) => {
                 data.prune_invites();
                 let loaded = data.load_groups(&groups_path(path)).unwrap_or(Loaded::Ok);
@@ -740,14 +742,14 @@ impl SocialData {
         }
     }
 
-    /// Writes `social.json` at `path`, and the groups, sealed, in `groups.bin` beside
-    /// it.
+    /// Writes `social.bin` at `path`, and the groups in `groups.bin` beside it, both
+    /// sealed for this Windows account.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let temp: PathBuf = path.with_extension("tmp");
-        std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::write(&temp, crypto::protect(&serde_json::to_vec(self)?)?)?;
         std::fs::rename(&temp, path)?;
         let store = GroupStore {
             groups: self.groups.clone(),
@@ -917,7 +919,7 @@ impl SocialData {
     }
 
     /// The `seq` for this node's next record: one past the last, and never below the
-    /// time (so a lost `social.json` cannot make the count go back).
+    /// time (so a lost `social.bin` cannot make the count go back).
     pub fn next_record_seq(&self) -> u64 {
         let last = self.my_record.as_ref().map_or(0, |r| r.seq);
         (last + 1).max(now_ms() as u64)
@@ -1468,12 +1470,6 @@ mod tests {
         }
         assert!(data.invite(&unused.token).is_none());
         assert!(data.invite(&link.token).is_some());
-        // A file from before codes reads as links.
-        let old: Invite = serde_json::from_str(
-            r#"{"token":"t","group":null,"createdMs":0,"uses":0,"maxUses":0,"redeemedBy":[]}"#,
-        )
-        .unwrap();
-        assert_eq!(old.code, None);
     }
 
     /// The invite behind a code must fit the DHT: one with more places than fit loses
@@ -1605,7 +1601,7 @@ mod tests {
     #[test]
     fn groups_are_kept_sealed_beside_the_friends_file() {
         let dir = std::env::temp_dir().join(format!("aw-social-{}", random_id()));
-        let path = dir.join("social.json");
+        let path = dir.join("social.bin");
         let a = Identity::generate().unwrap();
         let mut data = SocialData::default();
         let g = Group::new("Crew", &a, &member(&a, "A"));
@@ -1663,7 +1659,7 @@ mod tests {
     #[test]
     fn a_damaged_file_is_moved_aside_not_thrown_away() {
         let dir = std::env::temp_dir().join(format!("aw-social-{}", random_id()));
-        let path = dir.join("social.json");
+        let path = dir.join("social.bin");
         let (data, loaded) = SocialData::load_checked(&path);
         assert_eq!(loaded, Loaded::Fresh);
         assert_eq!(data, SocialData::default());
@@ -1679,7 +1675,7 @@ mod tests {
             panic!("expected Damaged with a copy kept, got {loaded:?}");
         };
         assert_eq!(reported, path);
-        assert_eq!(broken, dir.join("social.json.broken"));
+        assert_eq!(broken, dir.join("social.bin.broken"));
         assert_eq!(std::fs::read(&broken).unwrap(), b"{ this is not json");
         assert!(!path.exists());
         // A good file reads back as it was.
@@ -1692,12 +1688,11 @@ mod tests {
 
     /// A file that cannot be read (another program holds it) is not reported as
     /// safely copied when no copy could be made.
-    #[cfg(windows)]
     #[test]
     fn an_unreadable_file_is_not_said_to_have_been_copied() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = std::env::temp_dir().join(format!("aw-social-{}", random_id()));
-        let path = dir.join("social.json");
+        let path = dir.join("social.bin");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, b"{}").unwrap();
         // Held open with nobody else allowed to read it.
@@ -1715,7 +1710,7 @@ mod tests {
                 kept: None
             }
         );
-        assert!(!dir.join("social.json.broken").exists());
+        assert!(!dir.join("social.bin.broken").exists());
         drop(hold);
         // The file itself was left alone.
         assert_eq!(std::fs::read(&path).unwrap(), b"{}");

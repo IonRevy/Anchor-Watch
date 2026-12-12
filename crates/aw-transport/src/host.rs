@@ -55,7 +55,7 @@ const SEAT_GRACE: Duration = Duration::from_secs(120);
 /// One encoded picture for every viewer.
 #[derive(Clone)]
 pub struct VideoFrame {
-    /// H.264 Annex B.
+    /// H.264 or HEVC, Annex B.
     pub data: Vec<u8>,
     pub keyframe: bool,
     /// When the picture was captured. None for a repeat of an unchanged screen, so the

@@ -55,7 +55,7 @@
 <style>
   .segmented {
     display: inline-flex;
-    padding: 2px;
+    padding: var(--gap-xs);
     border: var(--border-w) solid var(--border);
     border-radius: calc(var(--r-sm) + 3px);
     background: var(--c-surface);
@@ -72,7 +72,7 @@
   button {
     display: grid;
     place-items: center;
-    padding: 5px 12px;
+    padding: var(--btn-gap) var(--pad-1);
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
@@ -89,6 +89,6 @@
 
   button:disabled {
     cursor: default;
-    opacity: 0.6;
+    opacity: var(--dim);
   }
 </style>

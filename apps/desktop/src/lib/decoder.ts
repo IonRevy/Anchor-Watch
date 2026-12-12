@@ -167,7 +167,17 @@ export class StreamDecoder {
       const codec = codecFromSps(m.data);
       // HEVC (a Studio recording's) is not something this player decodes.
       if (!codec && isHevcKeyframe(m.data)) this.#error = 'These pictures are HEVC (H.265), which the app cannot show. The recording itself is not affected.';
-      if (codec && codec !== this.#codec) {
+      // A decoder that met an error is closed for good: the next keyframe gets a new one,
+      // so the picture comes back by itself and does not stay on its last frame.
+      if (this.#decoder?.state === 'closed') {
+        this.#decoder = null;
+        this.#pending.clear();
+        this.#preroll.clear();
+        if (codec ?? this.#codec) {
+          this.#error = null;
+          this.#configure((codec ?? this.#codec)!);
+        }
+      } else if (codec && codec !== this.#codec) {
         this.#configure(codec);
       } else if (m.jump && this.#decoder && this.#codec) {
         // Playback jumped: pictures from before it that are still decoding can go.
@@ -177,7 +187,7 @@ export class StreamDecoder {
         this.#configure(this.#codec);
       }
     }
-    if (!this.#decoder) return; // decoding can only start on a keyframe
+    if (!this.#decoder || this.#decoder.state === 'closed') return; // decoding can only start on a keyframe
     const timestamp = m.seq * 1000;
     if (m.preroll) this.#preroll.add(timestamp);
     // Repeats of an unchanged screen carry an old capture time; leave them out.

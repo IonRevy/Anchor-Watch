@@ -55,7 +55,7 @@
 
   let stage = $state<'kind' | 'video' | 'audio' | 'elements'>('kind');
   let destroyed = false;
-  const say = (e: unknown) => app.say(e instanceof Error ? e.message : String(e));
+  const say = (e: unknown) => app.fail(e instanceof Error ? e.message : String(e));
 
   // ---- Video
 
@@ -115,7 +115,7 @@
 
   function addVideo() {
     if (!picked) return;
-    if (studio.edited.layers.length >= MAX_LAYERS) return app.say(`A scene can have up to ${MAX_LAYERS} video sources.`);
+    if (studio.edited.layers.length >= MAX_LAYERS) return app.fail(`A scene can have up to ${MAX_LAYERS} video sources.`);
     if (!studio.addLayer(picked, null, tab === 'game', capture)) return app.say(`${sourceName(picked)} is in this scene already.`);
     // A widget that shows a program's sound brings that sound with it.
     const part = picked.kind === 'widget' ? picked.part : null;
@@ -170,7 +170,12 @@
     plugins
       .forRole('studio.video-source')
       .filter(({ part }) => part.kind === 'widget')
-      .map(({ plugin, part }) => ({ source: { kind: 'widget', part: `${plugin.id}/${part.id}`, name: part.name } as SourceRef, plugin: plugin.name })),
+      // Called by its plugin's name ("Ripple"), with the widget's own after it only where
+      // the plugin has more than one.
+      .map(({ plugin, part }, _, all) => {
+        const alone = all.filter((x) => x.plugin.id === plugin.id).length === 1;
+        return { source: { kind: 'widget', part: `${plugin.id}/${part.id}`, name: alone ? plugin.name : `${plugin.name} · ${part.name}` } as SourceRef, plugin: part.name };
+      }),
   );
   /** Elements: plugins' own sources (the same role, a part its helper draws). */
   const elements = $derived(
@@ -184,7 +189,7 @@
   function addElement() {
     const e = elements.find((x) => x.key === element);
     if (!e) return;
-    if (studio.edited.layers.length >= MAX_LAYERS) return app.say(`A scene can have up to ${MAX_LAYERS} video sources and elements.`);
+    if (studio.edited.layers.length >= MAX_LAYERS) return app.fail(`A scene can have up to ${MAX_LAYERS} video sources and elements.`);
     studio.addLayer({ kind: 'helper', part: e.key, name: e.name, instance: 0 }, e.size);
     onclose();
   }
@@ -329,7 +334,7 @@
             <p class="address">Send to <span class="sel">{x.address}</span>{#if x.key}, {x.kind === 'srt' ? 'stream ID' : 'stream key'} <span class="sel">{x.key}</span>{/if}</p>
           {/if}
         {:else}
-          <p class="muted">A server takes what OBS, a GoPro or another PC sends to this one, as a source.</p>
+          <p class="muted">A server takes what a streaming program, a GoPro or another PC sends to this one, as a source.</p>
         {/each}
         {#each widgetSources as w (w.source.kind === 'widget' ? w.source.part : '')}
           {@render row(w.source, 'component', sourceName(w.source), `Widget · ${w.plugin}`)}
@@ -425,12 +430,12 @@
     object-fit: contain;
   }
   .preview.loading img {
-    opacity: 0.5;
+    opacity: var(--dim);
   }
   .sources {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-xs);
     height: 170px;
     flex: none;
     overflow-y: auto;
@@ -438,10 +443,10 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 36px;
+    gap: var(--gap);
+    min-height: var(--ctl-h);
     flex: none;
-    padding: 0 10px 0 8px;
+    padding: 0 var(--pad-1) 0 var(--pad-1);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -495,10 +500,10 @@
   .servers {
     display: flex;
     gap: var(--btn-gap);
-    margin-bottom: 4px;
+    margin-bottom: var(--gap-sm);
   }
   .address {
-    margin: 0 0 4px 34px;
+    margin: 0 0 var(--gap-sm) 34px;
     color: var(--c-subtle);
   }
   .sel {
@@ -506,7 +511,7 @@
     color: var(--c-text);
   }
   .sources > .muted {
-    margin: 8px;
+    margin: var(--gap);
   }
   .buttons {
     display: flex;
@@ -521,7 +526,7 @@
   .audio section {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
     min-width: 0;
     padding: var(--pad-1);
     border: var(--border-w) solid var(--border);
@@ -533,7 +538,7 @@
     height: 300px;
   }
   h3 {
-    margin: 0 4px;
+    margin: 0 var(--gap-sm);
     font-size: var(--fs-sm);
     font-weight: 400;
     color: var(--c-subtle);
@@ -549,8 +554,8 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 6px;
+    gap: var(--gap-sm);
+    padding: var(--btn-gap);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -571,7 +576,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
     background: var(--c-base);
     color: var(--c-muted);
     overflow: hidden;

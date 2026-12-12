@@ -77,7 +77,7 @@ export interface BiteDetails {
   gain: number;
 }
 
-export type NodeEvent = { type: 'members' } | { type: 'sound'; from: string; id: string; age: number };
+export type NodeEvent = { type: 'members' } | { type: 'sound'; from: string; id: string; age: number; intro?: boolean };
 
 export const MAX_SECONDS = 15;
 /** The shortest crop, seconds. */
@@ -229,9 +229,9 @@ export async function deleteSound(id: string): Promise<void> {
   await invoke('delete_sound', { id });
 }
 
-/** Plays one of this user's bites for every friend online. */
-export async function playSound(id: string, age: number): Promise<void> {
-  if (isTauri()) await invoke('play_sound', { id, age });
+/** Plays one of this user's bites for every friend online. `intro`: as this user's intro, on joining a voice channel. */
+export async function playSound(id: string, age: number, intro = false): Promise<void> {
+  if (isTauri()) await invoke('play_sound', { id, age, intro });
 }
 
 /** How long after a copy from a friend before another can be taken from them. */
@@ -471,12 +471,12 @@ let lastSent = -Infinity;
  * bites already play. While it plays, its icon stands in for this user's picture in the
  * voice channel's list.
  */
-export async function playOwn(bite: OwnBite, onended?: () => void): Promise<AudioBufferSourceNode | null> {
+export async function playOwn(bite: OwnBite, onended?: () => void, intro = false): Promise<AudioBufferSourceNode | null> {
   if (player.busy) return null;
   const now = performance.now();
   if (now - lastSent >= FRIEND_GAP_MS) {
     lastSent = now;
-    playSound(bite.id, bite.age).catch((e) => console.warn('sound board: could not tell friends', errorText(e)));
+    playSound(bite.id, bite.age, intro).catch((e) => console.warn('sound board: could not tell friends', errorText(e)));
   }
   const buffer = await loadOwn(bite);
   const done = sounding.started(sounding.me, bite.icon, () => sounding.own(bite));
@@ -498,7 +498,7 @@ export async function playIntro(): Promise<void> {
   if (!id) return;
   try {
     const bite = (await soundBoard()).bites.find((b) => b.id === id);
-    if (bite) await playOwn(bite);
+    if (bite) await playOwn(bite, undefined, true);
   } catch (e) {
     console.warn('sound board: could not play the intro', errorText(e));
   }

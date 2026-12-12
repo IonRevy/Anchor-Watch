@@ -8,7 +8,7 @@
 //! again. They are closed when the Studio is.
 //!
 //! What such a page may do: nothing with the app. The app's commands are allowed to the
-//! app's own views by name (`capabilities/default.json`: `main` and `pop-*`), a web
+//! app's own views by name (`capabilities/default.json`: `main`, `pop-*` and `overlay`), a web
 //! widget's view is `web-<id>`, and only `https://` addresses are opened.
 
 use std::collections::HashMap;
@@ -51,6 +51,65 @@ pub struct Place {
     y: f64,
     width: f64,
     height: f64,
+    /// How round the view's two bottom corners are: the widget box's own corners, which
+    /// the view lies in.
+    #[serde(default)]
+    round: f64,
+}
+
+/// Rounds the bottom corners of the view that was just put at `place`. A view is a
+/// window of its own over the page, so the page cannot cut its corners: Windows is given
+/// the shape instead. The view's window is found among the main window's by where it is.
+fn round_corners(app: &AppHandle, place: &Place) {
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, MapWindowPoints, SetWindowRgn};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetParent, GetWindowRect};
+    use windows::core::BOOL;
+
+    let Some(window) = app.get_window("main") else { return };
+    let (Ok(main), Ok(scale)) = (window.hwnd(), window.scale_factor()) else { return };
+    let px = |v: f64| (v * scale).round() as i32;
+    let want = (px(place.x), px(place.y), px(place.width.max(1.0)), px(place.height.max(1.0)));
+    let round = px(place.round.clamp(0.0, 64.0));
+    struct Look {
+        main: HWND,
+        want: (i32, i32, i32, i32),
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn each(child: HWND, look: LPARAM) -> BOOL {
+        unsafe {
+            let look = &mut *(look.0 as *mut Look);
+            let mut r = RECT::default();
+            if GetParent(child).ok() != Some(look.main) || GetWindowRect(child, &mut r).is_err() {
+                return true.into();
+            }
+            let mut corners = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
+            MapWindowPoints(None, Some(look.main), &mut corners);
+            let is = (corners[0].x, corners[0].y, corners[1].x - corners[0].x, corners[1].y - corners[0].y);
+            let near = |a: i32, b: i32| (a - b).abs() <= 1;
+            if near(is.0, look.want.0) && near(is.1, look.want.1) && near(is.2, look.want.2) && near(is.3, look.want.3) {
+                look.found = Some(child);
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut look = Look { main, want, found: None };
+    unsafe {
+        let _ = EnumChildWindows(Some(main), Some(each), LPARAM(&mut look as *mut Look as isize));
+        let Some(view) = look.found else { return };
+        // A rounded box that starts above the view, so only its bottom corners are in it.
+        // Windows keeps the shape once it is set.
+        let shape = CreateRoundRectRgn(0, -2 * round - 2, want.2 + 1, want.3 + 1, 2 * round, 2 * round);
+        let _ = SetWindowRgn(view, Some(shape), true);
+    }
+}
+
+/// After a view was put somewhere: its corners, on the main thread, behind the moves
+/// already waiting there.
+fn shape_later(app: &AppHandle, place: Place) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || round_corners(&handle, &place));
 }
 
 /// Shows a widget's page at `place`: opens its view the first time, moves it after that,
@@ -73,7 +132,9 @@ pub async fn web_widget_show(app: AppHandle, id: String, url: String, place: Pla
         if changed {
             view.navigate(link).map_err(|e| e.to_string())?;
         }
-        return view.show().map_err(|e| e.to_string());
+        view.show().map_err(|e| e.to_string())?;
+        shape_later(&app, place);
+        return Ok(());
     }
     let window = app
         .get_window("main")
@@ -91,6 +152,7 @@ pub async fn web_widget_show(app: AppHandle, id: String, url: String, place: Pla
         .unwrap()
         .get_or_insert_with(HashMap::new)
         .insert(label, url);
+    shape_later(&app, place);
     Ok(())
 }
 

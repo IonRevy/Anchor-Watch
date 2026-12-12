@@ -39,6 +39,8 @@
   import PluginNotice from '../PluginNotice.svelte';
   import Icon from '../Icon.svelte';
   import ClipStudio from './ClipStudio.svelte';
+  import { keepStreamVolume, streamVolume } from '../../lib/streamVolumes';
+  import { keepAwake } from '../../lib/awake';
 
   let {
     streamer,
@@ -105,13 +107,17 @@
   let offPop: (() => void) | null = null;
   let offVolume: (() => void)[] = [];
   let closed = false;
+  /** A stream that dropped is said to have stopped when it is not back after this long. */
+  const STALLED_MS = 5000;
+  let stalled: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * The stream comes in HEVC, which the page's player does not decode: the app decodes it
    * and draws it itself, in a surface of its own laid over this spot (the back end's
    * `direct`). The page says where the spot is; nothing of the page shows over the
    * surface, so it is made smaller while the buttons on the picture are wanted, and
-   * hidden while something else has to show here.
+   * hidden while something else has to show here. In its own window the stream is drawn
+   * the same way, there: that window's page places the surface while it is open.
    */
   let direct = $state<{ width: number; height: number } | null>(null);
   let box: HTMLDivElement | undefined = $state();
@@ -275,6 +281,14 @@
     if (!gaming) await setPopFullscreen(false).catch(() => {});
   }
 
+  // While the player is the screen, the display stays on.
+  const awake = Symbol('stream');
+  $effect(() => {
+    if (!filling) return;
+    keepAwake(awake, true);
+    return () => keepAwake(awake, false);
+  });
+
   // The share ended: so does game mode.
   $effect(() => {
     if (!game && gaming) void leaveGame();
@@ -308,8 +322,13 @@
     if (!picture && img.naturalWidth && img.naturalHeight) ratio = img.naturalWidth / img.naturalHeight;
   }
 
-  /** The volume as it is, to the channel's POP window (which shows the same slider). */
+  /** A game share's player has no volume on it, and a face cam no sound: nothing is kept for those. */
+  const keepsVolume = () => !cam && !gameShare.of(streamer, channel);
+
+  /** The volume as it is, to the channel's POP window (which shows the same slider), and
+   *  kept for this streamer's streams from now on. */
   function tellVolume() {
+    if (keepsVolume()) keepStreamVolume(streamer, volume, muted);
     if (sub !== null) void sendStreamVolume({ sub, volume, muted, from: 'tile' }).catch(() => {});
   }
 
@@ -365,6 +384,8 @@
     if (!canvas) return;
     const d = new StreamDecoder(canvas);
     decoder = d;
+    // As loud as this streamer's streams were left the last time.
+    if (keepsVolume()) ({ volume, muted } = streamVolume(streamer));
     document.addEventListener('fullscreenchange', onFullChange);
     // A game share's stream opens in game mode (the click that began watching allows the full screen).
     if (gameShare.of(streamer, channel) && !cam) void enterGame();
@@ -377,8 +398,17 @@
     try {
       // A game share comes straight from its host: every hop is time between a press and what it does.
       const info = await watchChannel({ streamer, channel, record: !cam, dedicated: !cam && !!gameShare.of(streamer, channel) }, onMedia, (e) => {
-        if (e.type === 'connected') note = '';
-        if (e.type === 'reconnecting') note = 'Reconnecting…';
+        if (e.type === 'connected') {
+          note = '';
+          clearTimeout(stalled);
+          stalled = undefined;
+          app.clear(`stream ${streamer} ${channel}`);
+        }
+        if (e.type === 'reconnecting') {
+          note = 'Reconnecting…';
+          // Nothing has arrived and it is not back after a few seconds: said, so the people in the call can tell each other.
+          stalled ??= setTimeout(() => app.fail(`${name.split(' · ')[0]}'s stream stopped arriving.`, { stay: true, key: `stream ${streamer} ${channel}` }), STALLED_MS);
+        }
         // Joined, but no connection for the picture could be made: the routers between the two, and no relay.
         // The one sharing is who can change that, so they are the one told how.
         if (e.type === 'ended' && e.reason === 'noPath') {
@@ -426,6 +456,7 @@
           volume = v.volume;
           muted = v.muted;
           applyMutes(tracks);
+          if (keepsVolume()) keepStreamVolume(streamer, volume, muted);
         }),
         // Clip pressed in the POP window: it closed itself, and the studio opens here.
         await onPopClip((s) => s === info.sub && void clip()),
@@ -438,6 +469,8 @@
 
   onDestroy(() => {
     closed = true;
+    clearTimeout(stalled);
+    app.clear(`stream ${streamer} ${channel}`);
     if (gaming) {
       gameMode.on = false;
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
@@ -491,7 +524,7 @@
     try {
       apply(await playbackControl(sub, c));
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -534,7 +567,7 @@
       if (popped) await closePop(sub);
       const v = await playbackState(sub);
       if (!v?.canRewind) {
-        app.say('Clips are not available: the rewind cache could not be used.');
+        app.fail('Clips are not available: the rewind cache could not be used.');
         return;
       }
       if (v.startMs === null || v.endMs === null || v.endMs - v.startMs < 1000) {
@@ -543,7 +576,7 @@
       }
       studio = v;
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -561,7 +594,7 @@
         popped = true;
       }
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -581,7 +614,7 @@
 
   function toggleFull() {
     if (document.fullscreenElement) void document.exitFullscreen();
-    else void root?.requestFullscreen().catch(() => app.say('Full screen is not available here.'));
+    else void root?.requestFullscreen().catch(() => app.fail('Full screen is not available here.'));
   }
 </script>
 
@@ -784,7 +817,7 @@
   .view {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
     width: 100%;
     height: 100%;
     min-width: 0;
@@ -815,8 +848,8 @@
     left: 0;
     right: 0;
     bottom: 0;
-    padding: 56px 18px 12px;
-    background: linear-gradient(to top, #000e, #000a 45%, transparent);
+    padding: 56px calc(2 * var(--step)) var(--step);
+    background: linear-gradient(to top, var(--scrim-heavy), var(--scrim) 45%, transparent);
   }
   /* The picture's place. The picture is the largest box of its own shape that fits. */
   .fit {
@@ -895,7 +928,7 @@
     display: grid;
     place-items: center;
     margin: 0;
-    padding: 16px 48px;
+    padding: calc(2 * var(--step)) 48px;
     color: var(--c-subtle);
     text-align: center;
     pointer-events: none;
@@ -908,19 +941,19 @@
     transform: translateX(-50%);
     z-index: 3;
     margin: 0;
-    padding: 6px 14px;
+    padding: var(--btn-gap) calc(2 * var(--step));
     border-radius: var(--r-md);
-    background: #000b;
+    background: var(--scrim);
     color: var(--c-text);
     pointer-events: none;
   }
   .note.veil {
-    background: #000a;
+    background: var(--scrim);
     color: var(--c-text);
   }
   .note.small {
-    padding: 8px;
-    font-size: 12px;
+    padding: var(--gap);
+    font-size: var(--fs-xs);
   }
   .hit {
     position: absolute;
@@ -946,9 +979,9 @@
     bottom: 10px;
     max-width: calc(100% - 120px);
     transform: translateX(-50%);
-    padding: 3px 10px;
+    padding: var(--gap-sm) var(--step);
     border-radius: var(--r-sm);
-    background: #000a;
+    background: var(--scrim);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -963,12 +996,12 @@
     position: absolute;
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     padding: 0;
     border: none;
     border-radius: var(--r-sm);
-    background: #000a;
+    background: var(--scrim);
     color: var(--c-text);
     cursor: pointer;
   }
@@ -976,7 +1009,7 @@
     background: var(--c-hl-high);
   }
   .corner:disabled {
-    opacity: 0.5;
+    opacity: var(--dim);
     cursor: default;
   }
   .corner[aria-pressed='true'] {
@@ -1080,7 +1113,7 @@
   }
   .vol:not(.side):hover,
   .vol:not(.side):focus-within {
-    background: #000a;
+    background: var(--scrim);
   }
   .vol:not(.side):hover .corner,
   .vol:not(.side):focus-within .corner {
@@ -1095,7 +1128,7 @@
     top: 50%;
     bottom: auto;
     transform: translateY(-50%);
-    background: #000a;
+    background: var(--scrim);
   }
   .vol.side .corner {
     background: none;
@@ -1108,19 +1141,19 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 0 6px;
+    gap: var(--gap-sm);
+    padding: 0 var(--btn-gap);
   }
   .keys {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
   }
   .lead {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   .clock {
     color: var(--c-subtle);
@@ -1128,13 +1161,13 @@
   }
   .mid {
     display: flex;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .keys button {
     display: grid;
     place-items: center;
     width: 40px;
-    height: 36px;
+    height: var(--ctl-h);
     padding: 0;
     border: none;
     border-radius: var(--r-sm);
@@ -1153,7 +1186,7 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
+    gap: var(--gap);
   }
   .line {
     display: flex;
@@ -1163,7 +1196,7 @@
   .keys .golive {
     width: auto;
     height: 28px;
-    padding: 0 12px;
+    padding: 0 var(--pad-1);
     border: var(--border-w) solid var(--c-love);
     color: var(--c-love);
     white-space: nowrap;
@@ -1180,7 +1213,7 @@
     cursor: default;
   }
   .bar.off .track {
-    opacity: 0.5;
+    opacity: var(--dim);
   }
   .track {
     position: absolute;
@@ -1203,19 +1236,19 @@
     left: 50%;
     top: 50%;
     transform: translate(-50%, -50%);
-    padding: 0 10px;
+    padding: 0 var(--step);
     border-radius: var(--r-sm);
     background: var(--c-base);
     color: var(--c-love);
     font-size: var(--fs-sm);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     line-height: 20px;
     text-transform: uppercase;
     letter-spacing: 0.06em;
     pointer-events: none;
   }
   .view:fullscreen .livetag {
-    background: #000c;
+    background: var(--scrim);
   }
   .knob {
     position: absolute;
@@ -1264,7 +1297,7 @@
   .hint {
     margin: 0;
     color: var(--c-subtle);
-    font-size: 12px;
+    font-size: var(--fs-xs);
     text-align: center;
   }
 </style>

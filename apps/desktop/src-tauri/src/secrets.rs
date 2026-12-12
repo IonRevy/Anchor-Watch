@@ -1,6 +1,7 @@
 //! Secrets in Windows Credential Manager: the keys for /claude and /gpt, and the
-//! streaming services' sign-ins. Each is a generic credential under a name of ours;
-//! nothing secret is ever written to the settings database or a file.
+//! streaming services' sign-ins. Each is a generic credential under a name of ours.
+//! Stream keys and passphrases the user types (custom servers, external sources) are in
+//! the settings database, sealed for this Windows user (`Settings::set_sealed`).
 //!
 //! An entry holds at most 2,560 bytes (Windows' limit), which is why a sign-in keeps
 //! its refresh token here and not the access token with it.

@@ -24,6 +24,7 @@ pub mod helper;
 pub mod layout;
 pub mod list;
 pub mod manifest;
+pub mod sign;
 
 pub use manifest::{Dependency, DependencyKind, Manifest, Setting, SettingKind};
 
@@ -36,23 +37,11 @@ pub const API: u32 = 1;
 pub const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
 
 /// The systems a plugin can carry programs for.
-pub const PLATFORMS: [&str; 6] = ["windows-x64", "windows-arm64", "macos-arm64", "macos-x64", "linux-x64", "linux-arm64"];
+pub const PLATFORMS: [&str; 2] = ["windows-x64", "windows-arm64"];
 
 /// The system this app runs on, as plugins name it.
 pub const fn platform() -> &'static str {
-    if cfg!(all(windows, target_arch = "aarch64")) {
-        "windows-arm64"
-    } else if cfg!(windows) {
-        "windows-x64"
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "macos-arm64"
-    } else if cfg!(target_os = "macos") {
-        "macos-x64"
-    } else if cfg!(target_arch = "aarch64") {
-        "linux-arm64"
-    } else {
-        "linux-x64"
-    }
+    if cfg!(target_arch = "aarch64") { "windows-arm64" } else { "windows-x64" }
 }
 
 /// A path inside a plugin: relative, with `/`, and nothing that could lead out of it.
@@ -94,9 +83,12 @@ pub struct Plugin {
     pub manifest: Manifest,
     pub path: PathBuf,
     pub kind: Kind,
-    /// Changes whenever any of its files does (FNV-1a over them, in hex). A check that
+    /// Changes whenever any of its files does (SHA-256 over them, in hex). A check that
     /// passed holds until it changes.
     pub fingerprint: String,
+    /// Who signed it (`sign`): the author's public key in hex, checked against every
+    /// file. None for a plugin with no signature.
+    pub signer: Option<String>,
 }
 
 impl Plugin {
@@ -156,11 +148,16 @@ impl Plugin {
         if !manifest.plugin.credit.is_empty() && !files.has(NOTICES) {
             return Err(refuse(head, format!("it credits code bases but has no {NOTICES} with their license texts")));
         }
+        let signer = match sign::signer(&files) {
+            Ok(signer) => signer,
+            Err(e) => return Err(refuse(head, format!("{e:#}"))),
+        };
         Ok(Plugin {
             manifest,
             path: path.to_path_buf(),
             kind,
             fingerprint: files.fingerprint,
+            signer,
         })
     }
 
@@ -282,14 +279,9 @@ struct Files {
     fingerprint: String,
 }
 
-const FNV: u64 = 0xcbf2_9ce4_8422_2325;
-
-fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
-    for b in bytes {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+/// A fingerprint as text: the first 16 bytes of a SHA-256, in hex (it names folders).
+fn fingerprint_of(hash: [u8; 32]) -> String {
+    hash[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl Files {
@@ -301,7 +293,7 @@ impl Files {
                     bail!("the file is larger than 64 MB");
                 }
                 let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-                let fingerprint = format!("{:016x}", fnv(FNV, &bytes));
+                let fingerprint = fingerprint_of(aw_social::crypto::sha256(&bytes));
                 Ok(Files {
                     archive: Some(archive::Archive::read(bytes)?),
                     folder: None,
@@ -312,7 +304,7 @@ impl Files {
                 let mut names = Vec::new();
                 walk(path, path, &mut names)?;
                 names.sort();
-                let mut hash = FNV;
+                let mut hash = aw_social::crypto::Sha256::new();
                 let mut total = 0u64;
                 for name in &names {
                     let bytes = std::fs::read(path.join(name))?;
@@ -320,15 +312,30 @@ impl Files {
                     if total > archive::MOST {
                         bail!("the folder holds more than 64 MB");
                     }
-                    hash = fnv(fnv(hash, name.as_bytes()), &[0]);
-                    hash = fnv(hash, &bytes);
+                    hash.update(name.as_bytes());
+                    hash.update(&[0]);
+                    hash.update(&(bytes.len() as u64).to_le_bytes());
+                    hash.update(&bytes);
                 }
                 Ok(Files {
                     archive: None,
                     folder: Some(path.to_path_buf()),
-                    fingerprint: format!("{hash:016x}"),
+                    fingerprint: fingerprint_of(hash.finish()),
                 })
             }
+        }
+    }
+
+    /// Every file's name.
+    fn names(&self) -> Result<Vec<String>> {
+        match (&self.archive, &self.folder) {
+            (Some(a), _) => Ok(a.names().filter(|n| !n.ends_with('/')).map(str::to_string).collect()),
+            (_, Some(f)) => {
+                let mut names = Vec::new();
+                walk(f, f, &mut names)?;
+                Ok(names)
+            }
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -405,11 +412,51 @@ name = "studio.video-filter"
     }
 
     #[test]
+    fn a_signed_plugin_names_its_signer_and_a_changed_one_is_refused() {
+        let dir = temp("signed");
+        let shader: &[u8] = b"@fragment fn fs_invert(i: V) -> @location(0) vec4f { return take(i.uv); }";
+        let plain = archive::zip(&[("plugin.toml", TOML.as_bytes()), ("video/invert.wgsl", shader)], true);
+        let awp = dir.join("tiny.awp");
+        // Not signed: it opens, and names nobody.
+        std::fs::write(&awp, &plain).unwrap();
+        assert_eq!(Plugin::open(&awp).unwrap().signer, None);
+        // Signed: it names the key, however often it is signed again.
+        let key = aw_social::crypto::KeyPair::new_signing().unwrap();
+        let signed = sign::sign_archive(sign::sign_archive(plain, &key).unwrap(), &key).unwrap();
+        std::fs::write(&awp, &signed).unwrap();
+        let p = Plugin::open(&awp).unwrap();
+        assert_eq!(p.signer, Some(sign::hex(&key.public())));
+        // The same files unpacked to a folder hold the same signature.
+        let folder = dir.join("tiny");
+        std::fs::create_dir_all(folder.join("video")).unwrap();
+        for name in ["plugin.toml", "video/invert.wgsl", sign::SIGNATURE] {
+            std::fs::write(folder.join(name), p.read(name).unwrap()).unwrap();
+        }
+        assert_eq!(Plugin::open(&folder).unwrap().signer, p.signer);
+        // A file changed, a file added, a file taken out: each is refused.
+        let signature = p.read(sign::SIGNATURE).unwrap();
+        let changed: &[u8] = b"@fragment fn fs_invert(i: V) -> @location(0) vec4f { return vec4f(1.0); }";
+        for files in [
+            vec![("plugin.toml", TOML.as_bytes()), ("video/invert.wgsl", changed), (sign::SIGNATURE, &signature[..])],
+            vec![("plugin.toml", TOML.as_bytes()), ("video/invert.wgsl", shader), ("video/more.wgsl", shader), (sign::SIGNATURE, &signature[..])],
+        ] {
+            std::fs::write(&awp, archive::zip(&files, true)).unwrap();
+            let refused = Plugin::open(&awp).unwrap_err();
+            assert!(refused.reason.contains("changed after it was signed"), "{}", refused.reason);
+        }
+        // Another key's name on this signature does not hold either.
+        let other = aw_social::crypto::KeyPair::new_signing().unwrap();
+        let forged = String::from_utf8(signature.clone()).unwrap().replace(&sign::hex(&key.public()), &sign::hex(&other.public()));
+        std::fs::write(&awp, archive::zip(&[("plugin.toml", TOML.as_bytes()), ("video/invert.wgsl", shader), (sign::SIGNATURE, forged.as_bytes())], true)).unwrap();
+        assert!(Plugin::open(&awp).is_err());
+    }
+
+    #[test]
     fn an_archive_and_a_folder_open_alike() {
         let dir = temp("open");
         let awp = dir.join("tiny.awp");
         let shader = b"@fragment fn fs_invert(i: V) -> @location(0) vec4f { return take(i.uv); }";
-        std::fs::write(&awp, archive::tests::zip(&[("plugin.toml", TOML.as_bytes()), ("video/invert.wgsl", shader)], true)).unwrap();
+        std::fs::write(&awp, archive::zip(&[("plugin.toml", TOML.as_bytes()), ("video/invert.wgsl", shader)], true)).unwrap();
         let p = Plugin::open(&awp).unwrap();
         assert_eq!(p.id(), "tiny");
         assert_eq!(p.kind, Kind::Archive);
@@ -483,7 +530,7 @@ name = "studio.video-filter"
         let lib = format!("native/{}/lib/helper.dll", platform());
         std::fs::write(
             &awp,
-            archive::tests::zip(
+            archive::zip(
                 &[
                     ("plugin.toml", toml.as_bytes()),
                     ("video/invert.wgsl", b"x"),

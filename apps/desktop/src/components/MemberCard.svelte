@@ -1,12 +1,12 @@
 <script lang="ts">
   /**
    * A member's card on its own, beside the member list, level with the member clicked.
-   * Its More Options side has Kick from Group.
+   * Opened from a group, its More Options side has Kick from Group.
    */
   import { app } from '../lib/app.svelte';
   import FriendCard from './FriendCard.svelte';
 
-  let { id, group, top }: { id: string; group: string; top: number } = $props();
+  let { id, group, top }: { id: string; group: string | null; top: number } = $props();
 
   const CARD_HEIGHT = 470;
   const GAP = 16;

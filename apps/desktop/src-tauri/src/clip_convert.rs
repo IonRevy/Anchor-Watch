@@ -603,7 +603,7 @@ pub struct MadeThumb {
 pub async fn clip_thumbnail(app: AppHandle, hash: String) -> Result<Option<MadeThumb>, String> {
     let social = app.state::<Arc<Social>>().inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(source) = social.staged_path(&hash) else {
+        let Some(source) = social.blob_path(&hash) else {
             return Ok(None);
         };
         match thumbnail(&source) {

@@ -2,14 +2,13 @@
 //! its place says, after its effects have been applied, drawn into one picture the size
 //! of the canvas.
 //!
-//! It is drawn with wgpu, so the same shaders (`shaders.wgsl`) run on Direct3D 12, Metal
-//! and Vulkan. [`Canvas`] is the part every system shares: it draws wgpu textures into a
-//! wgpu texture. Where the pictures come from and where the canvas goes is each system's
-//! own: on Windows, [`d3d11::Compositor`] takes Direct3D 11 textures from capture and
-//! hands the canvas back as one, for the encoders.
+//! It is drawn with wgpu (`shaders.wgsl`). [`Canvas`] draws wgpu textures into a wgpu
+//! texture; [`d3d11::Compositor`] takes Direct3D 11 textures from capture and hands the
+//! canvas back as one, for the encoders.
 //!
-//! A layer's effects are applied one after another, each in a pass of its own that reads
-//! the result of the one before, so their order is the order they are given in:
+//! A layer's effects ([`Effect`]) are applied one after another, each in passes of its
+//! own that read the result of the one before, so their order is the order they are
+//! given in. Nineteen are the canvas's own:
 //! - Color: brightness, contrast, saturation, hue, a tint and opacity.
 //! - Sharpen: an unsharp mask.
 //! - Crop: cuts the edges away. What is left is the layer's picture from then on, so its
@@ -18,6 +17,13 @@
 //!   image says (white stays, black goes); the edge can be soft, and the whole inverted.
 //! - Chroma key: makes one color see-through (a green screen), with the color it spills
 //!   on what stays taken out.
+//! - Blur, pixelate, grayscale, vignette and levels (exposure, white balance, light and
+//!   dark parts, gamma).
+//! - Looks: CRT, old film, glitch, ASCII, dots and a color table (LUT).
+//! - Drop shadow, outline and glow, drawn round the picture's shape.
+//!
+//! A plugin's effect is its own shader or helper program, and any effect can be kept to
+//! an area of the picture.
 //!
 //! Then the layers are drawn bottom first, each over what is there already.
 

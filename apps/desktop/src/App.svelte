@@ -5,7 +5,8 @@
    * widget under both; the chat or voice channel in the middle; the members on the right,
    * and under them the Studio's panel while that plugin is on. Launching the Studio
    * slides the groups away to the left as the channel panel (empty for now) widens into
-   * their room, and puts the Studio where the chat was; closing it runs that backward.
+   * their room, and puts the Studio where the chat was: the chat closes upward off the
+   * Studio's preview, which is behind it by then. Closing it runs that backward.
    * The stage of the voice channel one is in stays for as long as the call does, shown or
    * not: what is watched there (pop-out players too) goes on playing while a chat or
    * another group is open. The top bar's middle says how long the Studio has been live or
@@ -16,6 +17,7 @@
    * and shows only the player.
    */
   import { onDestroy, onMount, untrack } from 'svelte';
+  import { transfers } from './lib/transfers.svelte';
   import { cubicOut } from 'svelte/easing';
   import { slide } from 'svelte/transition';
   import { isTauri } from '@tauri-apps/api/core';
@@ -23,6 +25,9 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
   import { app } from './lib/app.svelte';
+  import { pattern } from './lib/pattern.svelte';
+  import PatternBackdrop from './components/PatternBackdrop.svelte';
+  import Notices from './components/Notices.svelte';
   import { gameApps } from './lib/gameApps.svelte';
   import { hotkey } from './lib/hotkeys.svelte';
   import { contextMenu } from './lib/menu.svelte';
@@ -35,10 +40,17 @@
   import { shares } from './lib/plugin-share.svelte';
   // Widgets as Studio layers: painted for the back end while a scene shows one.
   import './lib/widget/studio-feed';
-  import { onSocial } from './lib/social';
+  import { onChat, onSocial } from './lib/social';
+  import { alert, joinedVoice, mentions, ring } from './lib/alerts';
+  import { showCallButtons, watchCallButtons } from './lib/thumbbar';
+  import { keepAwake } from './lib/awake';
+
+  /** How old a message may be and still sound as a mention. */
+  const MENTION_FRESH_MS = 2 * 60_000;
   import { sameSource, type CameraInfo, type SourceRef } from './lib/studio';
   import AddGroup from './components/AddGroup.svelte';
   import CallWidget from './components/CallWidget.svelte';
+  import DevicePrompt from './components/DevicePrompt.svelte';
   import ChannelPanel from './components/ChannelPanel.svelte';
   import ChatView from './components/chat/ChatView.svelte';
   import WidgetLayer from './components/widget/WidgetLayer.svelte';
@@ -89,7 +101,6 @@
   let soundOpen = $state(false);
   /** The call panel, which the sound board floats over. */
   let callPanel = $state<HTMLDivElement>();
-  let ignoredCalls = $state<string[]>([]);
   /** A column edge is being dragged: the columns follow the pointer, not eased. */
   let resizing = $state(false);
   // A plugin turned off (or a part that can no longer work here): its shares stop.
@@ -109,6 +120,14 @@
   const STUDIO_NARROWEST = NARROWEST + 70;
   /** How the call panel comes and goes: up from the bottom, as the Studio's panels do. */
   const RISE = { duration: 260, easing: cubicOut };
+  /**
+   * How what the Studio takes the place of (the chat) leaves and comes back: over its
+   * whole height, in the time and at the pace everything else in the Studio's opening
+   * takes (`RISE`), so all of it ends together. Leaving, its bottom edge goes up to the
+   * top, off the preview behind it; coming back, it comes down over the preview, which is
+   * there for as long as the Studio's panels take to sink.
+   */
+  const fold = (_: Element) => ({ ...RISE, css: (t: number) => `height: ${t * 100}%; overflow: hidden; z-index: 2;` });
 
   /** The members' column showing only their pictures: a picture, the row around it and the panel's edge. */
   const COMPACT = 56;
@@ -221,18 +240,69 @@
       await app.updateSharing();
       return true;
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
       return false;
     }
   }
 
   /** A friend calling us (in our two-person call room, and we are not in it). */
-  const calling = $derived(
-    (app.social?.friends ?? []).filter((f) => f.room && f.voice === f.room && f.state !== 'offline' && app.me?.voice !== f.room && !ignoredCalls.includes(f.id)),
-  );
+  const calling = $derived(app.calling);
+
+  // The ringer, for as long as someone calls (the main window only).
+  $effect(() => {
+    if (!view) ring(calling.map((c) => c.id));
+  });
+
+  /** The friend requests that were here at the last look (null before the first). */
+  let requestsSeen: Set<string> | null = null;
+  // A friend request that was not here before: the friend alert.
+  $effect(() => {
+    const s = app.social;
+    if (view || !s) return;
+    const now = new Set(s.requests.filter((r) => !r.outgoing).map((r) => r.id));
+    if (requestsSeen && [...now].some((id) => !requestsSeen!.has(id))) alert('friend-alert');
+    requestsSeen = now;
+  });
+
+  /** The voice chat we were in at the last look, and who else was in it. */
+  let callSeen: string | null = null;
+  let callers = new Set<string>();
+  // Someone came into the voice chat we are in, or left it. Not our own coming and going.
+  $effect(() => {
+    if (view) return;
+    const me = app.me;
+    const room = me?.voice ?? null;
+    const there = room ? app.inVoice(room).filter((p) => p.id !== me!.id) : [];
+    const now = new Set(there.map((p) => p.id));
+    if (room && room === callSeen) {
+      // Their intro, if they have one and it is heard here; the join sound otherwise.
+      for (const p of there) if (!callers.has(p.id)) joinedVoice(p.id, !!p.intro);
+      if ([...callers].some((id) => !now.has(id))) alert('voice-chat-leave');
+    }
+    callSeen = room;
+    callers = now;
+  });
+
+  // The call's controls under the window's preview in the taskbar.
+  $effect(() => {
+    if (view) return;
+    const me = app.me;
+    showCallButtons({ inCall: !!me?.voice, muted: !!me?.muted, deafened: !!me?.deafened });
+  });
+
+  // Hosting a game share with someone switched on to play: this PC's own keyboard and
+  // mouse may be still for hours (a controller does not count for Windows), so the display
+  // stays on, as it does for the people playing (`StreamView`).
+  const hosting = Symbol('game share');
+  $effect(() => {
+    if (view || !gameShare.mine || !Object.keys(gameShare.mine.on).length) return;
+    keepAwake(hosting, true);
+    return () => keepAwake(hosting, false);
+  });
 
   onMount(async () => {
     if (view) return;
+    transfers.start();
     hostOverlay.start();
     await app.refresh();
     // The page started again while the app ran on: the others still see us in the call
@@ -254,13 +324,37 @@
     shares.nameOf = (id) => app.person(id)?.name ?? 'Someone';
     sounding.me = app.me?.id ?? '';
     offs.push(await onSocial(() => void app.refresh()));
+    offs.push(await watchCallButtons({ leave: () => void app.leaveVoice(), mute: () => void app.toggleMute(), deafen: () => void app.toggleDeafen() }));
+    // A message from someone else with our name after an `@`. Not one that comes with a
+    // room's history, nor one written a while ago that waited for us: sounding for those
+    // would ring for something said hours ago.
+    offs.push(
+      await onChat((_, m, old) => {
+        const me = app.me;
+        if (old) return;
+        if (!me || m.author === me.id || (m.body.type !== 'text' && m.body.type !== 'files')) return;
+        if (Date.now() - m.ts > MENTION_FRESH_MS) return;
+        if (mentions(m.body.text ?? '', me.name)) alert('mention');
+      }),
+    );
     if (isTauri()) offs.push(await listen('node', () => void app.refresh()));
     if (isTauri()) offs.push(await listen<string>('toast', (e) => app.say(e.payload)));
+    // What the back end saw fail on this PC: it stays until it is closed.
+    if (isTauri()) offs.push(await listen<string>('failure', (e) => app.fail(e.payload, { stay: true })));
+    // The network went away or came back: said while in a call, which is what it cuts.
+    if (isTauri())
+      offs.push(
+        await listen<boolean>('network', (e) => {
+          if (e.payload) app.clear('network');
+          else if (app.me?.voice) app.fail('The network connection was lost.', { stay: true, key: 'network' });
+        }),
+      );
     timer = setInterval(() => void app.refresh(), 5000);
   });
 
   onDestroy(() => {
     offs.forEach((o) => o());
+    ring([]);
     if (timer) clearInterval(timer);
   });
 
@@ -320,6 +414,7 @@
   <OverlayWindow />
 {:else}
   <ResizeEdges />
+  {#if pattern.settings.on}<PatternBackdrop />{/if}
   <div class="window">
     <TitleBar>
       {#snippet middle()}<StudioTimers />{/snippet}
@@ -337,6 +432,8 @@
       </div>
       <!-- In a call. In the Studio without one only while the mute is the Studio's
            microphone's too (Settings, Studio, Audio): otherwise there is nothing for it to do. -->
+      <!-- A new microphone or new speakers, asked about over the foot of the left column. -->
+      <div class="device-asks"><DevicePrompt /></div>
       {#if app.me?.voice || (app.studio && app.linkMute)}
         <div class="call" bind:this={callPanel} transition:slide={RISE}>
           <CallWidget onshare={() => (share = 'screen')} ongame={() => (gamePicker = true)} oncamera={(only) => (only ? (camPreview = only) : (share = 'camera'))} />
@@ -350,18 +447,24 @@
             {#key stageRoom}<VoiceStage room={stageRoom} shown={stageShown} />{/key}
           </div>
         {/if}
-        {#if app.studio}
-          <StudioView />
-        {:else if stageShown}
-          <!-- The stage above. -->
-        {:else if app.room && isVoiceRoom}
-          {#key app.room}<VoiceStage room={app.room} />{/key}
-        {:else if app.room}
-          <ChatView room={app.room} dropsTaken={soundOpen || !!share || (!!gameApps.current && gameApps.shown)} />
-        {:else}
-          <div class="empty">
-            <Icon name="anchor-watch-logo" size={80} />
-            <p>{app.social?.groups.length ? 'Pick a channel.' : 'Make a group with + on the left, or add a friend from your profile picture.'}</p>
+        {#if app.studio}<StudioView />{/if}
+        <!-- What the Studio takes the place of. As the Studio opens it closes upward off
+             the preview behind it, in one motion; as the Studio closes it comes back down
+             over it (`fold`). So neither is swapped for the other at once. -->
+        {#if !app.studio}
+          <div class="cover" transition:fold>
+            {#if stageShown}
+              <!-- The stage above. -->
+            {:else if app.room && isVoiceRoom}
+              {#key app.room}<VoiceStage room={app.room} />{/key}
+            {:else if app.room}
+              <ChatView room={app.room} dropsTaken={soundOpen || !!share || (!!gameApps.current && gameApps.shown)} />
+            {:else}
+              <div class="empty">
+                <Icon name="anchor-watch-logo" size={80} />
+                <p>{app.social?.groups.length ? 'Pick a channel.' : 'Make a group with + on the left, or add a friend from your profile picture.'}</p>
+              </div>
+            {/if}
           </div>
         {/if}
         <!-- The call's widgets, over the chat or the stage, whichever shows. -->
@@ -384,7 +487,7 @@
     <div class="call-banner" role="alert">
       <span><b>{f.nickname || f.name}</b> is calling you</span>
       <button class="btn primary" onclick={() => f.room && app.joinVoice(f.room)}>Join</button>
-      <button class="btn" onclick={() => (ignoredCalls = [...ignoredCalls, f.id])}>Ignore</button>
+      <button class="btn" onclick={() => app.ignoreCall(f.id)}>Ignore</button>
     </div>
   {/each}
 
@@ -429,9 +532,7 @@
     </div>
   {/if}
 
-  {#if app.toast}
-    <div class="toast" role="status">{app.toast}</div>
-  {/if}
+  <Notices />
 {/if}
 
 <style>
@@ -452,7 +553,7 @@
     grid-template-columns: var(--rail) var(--left) var(--gap) minmax(320px, 1fr) var(--gap) var(--right);
     grid-template-rows: minmax(0, 1fr) auto;
     /* The same space at the window's sides and bottom as between two panels. */
-    padding: 9px var(--gap) var(--gap);
+    padding: var(--step) var(--gap) var(--gap);
     transition: grid-template-columns var(--studio-ms) cubic-bezier(0.33, 1, 0.68, 1);
   }
   main.no-members {
@@ -514,6 +615,20 @@
     grid-area: 2 / 1 / 3 / 3;
     margin: var(--gap) 0 0;
   }
+  /* Over the foot of the left column, just above the call's panel. */
+  .device-asks {
+    grid-area: 1 / 1 / 2 / 3;
+    align-self: end;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+    margin: var(--gap);
+    pointer-events: none;
+  }
+  .device-asks > :global(*) {
+    pointer-events: auto;
+  }
   .left-edge {
     grid-area: 1 / 3 / 3 / 4;
   }
@@ -534,6 +649,20 @@
   }
   .center > :global(.studio) {
     z-index: 1;
+  }
+  /* What the Studio takes the place of, held from the top so it closes upward. It takes
+     no pointer itself (the stage may show through it): what is in it does. */
+  .cover {
+    align-self: start;
+    height: 100%;
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    pointer-events: none;
+  }
+  .cover > :global(*) {
+    min-width: 0;
+    min-height: 0;
+    pointer-events: auto;
   }
   /* The joined voice channel's stage: there for the whole call, seen only when open. */
   .stage-kept {
@@ -581,7 +710,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 12px;
+    gap: var(--step);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
@@ -592,20 +721,6 @@
     inset: 0;
     z-index: 95;
   }
-  .toast {
-    position: fixed;
-    left: 50%;
-    bottom: 26px;
-    transform: translateX(-50%);
-    z-index: 100;
-    max-width: min(640px, 90vw);
-    padding: 10px 16px;
-    border: var(--border-w) solid var(--border);
-    border-radius: var(--r-md);
-    background: var(--c-overlay);
-    box-shadow: 0 10px 30px #0009;
-    user-select: text;
-  }
   .call-banner {
     position: fixed;
     top: 44px;
@@ -615,10 +730,10 @@
     display: flex;
     align-items: center;
     gap: var(--btn-gap);
-    padding: var(--pad-1) var(--pad-1) var(--pad-1) 14px;
+    padding: var(--pad-1) var(--pad-1) var(--pad-1) var(--pad-2);
     border: var(--border-w) solid var(--c-iris);
     border-radius: var(--r-md);
     background: var(--c-base);
-    box-shadow: 0 10px 30px #0009;
+    box-shadow: var(--shadow);
   }
 </style>

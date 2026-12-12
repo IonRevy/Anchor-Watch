@@ -195,8 +195,8 @@ fn start_node(settings: &Settings, app: AppHandle, id: String) -> Result<Node> {
         move |event| {
             let payload = match event {
                 NodeEvent::Members => json!({ "type": "members" }),
-                NodeEvent::Sound { from, id, age } => {
-                    json!({ "type": "sound", "from": from, "id": id, "age": age })
+                NodeEvent::Sound { from, id, age, intro } => {
+                    json!({ "type": "sound", "from": from, "id": id, "age": age, "intro": intro })
                 }
             };
             let _ = app.emit("node", payload);
@@ -498,6 +498,9 @@ pub struct ShareAppView {
     pid: u32,
     /// Its open windows (not the minimised ones, which have no picture).
     windows: Vec<AppWindow>,
+    /// It has a window, minimised or not. One with none (something in the background
+    /// that makes a sound) is not offered.
+    open: bool,
 }
 
 /// Apps with sound for Share Audio: each running copy on its own, with its windows, so
@@ -513,6 +516,7 @@ pub async fn list_share_apps() -> Result<Vec<ShareAppView>, String> {
         Ok(apps
             .into_iter()
             .map(|a| ShareAppView {
+                open: windows.iter().any(|w| processes::app_root(&procs, w.pid) == a.root),
                 windows: windows
                     .iter()
                     .filter(|w| !w.minimized && processes::app_root(&procs, w.pid) == a.root)
@@ -973,7 +977,7 @@ pub async fn start_outputs(
                         Plan::Custom {
                             url: t.url,
                             secret: settings
-                                .get::<String>(&crate::program::service_key(&id))
+                                .get_sealed::<String>(&crate::program::service_key(&id))
                                 .filter(|k| !k.is_empty()),
                         }
                     }
@@ -1395,12 +1399,13 @@ fn follow_network(shared: &Arc<HostShared>) {
                 let node = &shared.node;
                 match event {
                     NetEvent::AddressChanged { to, .. } | NetEvent::Back(to) => {
+                        crate::notice::network(true);
                         if let Err(e) = node.rebind(to) {
                             eprintln!("host: moving the node to {to}: {e:#}");
                         }
                     }
                     NetEvent::Woke(_) => node.woke(),
-                    NetEvent::Lost => {}
+                    NetEvent::Lost => crate::notice::network(false),
                 }
             }
         });

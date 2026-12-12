@@ -97,7 +97,7 @@
     display: grid;
     place-items: center;
     margin: 0;
-    padding: 8px 12px;
+    padding: var(--gap) var(--step);
     color: var(--c-subtle);
     font-size: var(--fs-sm);
     text-align: center;

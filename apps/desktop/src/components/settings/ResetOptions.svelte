@@ -53,7 +53,7 @@
       }
       app.say('Restarting…');
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
       busy = false;
     }
   }
@@ -99,7 +99,7 @@
   .card {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--step);
     padding: var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
@@ -108,14 +108,14 @@
   .head {
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: calc(2 * var(--step));
   }
   .text {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .title {
     font-size: var(--fs-lg);
@@ -131,11 +131,11 @@
   .confirm {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .confirm b {
     color: var(--c-text);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     user-select: text;
   }
 </style>

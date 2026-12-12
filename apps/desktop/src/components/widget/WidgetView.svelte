@@ -5,7 +5,6 @@
   // among the call's other widgets is the layer's (`WidgetLayer`).
   import { invoke } from '@tauri-apps/api/core';
   import WidgetFrame from './WidgetFrame.svelte';
-  import { app } from '../../lib/app.svelte';
   import { plugins } from '../../lib/plugins.svelte';
   import { shares, type Session } from '../../lib/plugin-share.svelte';
   import type { Scope, WidgetBundle } from '../../lib/widget/layout';
@@ -38,18 +37,13 @@
   const scope = $derived<Scope>(shares.chatScope(session));
 
   /** The controls of a share are off for everyone but the sharer until the sharer lets
-   *  someone use them (right-click a person in the voice channel). Said under the widget:
-   *  to a listener who has none, and to the sharer while nobody in the call has any. */
+   *  someone use them (right-click a person in the voice channel). Said under the widget
+   *  to a listener who has none; the sharer is told nothing. */
   const hint = $derived.by(() => {
     const offered = plugins.part(session.part)?.part.share?.grants ?? [];
-    if (!offered.length || !session.widget || shares.isSmall(session.widget)) return null;
-    if (!session.host) {
-      if (session.restricted || Object.values(session.grants).some(Boolean)) return null;
-      return `${shares.nameOf(session.sharer ?? '')} has not let you use these controls.`;
-    }
-    const others = app.inVoice(app.me?.voice ?? '').filter((p) => p.id !== app.me?.id);
-    if (!others.length || others.some((p) => shares.granted(session.part, p.id).length || shares.isRestricted(session.part, p.id))) return null;
-    return 'Only you can use these controls. Right-click a person in the voice channel to let them.';
+    if (!offered.length || !session.widget || shares.isSmall(session.widget) || session.host) return null;
+    if (session.restricted || Object.values(session.grants).some(Boolean)) return null;
+    return "Request permission from the user who's streaming to use these controls.";
   });
 
   function act(action: string, value: unknown) {
@@ -101,6 +95,7 @@
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
     background: var(--c-surface);
+    box-shadow: var(--shadow);
     pointer-events: auto;
   }
   .note {

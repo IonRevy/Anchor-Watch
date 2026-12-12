@@ -9,15 +9,8 @@
 //! `cargo build --release -p aw-diagnose`, then hand out `target\release\aw-diagnose.exe`:
 //! it needs no other file. `--no-open` leaves the report closed and does not wait for Enter.
 
-#[cfg(windows)]
 mod steps;
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("This diagnostic is for Windows.");
-}
-
-#[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--step") {
@@ -27,7 +20,6 @@ fn main() {
     report::run(!args.iter().any(|a| a == "--no-open"));
 }
 
-#[cfg(windows)]
 mod report {
     use std::fmt::Write as _;
     use std::io::Write as _;
@@ -43,46 +35,11 @@ mod report {
 
     const REPORT: &str = "Anchor Watch diagnostic.txt";
     /// The app's executable, as Windows' crash records name it.
-    const APP_EXE: &str = "anchor-watch.exe";
+    const APP_EXE: &str = "Anchor Watch.exe";
     /// The WebView2 Runtime's ID in Edge Update (the app looks for the same).
     const WEBVIEW2_KEY: &str = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     /// How long a check may take before it is called frozen and ended.
     const PATIENCE: Duration = Duration::from_secs(45);
-    /// Programs that draw over other programs or load themselves into them: the usual
-    /// difference between a PC an app crashes on and one it does not (lower case).
-    const HOOKS: &[&str] = &[
-        "rtss.exe",
-        "msiafterburner.exe",
-        "nvidia overlay.exe",
-        "nvidia share.exe",
-        "radeonsoftware.exe",
-        "amdrsserv.exe",
-        "gputweakiii.exe",
-        "obs64.exe",
-        "streamlabs obs.exe",
-        "xsplit.core.exe",
-        "discord.exe",
-        "steam.exe",
-        "overwolf.exe",
-        "medal.exe",
-        "bandicam.exe",
-        "fraps.exe",
-        "action.exe",
-        "nahimicsvc64.exe",
-        "nahimicsvc32.exe",
-        "sonicstudio3.exe",
-        "wallpaper64.exe",
-        "wallpaper32.exe",
-        "displayfusion.exe",
-        "lightingservice.exe",
-        "icue.exe",
-        "citrix.exe",
-        "duet.exe",
-        "spacedesk.exe",
-        "parsecd.exe",
-        "sunshine.exe",
-    ];
-
     enum State {
         Ok,
         Failed,
@@ -328,22 +285,6 @@ mod report {
         text
     }
 
-    /// The programs of [`HOOKS`] that run now.
-    fn hooks() -> String {
-        let Some(list) = output_of("tasklist", &["/fo", "csv", "/nh"]) else {
-            return "The running programs could not be listed.\n".into();
-        };
-        let mut found: Vec<String> = list
-            .lines()
-            .filter_map(|line| line.split('"').nth(1))
-            .filter(|name| HOOKS.contains(&name.to_lowercase().as_str()))
-            .map(str::to_string)
-            .collect();
-        found.sort();
-        found.dedup();
-        if found.is_empty() { "None of the ones looked for.\n".into() } else { format!("{}\n", found.join(", ")) }
-    }
-
     /// Windows' own records of crashes and hangs of `exe`, newest first.
     fn events(exe: &str, most: u32) -> String {
         let query = format!(
@@ -406,7 +347,7 @@ mod report {
         let mut found: Vec<(std::time::SystemTime, PathBuf)> = roots
             .iter()
             .flat_map(|root| std::fs::read_dir(root).into_iter().flatten().flatten())
-            .filter(|entry| entry.file_name().to_string_lossy().to_lowercase().contains(&format!("_{exe}_")))
+            .filter(|entry| entry.file_name().to_string_lossy().to_lowercase().contains(&format!("_{}_", exe.to_lowercase())))
             .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
             .collect();
         found.sort_by(|a, b| b.0.cmp(&a.0));
@@ -432,14 +373,14 @@ mod report {
     #[test]
     fn crash_reports_list_what_is_not_windows() {
         let root = std::env::temp_dir().join(format!("aw-diagnose-test-{}", std::process::id()));
-        let folder = root.join("AppCrash_anchor-watch.exe_1234_5678");
+        let folder = root.join("AppCrash_Anchor Watch.exe_1234_5678");
         std::fs::create_dir_all(&folder).unwrap();
-        let wer = "Version=1\r\nLoadedModule[0]=C:\\Users\\x\\Downloads\\anchor-watch.exe\r\nLoadedModule[1]=C:\\WINDOWS\\System32\\KERNELBASE.dll\r\nLoadedModule[2]=C:\\Program Files\\Some Maker\\hook64.dll\r\n";
+        let wer = "Version=1\r\nLoadedModule[0]=C:\\Users\\x\\Downloads\\Anchor Watch.exe\r\nLoadedModule[1]=C:\\WINDOWS\\System32\\KERNELBASE.dll\r\nLoadedModule[2]=C:\\Program Files\\Some Maker\\hook64.dll\r\n";
         let mut bytes = vec![0xFF, 0xFE];
         bytes.extend(wer.encode_utf16().flat_map(u16::to_le_bytes));
         std::fs::write(folder.join("Report.wer"), bytes).unwrap();
         std::fs::write(folder.join("memory.hdmp"), [0u8; 2048]).unwrap();
-        let text = crash_reports(&[root.clone(), root.join("missing")], "anchor-watch.exe", 2);
+        let text = crash_reports(&[root.clone(), root.join("missing")], "Anchor Watch.exe", 2);
         let _ = std::fs::remove_dir_all(&root);
         assert!(text.contains("3 files loaded, 2 of them not Windows' own"), "{text}");
         assert!(text.contains("hook64.dll") && !text.contains("KERNELBASE"), "{text}");
@@ -481,7 +422,6 @@ mod report {
         for o in &outcomes {
             let _ = write!(text, "\n== {}: {}\n{}", o.title, o.word(), o.text);
         }
-        let _ = write!(text, "\n== Programs running that draw over or load into other programs\n{}", hooks());
         let _ = write!(text, "\n== What the app wrote\n{}", app_files());
         let _ = write!(text, "\n== Windows' records of the app\n{}", events(APP_EXE, 8));
         let _ = write!(text, "\n== What was loaded in the app when it crashed (Windows' crash reports)\n{}", crash_reports(&report_roots(), APP_EXE, 2));

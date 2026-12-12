@@ -119,7 +119,7 @@
     position: absolute;
     inset: 0;
     z-index: 20;
-    background: #000a;
+    background: var(--scrim);
   }
   /* Against the left side, in the middle of its height; only the panel itself takes the pointer. */
   .side {
@@ -145,14 +145,14 @@
     pointer-events: auto;
     background: var(--c-base);
     color: var(--c-text);
-    box-shadow: 20px 0 50px #0008;
+    box-shadow: var(--shadow);
     cursor: default;
     user-select: none;
   }
   header {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
     color: var(--c-iris);
   }
   .title {
@@ -162,7 +162,7 @@
     white-space: nowrap;
     color: var(--c-text);
     font-size: var(--fs-lg);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
   }
   .status {
     margin: 0;
@@ -180,10 +180,10 @@
   .sound {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-xs);
   }
   .cap {
-    padding: 2px 4px;
+    padding: var(--gap-xs) var(--gap-sm);
     color: var(--c-muted);
     font-size: var(--fs-sm);
   }
@@ -191,9 +191,9 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
     min-height: 32px;
-    padding: 0 8px 0 4px;
+    padding: 0 var(--gap) 0 var(--gap-sm);
   }
   .who {
     flex: none;

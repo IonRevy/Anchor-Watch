@@ -84,7 +84,7 @@
 
 <style>
   h2 {
-    margin-top: 18px;
+    margin-top: calc(2 * var(--step));
   }
   h2:first-child {
     margin-top: 0;
@@ -96,9 +96,9 @@
   .key {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
     min-height: 44px;
-    padding: 0 10px;
+    padding: 0 var(--step);
     border-radius: var(--r-sm);
   }
   .key:nth-child(odd) {
@@ -113,7 +113,7 @@
     flex: none;
     width: 150px;
     height: 30px;
-    padding: 0 8px;
+    padding: 0 var(--gap);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
     background: var(--c-base);

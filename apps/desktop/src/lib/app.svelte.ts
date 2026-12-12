@@ -1,10 +1,11 @@
 // What the main window shows, shared by its parts: the social snapshot, which group and
 // channel are open, the voice channel joined, and the popups.
-import { setPresence, socialState, type GroupView, type Person, type SocialState } from './social';
+import { sendMessage, setPresence, socialState, type GroupView, type Person, type SocialState } from './social';
 import { voice } from './rtc';
 import { shares } from './plugin-share.svelte';
 import { sharedSources, stopSharing } from './share';
 import { player, playIntro } from './sounds';
+import { soundIntro } from './soundIntro.svelte';
 import type { SourceRef } from './studio';
 import { studio } from './studioState.svelte';
 
@@ -22,7 +23,8 @@ export type Popup =
   | { kind: 'tunnel' }
   | { kind: 'addGroup' }
   | { kind: 'invite'; group: string | null }
-  | { kind: 'member'; id: string; group: string; top: number }
+  /** A person's card by itself; `group` when it was opened from one (it can kick from it). */
+  | { kind: 'member'; id: string; group: string | null; top: number }
   | { kind: 'clips'; group: string | null }
   /** Clipping what the Studio records. */
   | { kind: 'studioClip' };
@@ -60,11 +62,39 @@ class AppState {
   studio = $state(false);
   /** The Studio's microphone is muted with the voice chat's (Settings, Studio, Audio). */
   linkMute = $state(voice.studioLinked);
-  toast = $state('');
-  private toastTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The friends whose call is settled: answered (we were in it with them) or ignored.
+   * Until they leave it, it does not ring and is not offered again; we can still join it
+   * from the chats list. So someone staying in a call we left is not calling us.
+   */
+  settledCalls = $state<string[]>([]);
+  /** The app's own notices, shown along the bottom (`Notices.svelte`), the newest last. */
+  notices = $state<{ id: number; text: string; failure: boolean; key?: string }[]>([]);
+  private noticeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private lastNotice = 0;
 
   get me() {
     return this.social?.me ?? null;
+  }
+
+  /** The friends calling us: in the call of our chat with them, we are not, and it is not settled. */
+  get calling(): Person[] {
+    const mine = this.me?.voice;
+    return (this.social?.friends ?? []).filter((f) => f.room && f.voice === f.room && f.state !== 'offline' && mine !== f.room && !this.settledCalls.includes(f.id));
+  }
+
+  /** Ignores a friend's call: no ringing and no offer until they call again. */
+  ignoreCall(id: string) {
+    if (!this.settledCalls.includes(id)) this.settledCalls = [...this.settledCalls, id];
+  }
+
+  /** Brings the settled calls in line: one we are in with them is answered, one they left is over. */
+  private settleCalls() {
+    const s = this.social;
+    if (!s) return;
+    const on = s.friends.filter((f) => f.room && f.voice === f.room);
+    const now = on.filter((f) => s.me.voice === f.room || this.settledCalls.includes(f.id)).map((f) => f.id);
+    if (now.length !== this.settledCalls.length || now.some((id) => !this.settledCalls.includes(id))) this.settledCalls = now;
   }
 
   get currentGroup(): GroupView | null {
@@ -91,6 +121,7 @@ class AppState {
       this.room = null;
     }
     if (!this.group && !this.chats && s.groups.length) this.openGroup(s.groups[0].id);
+    this.settleCalls();
     this.syncVoice();
   }
 
@@ -130,20 +161,36 @@ class AppState {
     try {
       // From another channel: what was shared and watched there ends with that call.
       if (this.me?.voice && this.me.voice !== room) await this.endCall();
-      const warning = await voice.join(room);
-      // What the others are shown is what is so: muted without a microphone (and told
-      // so), and otherwise as the call's mute and deafen are, not as they were shown
-      // before (the page may have started again since, with the microphone live).
-      await setPresence({ voice: room, muted: voice.isMuted, deafened: voice.isDeafened });
+      // A chat between two people, and the other is not in its call: this starts one.
+      const friend = room.startsWith('dm/') ? this.social?.friends.find((f) => f.room === room) : null;
+      const starts = !!friend && friend.voice !== room;
+      // The microphone starts, and is not waited for: opening it takes Windows (and the
+      // noise suppressor) a second or more, and the others should see and hear the join
+      // now. The call is this room from here on, so their connections are taken.
+      const joining = voice.join(room);
+      // What the others are shown is what is so: as the call's mute and deafen are, not
+      // as they were shown before (the page may have started again since, with the
+      // microphone live). With whether an intro will play: those in the channel wait
+      // for it, or play the join sound at once.
+      await setPresence({ voice: room, muted: voice.isMuted, deafened: voice.isDeafened, intro: !!soundIntro.id });
       this.room = room;
-      if (warning) this.say(warning);
+      // Their call is answered. Ours is said in the chat, which is made by that if it
+      // was not there: the other finds the call there, with Join and Ignore.
+      if (friend) this.ignoreCall(friend.id);
+      if (starts) void sendMessage(room, { type: 'call' }).catch((e) => console.warn('call: could not say it in the chat', e));
       // The intro: the button chosen in Settings, for everyone as any button is.
       void playIntro();
+      // Without a microphone: in the channel muted, shown so and told so.
+      const warning = await joining;
+      if (warning && voice.room === room) {
+        await setPresence({ muted: voice.isMuted });
+        this.fail(warning);
+      }
     } catch (e) {
       // Not in the channel as far as anyone can see: then not with the microphone
       // open either (there would be no call panel to leave with).
       voice.leave();
-      this.say(e instanceof Error ? e.message : String(e));
+      this.fail(e instanceof Error ? e.message : String(e));
     }
     await this.refresh();
   }
@@ -211,15 +258,18 @@ class AppState {
    */
   async toggleMute() {
     const me = this.me;
-    if (!me || me.deafened) return;
-    const kept = voice.setMuted(!me.muted);
+    // What the microphone is, not what presence last said: where the two differ (two
+    // presses before the first was read back), a press still does what it shows.
+    if (!me || voice.isDeafened) return;
+    const muted = voice.isMuted;
+    const kept = voice.setMuted(!muted);
     if (kept) {
       // No microphone: the mute stays, and the reason is said again.
       this.say(kept);
       if (!me.muted) await setPresence({ muted: true });
     } else {
-      await setPresence({ muted: !me.muted });
-      if (!me.muted) this.stillHeard();
+      await setPresence({ muted: !muted });
+      if (!muted) this.stillHeard();
     }
     await this.refresh();
   }
@@ -228,9 +278,10 @@ class AppState {
   async toggleDeafen() {
     const me = this.me;
     if (!me) return;
-    voice.setDeafened(!me.deafened);
-    await setPresence({ deafened: !me.deafened });
-    if (!me.deafened && !me.muted) this.stillHeard();
+    const deafened = voice.isDeafened;
+    voice.setDeafened(!deafened);
+    await setPresence({ deafened: !deafened });
+    if (!deafened && !voice.isMuted) this.stillHeard();
     await this.refresh();
   }
 
@@ -297,11 +348,40 @@ class AppState {
     voice.reconcile(this.inVoice(room).map((p) => p.id));
   }
 
+  /** Tells the user something that is not a failure: it goes by itself. */
   say(text: string) {
-    this.toast = text;
-    clearTimeout(this.toastTimer);
+    this.notice(text, false);
+  }
+
+  /**
+   * Tells the user that something went wrong, in one line. `stay` keeps it until it is
+   * closed (something that stopped while the user may be looking elsewhere); `key` names
+   * what it is about, so `clear` can take it back when that is well again.
+   */
+  fail(text: string, { stay = false, key }: { stay?: boolean; key?: string } = {}) {
+    this.notice(text, true, stay, key);
+  }
+
+  dismiss(id: number) {
+    clearTimeout(this.noticeTimers.get(id));
+    this.noticeTimers.delete(id);
+    this.notices = this.notices.filter((n) => n.id !== id);
+  }
+
+  /** What `key` was about is well again: its notice goes. */
+  clear(key: string) {
+    for (const n of this.notices.filter((n) => n.key === key)) this.dismiss(n.id);
+  }
+
+  private notice(text: string, failure: boolean, stay = false, key?: string) {
+    if (!text) return;
+    // Said again, or about the same thing: the one notice, at the end. Three at most.
+    for (const n of this.notices.filter((n) => n.text === text || (key && n.key === key))) this.dismiss(n.id);
+    for (const n of this.notices.slice(0, Math.max(0, this.notices.length - 2))) this.dismiss(n.id);
+    const id = ++this.lastNotice;
+    this.notices = [...this.notices, { id, text, failure, key }];
     // Long enough to read: a long notice stays longer.
-    this.toastTimer = setTimeout(() => (this.toast = ''), Math.max(5000, text.length * 75));
+    if (!stay) this.noticeTimers.set(id, setTimeout(() => this.dismiss(id), Math.max(5000, text.length * 75)));
   }
 }
 

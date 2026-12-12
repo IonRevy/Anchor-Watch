@@ -53,10 +53,10 @@
     justify-content: center;
   }
   .avatar.speaking {
-    box-shadow: 0 0 0 2px var(--c-foam);
+    box-shadow: 0 0 0 var(--border-w-2) var(--c-foam);
   }
   .avatar.silenced {
-    box-shadow: 0 0 0 2px var(--c-love);
+    box-shadow: 0 0 0 var(--border-w-2) var(--c-love);
   }
   img {
     width: 100%;
@@ -73,7 +73,7 @@
     min-width: 10px;
     min-height: 10px;
     border-radius: 50%;
-    border: 2px solid var(--c-base);
+    border: var(--border-w-2) solid var(--c-base);
     background: var(--st-offline);
   }
   .bubble.online {

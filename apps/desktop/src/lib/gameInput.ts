@@ -31,7 +31,7 @@ const BEAT_MS = 100;
 /** A controller is read this often: the web view has its newest state no more often than that. */
 const PAD_MS = 4;
 
-/** What kind a controller is, as the host is told: none, Xbox, PlayStation, or another kind. */
+/** What kind a controller is, on this side only (the host is told just that there is one): none, Xbox, PlayStation, or another kind. */
 export type PadKind = 0 | 1 | 2 | 3;
 
 /** A controller as it is now, in the web's standard layout. */
@@ -208,7 +208,7 @@ export class InputState {
     });
     const at = 30 + this.events.length * 3;
     const pad = this.padNow;
-    out[at] = pad.kind;
+    out[at] = pad.kind ? 1 : 0;
     dv.setUint32(at + 2, pad.buttons >>> 0, true);
     out[at + 6] = pad.lt;
     out[at + 7] = pad.rt;

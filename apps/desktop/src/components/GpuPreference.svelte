@@ -6,6 +6,7 @@
    * in Settings › Studio › Output as the same dropdown, and a change waits for a restart.
    */
   import { app } from '../lib/app.svelte';
+  import Select from './Select.svelte';
   import { gpuPreference, setGpuPreference, type GpuChoice, type GpuPreferenceView } from '../lib/backend';
 
   let view = $state<GpuPreferenceView | null>(null);
@@ -19,7 +20,7 @@
     try {
       view = await setGpuPreference(preference);
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     }
   }
 </script>
@@ -27,17 +28,17 @@
 {#if view}
   <div class="gpu">
     <label class="lbl" for="gpu-preference">Graphics card preference</label>
-    <select id="gpu-preference" class="field" value={view.preference} onchange={(e) => void choose((e.currentTarget as HTMLSelectElement).value as GpuChoice)}>
-      <option value="auto">Let Windows decide</option>
-      <option value="saving">{label('Power saving', view.savingCard)}</option>
-      <option value="performance">{label('High performance', view.performanceCard)}</option>
-    </select>
-    <p class="muted">
-      {#if view.pending}Takes effect the next time Anchor Watch starts.{/if}
-      {view.cards <= 1
-        ? 'This PC has one graphics card, so every choice is that card.'
-        : 'The card Windows starts Anchor Watch on: it captures and encodes for calls and for the Studio alike.'}
-    </p>
+    <Select
+      id="gpu-preference"
+      value={view.preference}
+      options={[
+        { value: 'auto', label: 'Let Windows decide' },
+        { value: 'saving', label: label('Power saving', view.savingCard) },
+        { value: 'performance', label: label('High performance', view.performanceCard) },
+      ]}
+      onchange={(v) => void choose(v as GpuChoice)}
+    />
+    {#if view.pending}<p class="muted">Takes effect the next time Anchor Watch starts.</p>{/if}
   </div>
 {/if}
 
@@ -45,7 +46,7 @@
   .gpu {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--gap-sm);
   }
   .muted {
     margin: 0;

@@ -63,7 +63,7 @@ pub enum RateControl {
 }
 
 /// What a stream is encoded as. The app's own encoders make H.264; HEVC is made only by
-/// a plugin's encoder (role `video.hevc-encoder`), for the Studio's recordings.
+/// a plugin's encoder (role `video.hevc-encoder`), for shares and the Studio's recordings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Codec {
     #[default]

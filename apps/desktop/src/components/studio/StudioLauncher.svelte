@@ -158,15 +158,23 @@
     color: var(--c-love);
     font-size: var(--fs-sm);
   }
+  /* Kept to the right edge, and cut at the row's own: while the column widens from only
+     pictures (the Studio launched from there) the row is narrower than what is in it.
+     The button stays where it will be and the panel opens over it; it does not start
+     past the window's edge and slide in. The cut leaves room for a focus ring. */
   .row {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: var(--btn-gap);
+    overflow: clip;
+    overflow-clip-margin: 4px;
   }
   .state {
+    flex: none;
     display: flex;
-    width: 36px;
-    height: 36px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     align-items: center;
     justify-content: center;
     color: var(--c-muted);
@@ -176,8 +184,8 @@
   }
   .clip {
     display: flex;
-    width: 36px;
-    height: 36px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     align-items: center;
     justify-content: center;
     padding: 0;
@@ -201,6 +209,7 @@
   }
   .compact .row {
     flex-direction: column;
+    overflow: visible;
   }
   .clip.round,
   .launch.small {

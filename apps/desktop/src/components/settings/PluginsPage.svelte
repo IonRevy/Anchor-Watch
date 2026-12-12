@@ -27,7 +27,7 @@
   /** The plugin whose window is open, and whether it is a built-in one. */
   let open = $state<{ id: string; builtIn: boolean } | null>(null);
 
-  const fail = (e: unknown) => app.say(e instanceof Error ? e.message : String(e));
+  const fail = (e: unknown) => app.fail(e instanceof Error ? e.message : String(e));
 
   onMount(() => {
     void plugins
@@ -54,14 +54,14 @@
   let turning = $state<string | null>(null);
 
   async function turn(p: InstalledPlugin, on: boolean) {
-    if (on && p.blocked && !unchecked(p)) return app.say(p.blocked);
+    if (on && p.blocked && !unchecked(p)) return app.fail(p.blocked);
     try {
       if (on && unchecked(p)) turning = p.id;
       await plugins.turn(p.id, on);
       if (turning === p.id) {
         await plugins.check();
         const now = plugins.installed.find((x) => x.id === p.id);
-        if (now?.blocked) app.say(`${now.name} cannot be turned on: ${now.blocked}`);
+        if (now?.blocked) app.fail(`${now.name} cannot be turned on: ${now.blocked}`);
       }
     } catch (e) {
       fail(e);
@@ -103,7 +103,7 @@
       // Its files changed: its check, if it has one and it is on, is due again.
       await plugins.check();
       const failed = plugins.refused.find((r) => r.folder === folder);
-      app.say(failed ? `${name} could not be loaded: ${failed.reason}` : `${name} was reloaded.`);
+      app.fail(failed ? `${name} could not be loaded: ${failed.reason}` : `${name} was reloaded.`);
     } catch (e) {
       fail(e);
     } finally {
@@ -144,7 +144,7 @@
 </script>
 
 <div class="top">
-  <label class="btn" aria-label="Add a plugin: an .awp file"><Icon name="upload" size={18} /> Add a plugin <input type="file" accept=".awp" class="sr-only" onchange={add} /></label>
+  <label class="btn" aria-label="Add a plugin: an .awp file"><Icon name="plug" size={18} /> Add a plugin <input type="file" accept=".awp" class="sr-only" onchange={add} /></label>
   {#if plugins.checking}<span class="muted">Checking dependencies…</span>{/if}
   <span class="grow"></span>
   <button class="glyph" aria-label="Add a plugin in developer mode: choose its .awp file" onclick={addDev}><Icon name="debug" size={22} /></button>
@@ -212,7 +212,7 @@
   .top {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
     margin-bottom: var(--btn-gap);
   }
   .plugins {
@@ -234,13 +234,17 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 8px;
+    gap: var(--gap);
   }
   /* In developer mode: a bug at the bar's left. */
   .devmark {
     flex: none;
     display: flex;
     color: var(--c-subtle);
+  }
+  /* A glyph's drawing ends where the switch does: no space of its own on that side. */
+  .side .glyph {
+    padding-right: 0;
   }
   .glyph:disabled {
     cursor: default;
@@ -249,14 +253,16 @@
     color: var(--c-foam);
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     overflow-wrap: anywhere;
   }
   li {
     display: flex;
     align-items: center;
-    gap: 16px;
-    padding: var(--pad-1) var(--pad-2);
+    gap: calc(2 * var(--step));
+    /* The switch and the glyphs under it sit one step from the bar's right edge, as they
+       do from its top; the text keeps its two steps on the left. */
+    padding: var(--pad-1) var(--pad-1) var(--pad-1) var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
     background: var(--c-surface);
@@ -266,30 +272,30 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-xs);
   }
   .name {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .tag {
-    padding: 0 6px;
-    border-radius: 4px;
+    padding: 0 var(--btn-gap);
+    border-radius: var(--r-xs);
     background: var(--c-overlay);
     color: var(--c-subtle);
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .note {
     color: var(--c-love);
-    font-size: 13px;
+    font-size: var(--fs-xs);
   }
   /* Just the glyph: no box round it. */
   .glyph {
     position: relative;
     display: flex;
     flex: none;
-    padding: 2px;
+    padding: var(--gap-xs);
     border: none;
     background: none;
     color: var(--c-subtle);
@@ -306,6 +312,6 @@
     height: 9px;
     border-radius: 50%;
     background: var(--c-love);
-    box-shadow: 0 0 0 2px var(--c-surface);
+    box-shadow: 0 0 0 var(--border-w-2) var(--c-surface);
   }
 </style>

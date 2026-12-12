@@ -19,6 +19,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { app } from './app.svelte';
 import { plugins, type InstalledPlugin, type PluginPart } from './plugins.svelte';
 import { voice } from './rtc';
+import { pattern } from './pattern.svelte';
 import { systemFonts } from './theme';
 
 /** What the game's widget being made smaller is kept under, beside the plugins' widgets (`shares.isSmall`). */
@@ -66,15 +67,30 @@ function readStore(): Record<string, unknown> {
   }
 }
 
-/** The theme as a page is handed it: the variables as they are now, and whether it is a dark one. */
-function themeNow(): { dark: boolean; vars: Record<string, string> } {
-  const style = getComputedStyle(document.documentElement);
+/** The steps again as veils, for a page a pattern shows through (lib/patternColors.ts). */
+const VEIL_VARS = ['--v-surface', '--v-overlay', '--v-hl-low', '--v-hl-med', '--v-hl-high', '--v-border'];
+
+/**
+ * The theme as a page is handed it: the variables as they are now, and whether it is a
+ * dark one. A page that is shown as a panel of the app's (it said so as it got ready) is
+ * handed the colors the app's own panels have: under a pattern those are the set made
+ * from the gradient, with its accents, and `backdrop` says the pattern shows through the
+ * page, with the steps as veils beside the solid ones.
+ */
+function themeNow(panel: boolean): { dark: boolean; backdrop: boolean; vars: Record<string, string> } {
+  const root = document.documentElement;
+  const host = document.getElementById('app');
+  const under = panel && !!host && root.classList.contains('patterned');
+  const style = getComputedStyle(under ? host : root);
   const vars: Record<string, string> = {};
-  for (const name of THEME_VARS) {
+  for (const name of under ? [...THEME_VARS, ...VEIL_VARS] : THEME_VARS) {
     const value = style.getPropertyValue(name).trim();
     if (value) vars[name] = value;
   }
-  return { dark: style.colorScheme !== 'light', vars };
+  const backdrop = under && !!vars['--v-surface'];
+  // Under a pattern the words may be on the other side than the theme has them.
+  const dark = backdrop && pattern.report ? pattern.report.light : getComputedStyle(root).colorScheme !== 'light';
+  return { dark, backdrop, vars };
 }
 
 /** A packet of a page that is being put together from its pieces, from one person. */
@@ -96,6 +112,11 @@ class GameApps {
   status = $state('');
   /** The host this PC asked to be let into a game of, until it answers. */
   asking = $state<string | null>(null);
+  /** The page asked to be shown as a panel of the app's: in its colors, and see-through under a pattern. */
+  panel = $state(false);
+  /** A pattern shows through the page now, and whether its colors are a dark set: the frame follows. */
+  backdrop = $state(false);
+  dark = $state(true);
   private askTimer: ReturnType<typeof setTimeout> | null = null;
   private watching: ReturnType<typeof setInterval> | null = null;
 
@@ -120,11 +141,23 @@ class GameApps {
       window.addEventListener('message', (e) => this.fromPage(e));
       // The theme changed (Settings, or another window's change taken over): the page follows.
       let told: ReturnType<typeof setTimeout> | null = null;
-      new MutationObserver(() => {
+      const retheme = new MutationObserver(() => {
         if (told) clearTimeout(told);
-        told = setTimeout(() => this.toPage({ aw: 'theme', theme: themeNow() }), 100);
-      }).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+        told = setTimeout(() => this.toPage({ aw: 'theme', theme: this.theme() }), 100);
+      });
+      // The theme is set on the page's root; a pattern's colors on the app's box under it.
+      retheme.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+      const host = document.getElementById('app');
+      if (host) retheme.observe(host, { attributes: true, attributeFilter: ['style'] });
     }
+  }
+
+  /** The theme for the page as it is shown, noted for the frame too. */
+  private theme() {
+    const theme = themeNow(this.panel);
+    this.backdrop = theme.backdrop;
+    this.dark = theme.dark;
+    return theme;
   }
 
   /** The game this PC hosts. */
@@ -189,14 +222,14 @@ class GameApps {
     const game = this.games[host];
     if (!game || !app.me || host === app.me.id) return;
     const why = this.cannotJoin(game);
-    if (why) return app.say(why);
+    if (why) return app.fail(why);
     if (this.inside) this.leave();
     this.asking = host;
     if (this.askTimer) clearTimeout(this.askTimer);
     this.askTimer = setTimeout(() => {
       if (this.asking !== host) return;
       this.asking = null;
-      app.say(`${app.person(host)?.name ?? 'The host'} did not answer. Try again.`);
+      app.fail(`${app.person(host)?.name ?? 'The host'} did not answer. Try again.`);
     }, 6000);
     this.say(host, { t: 'join', id: game.id });
   }
@@ -392,6 +425,9 @@ class GameApps {
 
   /** The view's frame is there (or gone): its page is talked to from now. */
   attach(frame: Window | null) {
+    // A new page says for itself how it is shown.
+    this.panel = false;
+    this.backdrop = false;
     this.frame = frame;
     this.ready = false;
   }
@@ -427,7 +463,8 @@ class GameApps {
       const hello = (fonts: string[]) => {
         if (this.current !== game || this.ready || e.source !== this.frame) return;
         this.ready = true;
-        this.toPage({ aw: 'hello', api: 1, me: { id: me.id, name: me.name }, host: game.host, players: this.people(this.current), theme: themeNow(), fonts, store: readStore()[game.part] ?? null });
+        this.panel = m.panel === true;
+        this.toPage({ aw: 'hello', api: 1, me: { id: me.id, name: me.name }, host: game.host, players: this.people(this.current), theme: this.theme(), fonts, store: readStore()[game.part] ?? null });
         const inbox = this.inbox;
         this.inbox = [];
         for (const p of inbox) this.toPage({ aw: 'packet', from: p.from, data: p.data });
@@ -445,7 +482,7 @@ class GameApps {
       this.send(m.data, m.to);
     } else if (m.aw === 'status') {
       if (typeof m.text === 'string') this.status = m.text.slice(0, 80);
-    } else if (m.aw === 'files' || m.aw === 'write' || m.aw === 'read' || m.aw === 'remove') {
+    } else if (m.aw === 'files' || m.aw === 'write' || m.aw === 'read' || m.aw === 'remove' || m.aw === 'show') {
       void this.kept(game, m);
     } else if (m.aw === 'store') {
       try {
@@ -472,7 +509,7 @@ class GameApps {
         const data = await invoke<ArrayBuffer>('game_file_dropped', { path });
         files.push({ name: path.split(/[\\/]/).pop() ?? '', data });
       } catch (e) {
-        app.say(typeof e === 'string' ? e : 'That file could not be read.');
+        app.fail(typeof e === 'string' ? e : 'That file could not be read.');
       }
     }
     // Still the same game: a file never reaches another one's page.
@@ -481,16 +518,18 @@ class GameApps {
 
   /**
    * The page asks about the files this game keeps on this PC (`gamepages.rs`): their list,
-   * one's bytes, to keep one, to delete one. Each ask carries an `id` the answer (`kept`)
+   * one's bytes (or a part of them), to keep one, to delete one, to show one in Explorer. Each ask carries an `id` the answer (`kept`)
    * hands back, with the list as it is now, the bytes, or why it could not be done.
    */
   private async kept(game: GameApp, m: Record<string, unknown>) {
     const answer: Record<string, unknown> = { aw: 'kept', id: m.id };
     const name = typeof m.name === 'string' ? m.name : '';
+    const count = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null);
     try {
       if (m.aw === 'files') answer.files = await invoke('game_files', { part: game.part });
-      else if (m.aw === 'read') answer.data = await invoke<ArrayBuffer>('game_file_read', { part: game.part, name });
+      else if (m.aw === 'read') answer.data = await invoke<ArrayBuffer>('game_file_read', { part: game.part, name, from: count(m.from), len: count(m.len) });
       else if (m.aw === 'remove') answer.files = await invoke('game_file_remove', { part: game.part, name });
+      else if (m.aw === 'show') await invoke('game_file_show', { part: game.part, name });
       else if (!(m.data instanceof ArrayBuffer)) answer.error = 'A file is kept as bytes.';
       else answer.files = await invoke('game_file_write', new Uint8Array(m.data), { headers: { part: encodeURIComponent(game.part), name: encodeURIComponent(name) } });
     } catch (e) {

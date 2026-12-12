@@ -68,6 +68,11 @@ pub struct Head {
     /// one or two controls worth keeping at hand while the widget is small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
+    /// A row, column or stack of the layout (in nothing) drawn under the title and the note, beside
+    /// the picture: with it the picture is as tall as the two together (a cover with the
+    /// song's name and its timeline to its right), and what the mode draws goes under both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,6 +235,10 @@ pub struct Element {
     pub shape: Option<Shape>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<Round>,
+    /// As tall as the row it is in, and no smaller than its `size`: the picture and what
+    /// is beside it begin and end on the same lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tall: Option<bool>,
 
     // Glyphs and buttons.
     /// A glyph the plugin carries, an SVG under `ui/`.
@@ -326,6 +335,7 @@ impl Element {
         has("source", self.source.is_some());
         has("shape", self.shape.is_some());
         has("round", self.round.is_some());
+        has("tall", self.tall.is_some());
         has("glyph", self.glyph.is_some());
         has("look", self.look.is_some());
         has("action", self.action.is_some());
@@ -352,7 +362,7 @@ fn allowed(kind: Kind) -> &'static [&'static str] {
     match kind {
         Kind::Row | Kind::Column | Kind::Stack => &["gap", "pad", "align", "justify", "border"],
         Kind::Text => &["text", "size", "tone", "weight", "lines"],
-        Kind::Picture => &["source", "size", "shape", "round", "border"],
+        Kind::Picture => &["source", "size", "shape", "round", "border", "tall"],
         Kind::Glyph => &["glyph", "size", "tone"],
         Kind::Button => &["glyph", "text", "look", "border", "tone", "size", "action", "value", "enabled"],
         Kind::Timeline => &["at", "length", "moving", "wave", "track", "elapsed", "total", "action", "enabled"],
@@ -586,8 +596,27 @@ impl Layout {
                     bail!("the head's tab is one line: {t} has to be a row");
                 }
             }
+            if let Some(b) = &h.beside {
+                match parents.get(b.as_str()) {
+                    Some(None) => {}
+                    Some(Some(_)) => bail!("the head's beside, {b}, is inside another element"),
+                    None => bail!("the head's beside, {b}, is not an element"),
+                }
+                if h.picture.is_none() {
+                    bail!("the head's beside is what sits beside its picture: the head has none");
+                }
+                if h.tab.as_ref() == Some(b) || self.mode.iter().any(|m| &m.root == b) {
+                    bail!("the head's beside, {b}, is drawn elsewhere already");
+                }
+            }
         }
-        let roots: HashSet<&str> = self.mode.iter().map(|m| m.root.as_str()).chain(self.head.as_ref().and_then(|h| h.tab.as_deref())).collect();
+        let roots: HashSet<&str> = self
+            .mode
+            .iter()
+            .map(|m| m.root.as_str())
+            .chain(self.head.as_ref().and_then(|h| h.tab.as_deref()))
+            .chain(self.head.as_ref().and_then(|h| h.beside.as_deref()))
+            .collect();
         if let Some(e) = self.element.iter().find(|e| e.parent.is_none() && !roots.contains(e.id.as_str())) {
             bail!("{} is in nothing and no mode draws it", e.id);
         }
@@ -1020,6 +1049,10 @@ text = "Now: {title}"
         assert!(bad("title = \"{title}\"", "title = \"{title\"").contains("the head's title"));
         assert!(bad("picture = \"{cover}\"", "picture = \"{cover}\"\nglyph = \"ui/queue.svg\"").contains("one of them"));
         assert!(bad("picture = \"{cover}\"", "picture = \"ui/missing.png\"").contains("not in the plugin"));
+        // What sits beside the head's picture is an element in nothing that nothing else draws.
+        assert!(bad("tab = \"bar\"", "tab = \"bar\"\nbeside = \"nothing\"").contains("not an element"));
+        assert!(bad("tab = \"bar\"", "tab = \"bar\"\nbeside = \"bar\"").contains("drawn elsewhere"));
+        assert!(bad("tab = \"bar\"", "tab = \"bar\"\nbeside = \"main\"").contains("drawn elsewhere"));
         assert!(bad("id = \"bar\"\nkind = \"row\"\n", "id = \"bar\"\nkind = \"row\"\nin = \"main\"\n").contains("inside another"));
         assert!(bad("lines = 1", "lines = 9").contains("outside"));
         assert!(bad("weight = \"bold\"", "weight = \"bold\"\ncolor = \"#fff\"").contains("color"));

@@ -76,7 +76,7 @@
   .players {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-xs);
     min-width: 0;
   }
   .player {
@@ -92,7 +92,7 @@
   }
   .player:global([data-dragging]) {
     outline: var(--border-w) dashed var(--c-text);
-    opacity: 0.6;
+    opacity: var(--dim);
   }
   /* The controller's number: the same width whatever it is, so the rows line up. */
   .index {
@@ -105,7 +105,7 @@
   .grip {
     display: flex;
     flex: none;
-    padding: 4px 0;
+    padding: var(--gap-sm) 0;
     color: var(--c-muted);
     cursor: grab;
     touch-action: none;
@@ -130,7 +130,7 @@
   .input {
     flex: none;
     display: inline-flex;
-    padding: 2px;
+    padding: var(--gap-xs);
     border: 0;
     border-radius: var(--r-sm);
     background: none;
@@ -157,7 +157,7 @@
     color: var(--c-rose);
   }
   button.input:focus-visible {
-    outline: 2px solid var(--c-foam);
+    outline: var(--border-w-2) solid var(--c-foam);
     outline-offset: 1px;
   }
   .nobody {

@@ -1017,7 +1017,7 @@ mod tests {
             (1936, "live", "stream1", "rtmp://127.0.0.1:1936/live")
         );
         assert_eq!(t.display(), "127.0.0.1:1936");
-        // MediaMTX as OBS is told to use it: no application, the path as the key.
+        // MediaMTX with no application, the path as the key.
         let t = target("rtmp://localhost", "mystream").unwrap();
         assert_eq!((t.app.as_str(), t.stream.as_str()), ("", "mystream"));
         let t = target("rtmp://[::1]:1935/live", "k").unwrap();

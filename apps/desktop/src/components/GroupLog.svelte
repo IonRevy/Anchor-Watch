@@ -68,7 +68,7 @@
   .key {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
     min-width: 0;
   }
   .log {

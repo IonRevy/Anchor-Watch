@@ -117,7 +117,9 @@ struct Watching {
     events: Channel<Value>,
     streamer: String,
     channel: u32,
-    state: StreamState,
+    /// The channel's state as last told since the join, if it changed (a channel nobody
+    /// watched has no picture size until its first viewer is in).
+    state: Arc<Mutex<Option<StreamState>>>,
 }
 
 /// The rewind cache, opened on first use.
@@ -142,10 +144,32 @@ impl WatchState {
 
     /// The rewind cache, opened on first use. None if it cannot be used: watching still
     /// works, live only.
-    fn cache(&self, app: &AppHandle) -> Option<Arc<Cache>> {
+    fn cache(&self) -> Option<Arc<Cache>> {
         let mut slot = self.cache.lock().unwrap();
-        let slot = slot.get_or_insert_with(|| open_cache(app));
+        let slot = slot.get_or_insert_with(open_cache);
         slot.cache.as_ref().ok().cloned()
+    }
+
+    /// Deletes what the rewind cache holds (cleaning up, `cleanup.rs`) and gives the
+    /// bytes that went. None while a channel is watched or joined: it is in use. The
+    /// cache is closed for it, and opened again by the next channel watched.
+    pub fn clear_rewind(&self) -> Option<u64> {
+        // Both held until the files are gone: no channel is joined meanwhile.
+        let subs = self.subs.lock().unwrap();
+        if !subs.live.is_empty() || !subs.pending.is_empty() {
+            return None;
+        }
+        let mut slot = self.cache.lock().unwrap();
+        let mut bytes = 0;
+        if let Some(open) = slot.take() {
+            drop(open.cache);
+            if let Some(dir) = open.temporary {
+                bytes += crate::cleanup::empty_cache(&dir).unwrap_or(0);
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+        // Another copy of the app may have the folder open: then it is that copy's.
+        Some(bytes + rewind_dir().and_then(|dir| crate::cleanup::empty_cache(&dir)).unwrap_or(0))
     }
 
     /// The cache and session a channel is recorded in, for clips; None: the focused one's.
@@ -164,16 +188,19 @@ impl WatchState {
     }
 }
 
-/// `%LOCALAPPDATA%\Anchor Watch\cache`, or `AW_DATA_DIR\cache`. A second Anchor
-/// Watch window (the folder is in use) and a missing app data folder get a temporary
-/// folder instead.
-fn open_cache(_app: &AppHandle) -> CacheSlot {
-    let limits = rewind_limits();
-    let own = match crate::dev_var("AW_DATA_DIR") {
+/// `%LOCALAPPDATA%\Anchor Watch\cache`, or `AW_DATA_DIR\cache`.
+fn rewind_dir() -> Option<PathBuf> {
+    match crate::dev_var("AW_DATA_DIR") {
         Some(dir) => Some(PathBuf::from(dir).join("cache")),
         None => crate::folders::local().ok().map(|d| d.join("cache")),
-    };
-    if let Some(dir) = own {
+    }
+}
+
+/// The rewind cache's folder ([`rewind_dir`]). A second Anchor Watch window (the folder
+/// is in use) and a missing app data folder get a temporary folder instead.
+fn open_cache() -> CacheSlot {
+    let limits = rewind_limits();
+    if let Some(dir) = rewind_dir() {
         match Cache::open(&dir, limits) {
             Ok(opened) => {
                 println!("rewind cache: {}", dir.display());
@@ -339,16 +366,18 @@ fn start_watching(
     let media = Arc::new(Mutex::new(media));
     let recording = if request.record {
         state
-            .cache(app)
+            .cache()
             .and_then(|cache| begin_recording(&cache, &request.streamer, &node))
     } else {
         None
     };
-    let playback = Arc::new(new_playback(recording, &media, crate::direct::Direct::new(app, sub)));
+    let direct = crate::direct::Direct::new(app, sub);
+    let playback = Arc::new(new_playback(recording, &media, direct.clone()));
     let outlet = Outlet {
         media,
         playback: Arc::new(Mutex::new(playback.clone())),
     };
+    let latest: Arc<Mutex<Option<StreamState>>> = Arc::default();
     let watch = node
         .watch(
             WatchRequest {
@@ -356,7 +385,7 @@ fn start_watching(
                 channel: request.channel,
                 dedicated: request.dedicated,
             },
-            event_sink(outlet.clone(), events.clone()),
+            event_sink(outlet.clone(), events.clone(), latest.clone()),
         )
         .map_err(|e| match e {
             SignalError::Refused(r) => r.message,
@@ -364,6 +393,7 @@ fn start_watching(
             SignalError::Protocol(e) => format!("Something went wrong while connecting: {e}."),
         })?;
     playback.set_keyframe_requester(watch.keyframe_requester());
+    direct.set_keyframe_requester(watch.keyframe_requester());
     let joined = watch.joined().clone();
     if let Some((cache, id)) = playback.recording() {
         describe_recording(&cache, id, &joined.state);
@@ -403,7 +433,7 @@ fn start_watching(
                 events,
                 streamer: request.streamer,
                 channel: request.channel,
-                state: joined.state,
+                state: latest,
             },
         );
     }
@@ -461,7 +491,11 @@ fn describe_recording(cache: &Cache, id: i64, state: &StreamState) {
 }
 
 /// A channel's events: media to its playback, the rest to the page.
-fn event_sink(outlet: Outlet, events: Channel<Value>) -> impl FnMut(WatchEvent) + Send + 'static {
+fn event_sink(
+    outlet: Outlet,
+    events: Channel<Value>,
+    latest: Arc<Mutex<Option<StreamState>>>,
+) -> impl FnMut(WatchEvent) + Send + 'static {
     move |event| match event {
         WatchEvent::Video {
             data,
@@ -492,6 +526,7 @@ fn event_sink(outlet: Outlet, events: Channel<Value>) -> impl FnMut(WatchEvent) 
             let _ = events.send(json!({ "type": "connected" }));
         }
         WatchEvent::State(state) => {
+            *latest.lock().unwrap() = Some(state.clone());
             let _ = events.send(json!({ "type": "state", "state": state }));
         }
         WatchEvent::Reconnecting { attempt, retry_in } => {
@@ -614,7 +649,7 @@ pub fn watched(state: State<'_, WatchState>, sub: u64) -> Option<WatchedView> {
         sub,
         streamer: w.streamer.clone(),
         channel: w.channel,
-        state: w.state.clone(),
+        state: w.state.lock().unwrap().clone().unwrap_or_else(|| w.watch.joined().state.clone()),
         same_machine: w.watch.joined().same_machine,
     })
 }

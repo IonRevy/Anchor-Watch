@@ -1,5 +1,5 @@
 //! The Studio: the host's channels. Every source is one (a monitor, an app's window, a
-//! camera, an external source such as a GoPro or OBS on another PC), numbered in the
+//! camera, an external source such as a GoPro or a streaming program on another PC), numbered in the
 //! order added and named after its source.
 //!
 //! A channel's picture is captured and encoded only while it is wanted: someone gets it
@@ -353,7 +353,10 @@ fn tick(shared: &Arc<HostShared>) {
                     stopping.extend(slot.run.take());
                 }
             }
-            let watched = live && slot.config.available && viewers.iter().any(|v| v.channel == id);
+            // A viewer whose connection dropped keeps their seat for two minutes, and is not
+            // watching meanwhile: the channel stops after [`LINGER`] and starts again when
+            // they are back, instead of encoding for no one.
+            let watched = live && slot.config.available && viewers.iter().any(|v| v.channel == id && !v.reconnecting);
             let wanted =
                 watched || preview == Some(id) || output == Some(id) || looked.contains(&id);
             if wanted {
@@ -598,6 +601,13 @@ fn start_pipeline(
         }
         VideoEvent::Ended { error } => {
             ended.store(true, Ordering::Relaxed);
+            if error.is_some() {
+                crate::notice::fail(if own_preview {
+                    "The Studio's picture stopped: the encoder failed."
+                } else {
+                    "A share stopped: its capture or encoder failed."
+                });
+            }
             sink.send_ui(json!({ "type": "videoEnded", "channel": id, "error": error }));
             false
         }

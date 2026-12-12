@@ -64,7 +64,7 @@ impl FlvReader {
         }
     }
 
-    /// Enhanced RTMP (OBS 29.1+ for HEVC and AV1, some senders for AVC too).
+    /// Enhanced RTMP (senders use it for HEVC and AV1, some for AVC too).
     fn enhanced_video(
         &mut self,
         ms: u32,
@@ -248,7 +248,7 @@ fn composition(b: &[u8]) -> i32 {
 mod tests {
     use super::*;
 
-    /// A sequence header as OBS sends it, with 4-byte lengths.
+    /// A sequence header as senders write it, with 4-byte lengths.
     fn sequence_header(sps: &[u8], pps: &[u8]) -> Vec<u8> {
         crate::rtmp::avc_sequence_header(sps, pps)
     }

@@ -12,7 +12,6 @@
 
 pub mod automation;
 
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -85,21 +84,36 @@ fn link_log(linker: &mut Linker<Host>) -> Result<()> {
 }
 
 /// A suppressor module, compiled.
+/// Where a compiled module is kept between runs: see [`AudioModule::load`] for what the
+/// one who keeps it must make sure of.
+pub struct Kept<'a> {
+    /// What was kept, if anything, exactly as `write` got it.
+    pub read: &'a dyn Fn() -> Option<Vec<u8>>,
+    pub write: &'a dyn Fn(&[u8]),
+}
+
 #[derive(Clone)]
 pub struct AudioModule {
     module: Module,
 }
 
 impl AudioModule {
-    /// Compiles `bytes`, or reads what was compiled before from `cache` (written there
-    /// after compiling). The module must import nothing but `aw.log` and export the
-    /// suppressor functions.
-    pub fn load(bytes: &[u8], cache: Option<&Path>) -> Result<AudioModule> {
+    /// Compiles `bytes`, or takes what was compiled before from `kept` (given to it after
+    /// compiling). The module must import nothing but `aw.log` and export the suppressor
+    /// functions.
+    ///
+    /// # Safety of what is kept
+    ///
+    /// A compiled module is machine code: what `kept.read` gives is run as it is. The
+    /// caller must give back only bytes `kept.write` was handed, unchanged, and must be
+    /// able to tell (a keyed check, not a plain file that anything could have written).
+    pub fn load(bytes: &[u8], kept: Option<&Kept>) -> Result<AudioModule> {
         let engine = engine();
-        // SAFETY: the file is one this function wrote with the same engine; wasmtime
-        // checks that it was made by the same version with the same settings, and one
-        // that was not is compiled again and written over.
-        let kept = cache.filter(|c| c.is_file()).and_then(|c| unsafe { Module::deserialize_file(engine, c) }.ok());
+        // SAFETY: the bytes are ones this function handed to `kept.write`, by the
+        // caller's promise; wasmtime checks that they were made by the same version with
+        // the same settings, and ones that were not are compiled again and written over.
+        let cache = kept;
+        let kept = cache.and_then(|c| (c.read)()).and_then(|b| unsafe { Module::deserialize(engine, b) }.ok());
         let fresh = kept.is_none();
         let module = match kept {
             Some(m) => m,
@@ -109,10 +123,7 @@ impl AudioModule {
             && fresh
             && let Ok(compiled) = module.serialize()
         {
-            if let Some(dir) = c.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(c, compiled);
+            (c.write)(&compiled);
         }
         for import in module.imports() {
             if (import.module(), import.name()) != ("aw", "log") {
@@ -255,10 +266,13 @@ mod tests {
         };
         let cache = std::env::temp_dir().join(format!("aw-wasm-test-{}.cwasm", std::process::id()));
         let _ = std::fs::remove_file(&cache);
-        let module = AudioModule::load(&bytes, Some(&cache)).unwrap();
+        let read = || std::fs::read(&cache).ok();
+        let write = |b: &[u8]| std::fs::write(&cache, b).unwrap();
+        let kept = Kept { read: &read, write: &write };
+        let module = AudioModule::load(&bytes, Some(&kept)).unwrap();
         assert!(cache.is_file(), "the compiled module is kept");
         // Read back from the cache, as the next start would.
-        let module_again = AudioModule::load(&bytes, Some(&cache)).unwrap();
+        let module_again = AudioModule::load(&bytes, Some(&kept)).unwrap();
         let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let kept = lines.clone();
         let mut filter = module.filter(2, 480, &[100.0, 0.0], &[], Arc::new(move |l| kept.lock().unwrap().push(l.to_string()))).unwrap();

@@ -37,7 +37,7 @@
   function open(e: MouseEvent, url: string) {
     e.preventDefault();
     if (!isTauri()) return void window.open(url, '_blank', 'noopener');
-    invoke('open_chat_link', { url }).catch((err) => app.say(String(err)));
+    invoke('open_chat_link', { url }).catch((err) => app.fail(String(err)));
   }
 </script>
 

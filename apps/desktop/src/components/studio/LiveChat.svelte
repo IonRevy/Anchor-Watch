@@ -4,6 +4,10 @@
    * and follows as lines among the messages, and a box to answer as the signed-in
    * account. The back end reads and sends (services.rs); this only shows.
    *
+   * The services signed in to are named at the top. All are on at first; clicking one
+   * filters it out: its lines are hidden and the box no longer sends to it, until it is
+   * clicked again. The box sends to every service that is on.
+   *
    * Messages fill from the bottom, just above the box. The panel follows new ones
    * unless the user has scrolled up to read; then a "New messages" button takes them
    * back down.
@@ -27,13 +31,25 @@
   let following = $state(true);
   let unseen = $state(false);
   let draft = $state('');
-  let to = $state<ServiceId | null>(null);
+  /** The services filtered out: not shown, not sent to. */
+  let off = $state<ServiceId[]>([]);
   let sending = $state(false);
   let n = 0;
 
   const signedIn = $derived(services.signedIn);
-  /** Where the box sends: the one picked, while it is still signed in; else the first. */
-  const target = $derived(to && signedIn.includes(to) ? to : (signedIn[0] ?? null));
+  /** Where the box sends: every service signed in that is not filtered out. */
+  const targets = $derived(signedIn.filter((id) => !off.includes(id)));
+  const shown = $derived(off.length ? lines.filter((l) => !off.includes(l.service)) : lines);
+  /** "Twitch", "Twitch and YouTube", "Twitch, YouTube and Kick". */
+  const targetNames = $derived.by(() => {
+    const names = targets.map((id) => SERVICE_NAME[id]);
+    return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : (names[0] ?? '');
+  });
+
+  function toggle(id: ServiceId) {
+    off = off.includes(id) ? off.filter((x) => x !== id) : [...off, id];
+    if (following) void tick().then(toBottom);
+  }
 
   let stop: (() => void) | undefined;
   onMount(() => {
@@ -51,7 +67,7 @@
     const line = { ...e, key };
     lines = lines.length >= KEEP ? [...lines.slice(lines.length - KEEP + 1), line] : [...lines, line];
     if (following) void tick().then(toBottom);
-    else unseen = true;
+    else if (!off.includes(e.service)) unseen = true;
   }
 
   function toBottom() {
@@ -94,17 +110,23 @@
 
   async function send() {
     const text = draft.trim();
-    if (!text || !target || sending) return;
+    if (!text || !targets.length || sending) return;
     sending = true;
-    try {
-      await services.send(target, text);
+    // Each service on its own: one that fails does not hold back the others.
+    let sent = 0;
+    for (const id of targets) {
+      try {
+        await services.send(id, text);
+        sent++;
+      } catch (e) {
+        app.fail(`${SERVICE_NAME[id]}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    if (sent) {
       draft = '';
       toBottom();
-    } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
-    } finally {
-      sending = false;
     }
+    sending = false;
   }
 
   function keydown(e: KeyboardEvent) {
@@ -122,9 +144,10 @@
       {#each signedIn as id (id)}
         {@const s = services.of(id)}
         {#if s}
-          <span class="chip" title={title(s)} aria-label={title(s)}>
+          {@const out = off.includes(id)}
+          <button class="chip" class:off={out} aria-pressed={!out} aria-label={out ? `${SERVICE_NAME[id]}: filtered out. Show it again` : `${title(s)}. Filter it out`} onclick={() => toggle(id)}>
             <span class="dot {s.state}"></span>{SERVICE_NAME[id]}
-          </span>
+          </button>
         {/if}
       {/each}
     </div>
@@ -138,10 +161,10 @@
   {:else}
     <div class="list" bind:this={list} onscroll={scrolled} role="log" aria-live="polite">
       <div class="fill"></div>
-      {#if !lines.length}
-        <p class="waiting muted">Waiting for chat messages…</p>
+      {#if !shown.length}
+        <p class="waiting muted">{lines.length ? 'Every message here is filtered out.' : 'Waiting for chat messages…'}</p>
       {/if}
-      {#each lines as m (m.key)}
+      {#each shown as m (m.key)}
         {@const e = m.event}
         <p class="msg" class:notice={e.kind !== 'chat'} class:own={m.own}>
           <span class="mark" style:background={MARK[m.service].bg} style:color={MARK[m.service].fg} aria-label={SERVICE_NAME[m.service]}>{MARK[m.service].letter}</span>
@@ -151,7 +174,7 @@
             {/each}
             <span class="author" style:color={e.author.color ?? 'var(--c-iris)'}>{e.author.name}</span>
             <span class="text"
-              >{#each e.fragments as f, i (i)}{#if f.kind === 'emote'}{#await services.image(f.image.url)}{f.name}{:then src}<img class="emote" {src} alt={f.name} title={f.name} />{:catch}{f.name}{/await}{:else}{f.text}{/if}{/each}</span
+              >{#each e.fragments as f, i (i)}{#if f.kind === 'emote'}{#await services.image(f.image.url)}{f.name}{:then src}<img class="emote" {src} alt={f.name} />{:catch}{f.name}{/await}{:else}{f.text}{/if}{/each}</span
             >
           {:else}
             <span class="text">{notice(e)}</span>
@@ -163,16 +186,11 @@
     {#if unseen}
       <button class="btn more" onclick={toBottom}>New messages</button>
     {/if}
-    {#if target}
-    <div class="bar">
-      {#if signedIn.length > 1}
-        <select class="field to" aria-label="Send to" value={target} onchange={(e) => (to = (e.currentTarget as HTMLSelectElement).value as ServiceId)}>
-          {#each signedIn as id (id)}<option value={id}>{SERVICE_NAME[id]}</option>{/each}
-        </select>
-      {/if}
-      <input class="field grow" maxlength="500" placeholder={target ? `Message ${SERVICE_NAME[target]} chat` : ''} aria-label="Chat message" bind:value={draft} onkeydown={keydown} />
-      <button class="btn icon" aria-label="Send" disabled={!draft.trim() || sending} onclick={send}><Icon name="send" size={18} /></button>
-    </div>
+    {#if signedIn.length}
+      <div class="bar">
+        <input class="field grow" maxlength="500" disabled={!targets.length} placeholder={targets.length ? `Message ${targetNames} chat` : 'Every service is filtered out'} aria-label="Chat message" bind:value={draft} onkeydown={keydown} />
+        <button class="btn send" aria-label={targets.length ? `Send to ${targetNames}` : 'Send'} disabled={!draft.trim() || !targets.length || sending} onclick={send}><Icon name="send" size={18} /></button>
+      </div>
     {/if}
   {/if}
 </section>
@@ -193,33 +211,44 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px 12px;
-    padding: 14px 18px 10px;
+    gap: var(--gap) var(--step);
+    padding: calc(2 * var(--step)) calc(2 * var(--step)) var(--step);
     border-bottom: var(--border-w) solid var(--border);
   }
   h2 {
     flex: 1;
     margin: 0;
     font-size: var(--fs-lg);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     white-space: nowrap;
   }
   .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .chip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px 9px;
+    gap: var(--btn-gap);
+    padding: var(--gap-xs) var(--step);
     border: var(--border-w) solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--c-overlay);
     color: var(--c-subtle);
-    font-size: 12px;
+    font-size: var(--fs-xs);
     line-height: 18px;
+  }
+  .chip:hover {
+    background: var(--c-hl-med);
+  }
+  /* Filtered out: no color left in it, the dot's included. */
+  .chip.off {
+    background: none;
+    color: var(--c-muted);
+  }
+  .chip.off .dot {
+    background: var(--c-muted);
   }
   .dot {
     width: 8px;
@@ -243,7 +272,7 @@
     flex-direction: column;
     min-height: 0;
     overflow-y: auto;
-    padding: 10px 14px 10px;
+    padding: var(--step) calc(2 * var(--step)) var(--step);
   }
   /* Takes the room the messages leave, so the first ones sit at the bottom. */
   .fill {
@@ -251,7 +280,7 @@
   }
   .msg {
     margin: 0;
-    padding: 4px 6px;
+    padding: var(--gap-sm) var(--btn-gap);
     border-radius: var(--r-sm);
     overflow-wrap: anywhere;
   }
@@ -261,7 +290,7 @@
   .msg.notice {
     background: var(--c-overlay);
     color: var(--c-subtle);
-    margin: 2px 0;
+    margin: var(--gap-xs) 0;
   }
   .msg.own .author {
     text-decoration: underline;
@@ -273,17 +302,17 @@
     justify-content: center;
     width: 16px;
     height: 16px;
-    margin-right: 6px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 700;
+    margin-right: var(--btn-gap);
+    border-radius: var(--r-xs);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-bold);
     line-height: 1;
     vertical-align: -2px;
   }
   .badge {
     width: 16px;
     height: 16px;
-    margin-right: 4px;
+    margin-right: var(--gap-sm);
     vertical-align: -3px;
   }
   .emote {
@@ -292,8 +321,8 @@
     vertical-align: middle;
   }
   .author {
-    margin-right: 6px;
-    font-weight: 600;
+    margin-right: var(--btn-gap);
+    font-weight: var(--fw-bold);
   }
   .text {
     color: var(--c-text);
@@ -304,7 +333,7 @@
     color: var(--c-text);
   }
   .waiting {
-    margin: 8px 6px;
+    margin: var(--gap) var(--btn-gap);
   }
   .empty {
     display: flex;
@@ -312,8 +341,8 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 14px;
-    padding: 24px;
+    gap: calc(2 * var(--step));
+    padding: calc(3 * var(--step));
     text-align: center;
     color: var(--c-subtle);
   }
@@ -322,17 +351,19 @@
   }
   .bar {
     display: flex;
-    gap: 6px;
-    padding: 10px 12px 12px;
+    gap: var(--btn-gap);
+    padding: var(--step) var(--step) var(--step);
     border-top: var(--border-w) solid var(--border);
   }
   .bar .grow {
     flex: 1;
     min-width: 0;
   }
-  .bar .to {
-    width: auto;
+  /* A square, as tall as the field beside it. */
+  .bar .send {
     flex: none;
+    width: var(--ctl-h);
+    padding: 0;
   }
   .more {
     position: absolute;
@@ -344,7 +375,7 @@
     background: var(--c-iris);
     color: var(--c-base);
     font-size: var(--fs-sm);
-    box-shadow: 0 4px 14px rgb(0 0 0 / 35%);
+    box-shadow: var(--shadow);
   }
   .btn.more:hover:not(:disabled) {
     background: var(--c-rose);

@@ -85,7 +85,8 @@ function tick() {
     const scope: Scope = { state: s.state, settings: { ...shares.settingsOf(part), ...own.values }, grants: s.widgetGrants, place: 'studio', told: s.stamps };
     const wide = Math.min(MOST.width, Math.round(widthOnCanvas(part, f.ratio)));
     let scale = wide > 0 ? Math.max(0.25, wide / own.width) : FIRST_SCALE;
-    const settings = JSON.stringify([scope.settings, own.width, own.background, own.border, scale]);
+    // The app's colors are part of it: a pattern behind the app sets them on the app's box.
+    const settings = JSON.stringify([scope.settings, own.width, own.background, own.border, scale, document.getElementById('app')?.getAttribute('style') ?? '']);
     const now = Date.now();
     // Timelines: where each was told, to move on from.
     let moving = false;

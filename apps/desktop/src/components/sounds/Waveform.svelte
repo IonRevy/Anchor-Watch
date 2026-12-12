@@ -211,13 +211,13 @@
     width: 10px;
     height: 18px;
     margin-top: -9px;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
     background: var(--c-iris);
   }
 
   .handle:focus-visible {
-    outline: 2px solid var(--c-foam);
+    outline: var(--border-w-2) solid var(--c-foam);
     outline-offset: 0;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
   }
 </style>

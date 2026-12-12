@@ -125,7 +125,6 @@ impl Program {
     pub fn start(program: &Path, folder: &Path, adapter: &str, settings: &BTreeMap<String, f32>, log: impl Fn(&str) + Send + 'static) -> Result<Program> {
         let mut command = Command::new(program);
         command.current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -217,7 +216,6 @@ impl Program {
     }
 
     /// A handle of this process's, copied into the program's.
-    #[cfg(windows)]
     fn lend(&self, handle: u64) -> Result<u64> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
@@ -229,10 +227,6 @@ impl Program {
         Ok(theirs.0 as usize as u64)
     }
 
-    #[cfg(not(windows))]
-    fn lend(&self, _handle: u64) -> Result<u64> {
-        bail!("lending pictures to a decoder program is built for Windows only so far")
-    }
 }
 
 /// Told to finish, then ended if it does not.

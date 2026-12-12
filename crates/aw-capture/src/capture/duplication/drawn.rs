@@ -601,14 +601,22 @@ impl Painter {
         {
             return;
         }
-        let cursor = info.hCursor.0 as isize;
+        self.pointer_at(target, origin, info.hCursor, info.ptScreenPos);
+    }
+
+    /// Draws pointer `pointer`, pointing at `at` on the desktop, onto `target`, whose top
+    /// left corner is at `origin`. Call with the lock held.
+    pub(crate) fn pointer_at(&mut self, target: &ID3D11RenderTargetView, origin: (i32, i32), pointer: HCURSOR, at: POINT) {
+        let cursor = pointer.0 as isize;
         if self.shape.as_ref().is_none_or(|s| s.cursor != cursor) {
             if self.failed == cursor {
                 return;
             }
-            match shape(&self.device, info.hCursor) {
+            match shape(&self.device, pointer) {
                 Ok(shape) => self.shape = Some(shape),
-                Err(_) => {
+                Err(e) => {
+                    // Said once for each pointer: it is left out of the picture.
+                    eprintln!("capture: this mouse pointer's shape could not be read, so it is not drawn: {e:#}");
                     self.failed = cursor;
                     return;
                 }
@@ -616,8 +624,8 @@ impl Painter {
         }
         let Some(shape) = &self.shape else { return };
         let place = (
-            info.ptScreenPos.x - shape.hot.0 - origin.0,
-            info.ptScreenPos.y - shape.hot.1 - origin.1,
+            at.x - shape.hot.0 - origin.0,
+            at.y - shape.hot.1 - origin.1,
             shape.size.0,
             shape.size.1,
         );

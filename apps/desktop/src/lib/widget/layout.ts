@@ -27,6 +27,8 @@ export interface Element {
   source?: string;
   shape?: 'square' | 'wide';
   round?: 'none' | 'small' | 'middle' | 'full';
+  /** A picture as tall as the row it is in. */
+  tall?: boolean;
   glyph?: string;
   look?: 'button' | 'glyph';
   action?: string;
@@ -58,6 +60,8 @@ export interface Head {
   empty?: string;
   /** A row of the layout's elements drawn in the tab, after the text. */
   tab?: string;
+  /** An element drawn under the title and note, beside the picture, which is then as tall as both. */
+  beside?: string;
   /** A row of the layout's controls drawn on the top line of the whole widget, before the button that makes it smaller. The app's own widgets only. */
   tools?: string;
   /** A binding: a bubble in the icon's place, left of the title, lit and blinking while it holds and unlit while not ("live"). The app's own widgets only. */

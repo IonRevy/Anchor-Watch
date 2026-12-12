@@ -252,7 +252,7 @@ export interface SavedClip {
 export async function saveClip(request: ClipRequest): Promise<SavedClip> {
   if (!isTauri()) {
     await new Promise((r) => setTimeout(r, 600));
-    return { id: null, path: `C:\\Users\\Chris\\Videos\\Anchor Clips\\${request.name}.mp4`, fileName: `${request.name}.mp4` };
+    return { id: null, path: `C:\\Users\\Sam\\Videos\\Anchor Clips\\${request.name}.mp4`, fileName: `${request.name}.mp4` };
   }
   return invoke<SavedClip>('save_clip', { request });
 }
@@ -425,9 +425,9 @@ const channelOf = (id: number, name: string, kind: ChannelKind, streamer: string
   dedicated: 0,
 });
 
-const chris = card(MOCK_CHRIS, 'Eric', 'H3T9PL', '192.168.1.20:47800');
-const ana = card(MOCK_ANA, 'Ron', 'M4R7QX', '192.168.1.24:47800');
-const kai = card(MOCK_KAI, 'Nate', 'W2D8FN', '192.168.1.40:47800');
+const chris = card(MOCK_CHRIS, 'Ana', 'H3T9PL', '192.168.1.20:47800');
+const ana = card(MOCK_ANA, 'Ben', 'M4R7QX', '192.168.1.24:47800');
+const kai = card(MOCK_KAI, 'Mira', 'W2D8FN', '192.168.1.40:47800');
 
 const mock = {
   members: [
@@ -437,8 +437,8 @@ const mock = {
       rttMs: 3.1,
       route: chris.addresses[0],
       status: status(chris, [
-        channelOf(1, 'Monitor 1', 'display', 'Eric', ['Desktop', 'Microphone'], 4),
-        channelOf(2, 'HERO13 Black', 'external', 'Eric', ['Desktop', 'Microphone', 'HERO13 Black sound'], 2),
+        channelOf(1, 'Monitor 1', 'display', 'Ana', ['Desktop', 'Microphone'], 4),
+        channelOf(2, 'Action camera', 'external', 'Ana', ['Desktop', 'Microphone', 'Action camera sound'], 2),
       ]),
     },
     {
@@ -446,11 +446,11 @@ const mock = {
       online: true,
       rttMs: 5.4,
       route: ana.addresses[0],
-      status: status(ana, [channelOf(1, 'Fortnite', 'window', 'Ron', ['Desktop', 'Microphone'], 0), channelOf(2, 'Webcam', 'camera', 'Ron', ['Microphone'], 3)], [
+      status: status(ana, [channelOf(1, 'Sky Racers', 'window', 'Ben', ['Desktop', 'Microphone'], 5), channelOf(2, 'Webcam', 'camera', 'Ben', ['Microphone'], 3)], [
         { streamer: MOCK_CHRIS, channel: 2, parent: MOCK_CHRIS, latencyMs: 21, children: 0, free: 2 },
       ]),
     },
-    { card: kai, online: true, rttMs: 7.9, route: kai.addresses[0], status: status(kai, [channelOf(1, 'Face cam', 'camera', 'Nate', ['Microphone'], 1)]) },
+    { card: kai, online: true, rttMs: 7.9, route: kai.addresses[0], status: status(kai, [channelOf(1, 'Face cam', 'camera', 'Mira', ['Microphone'], 1)]) },
   ] as MemberView[],
   watching: new Set<number>(),
   focused: null as number | null,
@@ -527,17 +527,35 @@ function mockControl(sub: number, control: PlaybackControl): PlaybackView {
 
 /** A made-up picture for a channel: a few shapes in its own colors, and its name. */
 async function mockThumbnail(member: string, channel: number): Promise<Blob> {
-  const name = mock.members.find((m) => m.card.id === member)?.status?.channels.find((c) => c.id === channel)?.name ?? 'Channel';
+  const kind = mock.members.find((m) => m.card.id === member)?.status?.channels.find((c) => c.id === channel)?.kind ?? 'display';
   const hue = (member.charCodeAt(0) * 37 + channel * 71) % 360;
+  // A desktop with two windows, a game, or someone in front of a camera.
+  const scene =
+    kind === 'display'
+      ? `<rect width="1280" height="720" fill="url(#g)"/>
+  <rect x="70" y="60" width="700" height="460" rx="14" fill="#f3f1f7"/><rect x="70" y="60" width="700" height="44" rx="14" fill="#d9d5e4"/>
+  <rect x="100" y="134" width="300" height="20" rx="6" fill="#b9b3cc"/><rect x="100" y="174" width="560" height="14" rx="6" fill="#d3cfe0"/><rect x="100" y="204" width="500" height="14" rx="6" fill="#d3cfe0"/><rect x="100" y="234" width="540" height="14" rx="6" fill="#d3cfe0"/>
+  <rect x="100" y="280" width="260" height="190" rx="10" fill="hsl(${hue} 45% 70%)"/><rect x="390" y="280" width="340" height="14" rx="6" fill="#d3cfe0"/><rect x="390" y="310" width="300" height="14" rx="6" fill="#d3cfe0"/><rect x="390" y="340" width="320" height="14" rx="6" fill="#d3cfe0"/>
+  <rect x="640" y="250" width="560" height="360" rx="14" fill="#1d1b2a"/><rect x="640" y="250" width="560" height="44" rx="14" fill="#2b2840"/>
+  <rect x="670" y="320" width="240" height="14" rx="6" fill="#8bd5ca"/><rect x="670" y="350" width="420" height="14" rx="6" fill="#6e6a86"/><rect x="700" y="380" width="360" height="14" rx="6" fill="#c4a7e7"/><rect x="700" y="410" width="300" height="14" rx="6" fill="#6e6a86"/><rect x="670" y="440" width="380" height="14" rx="6" fill="#f6c177"/><rect x="670" y="470" width="200" height="14" rx="6" fill="#6e6a86"/>
+  <rect y="664" width="1280" height="56" fill="#14121f" fill-opacity="0.85"/><rect x="24" y="678" width="28" height="28" rx="6" fill="#c4a7e7"/><rect x="72" y="678" width="28" height="28" rx="6" fill="#8bd5ca"/><rect x="120" y="678" width="28" height="28" rx="6" fill="#f6c177"/>`
+      : kind === 'window'
+        ? `<rect width="1280" height="720" fill="#8fd0e8"/><rect width="1280" height="330" fill="url(#sky)"/>
+  <path d="M0 400 Q200 280 420 370 T860 350 T1280 380 V720 H0Z" fill="#3f7f5a"/><path d="M0 450 Q300 380 640 430 T1280 420 V720 H0Z" fill="#2f6247"/>
+  <path d="M560 430 H720 L1380 720 H-100Z" fill="#34363f"/>
+  <rect x="634" y="440" width="10" height="16" fill="#f2f2f2"/><rect x="630" y="480" width="18" height="34" fill="#f2f2f2"/><rect x="624" y="550" width="30" height="60" fill="#f2f2f2"/><rect x="616" y="650" width="46" height="70" fill="#f2f2f2"/>
+  <g fill="#e0566f"><rect x="300" y="520" width="240" height="80" rx="22"/><rect x="350" y="474" width="130" height="60" rx="18"/></g><circle cx="354" cy="604" r="26" fill="#15161a"/><circle cx="486" cy="604" r="26" fill="#15161a"/>
+  <g fill="#f0c24b"><rect x="770" y="480" width="180" height="60" rx="16"/><rect x="806" y="446" width="100" height="44" rx="14"/></g><circle cx="810" cy="542" r="20" fill="#15161a"/><circle cx="910" cy="542" r="20" fill="#15161a"/>`
+        : `<rect width="1280" height="720" fill="url(#g)"/>
+  <rect x="80" y="90" width="260" height="190" rx="10" fill="hsl(${hue} 30% 85% / 0.25)"/><rect x="940" y="60" width="240" height="330" rx="10" fill="hsl(${hue} 30% 85% / 0.18)"/>
+  <rect x="0" y="560" width="1280" height="160" fill="hsl(${hue} 30% 14%)"/>
+  <circle cx="640" cy="300" r="120" fill="hsl(${(hue + 30) % 360} 45% 78%)"/>
+  <path d="M380 720 Q390 470 640 460 Q890 470 900 720Z" fill="hsl(${(hue + 180) % 360} 40% 55%)"/>`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
   <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
     <stop offset="0" stop-color="hsl(${hue} 55% 42%)"/><stop offset="1" stop-color="hsl(${(hue + 60) % 360} 50% 18%)"/>
-  </linearGradient></defs>
-  <rect width="1280" height="720" fill="url(#g)"/>
-  <rect x="80" y="80" width="520" height="330" rx="16" fill="hsl(${hue} 30% 90% / 0.2)"/>
-  <rect x="660" y="80" width="540" height="160" rx="16" fill="hsl(${hue} 30% 90% / 0.14)"/>
-  <circle cx="930" cy="470" r="150" fill="hsl(${(hue + 180) % 360} 60% 60% / 0.35)"/>
-  <text x="80" y="640" font-family="Segoe UI, sans-serif" font-size="72" font-weight="600" fill="white" fill-opacity="0.85">${name}</text>
+  </linearGradient><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f3b73"/><stop offset="1" stop-color="#8fd0e8"/></linearGradient></defs>
+  ${scene}
 </svg>`;
   await new Promise((r) => setTimeout(r, 150));
   return new Blob([svg], { type: 'image/svg+xml' });

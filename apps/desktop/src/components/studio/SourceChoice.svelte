@@ -110,8 +110,8 @@
   header {
     display: flex;
     align-items: center;
-    min-height: 36px;
-    padding: var(--pad-1) var(--pad-1) 6px var(--pad-2);
+    min-height: var(--ctl-h);
+    padding: var(--pad-1) var(--pad-1) var(--btn-gap) var(--pad-2);
     color: var(--c-subtle);
   }
   .body {
@@ -120,7 +120,7 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
     padding: 0 var(--pad-2) var(--pad-2);
   }
   .body p {
@@ -136,8 +136,8 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 6px;
+    gap: var(--gap-sm);
+    padding: var(--btn-gap);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -149,7 +149,7 @@
     color: var(--c-text);
   }
   .tile:disabled {
-    opacity: 0.5;
+    opacity: var(--dim);
   }
   .tile.picked {
     border-color: var(--c-iris);
@@ -161,7 +161,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
     background: var(--c-base);
     color: var(--c-muted);
     overflow: hidden;

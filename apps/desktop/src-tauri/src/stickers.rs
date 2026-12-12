@@ -18,7 +18,7 @@ const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const SMALL: &str = ".64.webp";
 const FULL: &str = ".webp";
 
-fn dir(_app: &AppHandle) -> Result<PathBuf, String> {
+fn dir() -> Result<PathBuf, String> {
     let base = match crate::dev_var("AW_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
         None => crate::folders::data().map_err(|e| format!("Stickers have no folder: {e}"))?,
@@ -75,10 +75,6 @@ fn free_name(dir: &Path, name: &str) -> String {
         .expect("some number is free")
 }
 
-fn is_webp(bytes: &[u8]) -> bool {
-    bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
-}
-
 /// The file of sticker `name`, which must be one of the stickers here.
 fn file(dir: &Path, name: &str, small: bool) -> Result<PathBuf, String> {
     if name.is_empty() || name != clean_name(name) {
@@ -94,8 +90,8 @@ fn file(dir: &Path, name: &str, small: bool) -> Result<PathBuf, String> {
 
 /// The stickers' names, newest first.
 #[tauri::command(async)]
-pub fn stickers(app: AppHandle) -> Result<Vec<String>, String> {
-    let dir = dir(&app)?;
+pub fn stickers() -> Result<Vec<String>, String> {
+    let dir = dir()?;
     let mut found: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(&dir)
         .map_err(|e| format!("Could not read the stickers folder: {e}"))?
         .flatten()
@@ -136,10 +132,10 @@ pub async fn add_sticker(app: AppHandle, request: Request<'_>) -> Result<String,
         return Err("The sticker did not arrive whole.".into());
     }
     let (full, small) = rest.split_at(full_len);
-    if !is_webp(full) || !is_webp(small) || full.len() > MAX_FILE_BYTES {
+    if !aw_sound::is_webp(full) || !aw_sound::is_webp(small) || full.len() > MAX_FILE_BYTES {
         return Err("The sticker is not a WebP picture.".into());
     }
-    let dir = dir(&app)?;
+    let dir = dir()?;
     let name = free_name(&dir, &clean_name(&asked));
     let write = |suffix: &str, bytes: &[u8]| {
         std::fs::write(dir.join(format!("{name}{suffix}")), bytes)
@@ -152,14 +148,14 @@ pub async fn add_sticker(app: AppHandle, request: Request<'_>) -> Result<String,
 }
 
 /// A sticker's 64 px picture, for a sound button to carry as its icon.
-pub fn small(app: &AppHandle, name: &str) -> Option<Vec<u8>> {
-    std::fs::read(file(&dir(app).ok()?, name, true).ok()?).ok()
+pub fn small(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(file(&dir().ok()?, name, true).ok()?).ok()
 }
 
 /// A sticker's picture: the full one, or the 64 px one for icons.
 #[tauri::command(async)]
-pub fn sticker(app: AppHandle, name: String, small: bool) -> Result<Response, String> {
-    let path = file(&dir(&app)?, &name, small)?;
+pub fn sticker(name: String, small: bool) -> Result<Response, String> {
+    let path = file(&dir()?, &name, small)?;
     std::fs::read(&path)
         .map(Response::new)
         .map_err(|e| format!("Could not read the sticker {name}: {e}"))
@@ -167,13 +163,13 @@ pub fn sticker(app: AppHandle, name: String, small: bool) -> Result<Response, St
 
 /// Where a sticker's full picture is, to send it in a chat as a file. The page asks by
 /// name (`send_message`), so it never names a file on disk.
-pub fn path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-    file(&dir(app)?, name, false)
+pub fn path(name: &str) -> Result<PathBuf, String> {
+    file(&dir()?, name, false)
 }
 
 #[tauri::command(async)]
 pub fn delete_sticker(app: AppHandle, name: String) -> Result<(), String> {
-    let dir = dir(&app)?;
+    let dir = dir()?;
     let full = file(&dir, &name, false)?;
     std::fs::remove_file(&full).map_err(|e| format!("Could not delete {name}: {e}"))?;
     let _ = std::fs::remove_file(dir.join(format!("{name}{SMALL}")));

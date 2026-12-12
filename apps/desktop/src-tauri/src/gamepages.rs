@@ -81,12 +81,49 @@ fn refused(status: StatusCode) -> Response<Vec<u8>> {
     Response::builder().status(status).header(header::CONTENT_TYPE, "text/plain").body(Vec::new()).expect("a plain answer")
 }
 
+// ---- The pattern box ----
+//
+// Where a pattern file of the user's runs (Settings, System, Theme; the app's side is
+// lib/patternBox.ts). It is served from here and not with the app's own page so that it
+// has this address's closed frame and a policy of its own, tighter than a game's: the
+// box's one script, the workers it makes from text it is sent, and nothing else. No
+// network at all, no pictures, no styles. Its address is looked for before any plugin's, so no plugin's page can stand in for it.
+
+const PATTERN_BOX: &str = "/-pattern/";
+/// The same script the front end puts in the box itself where it runs outside the app (lib/patternBox.ts).
+const PATTERN_BOX_SCRIPT: &str = include_str!("../../src/lib/patternBoxFrame.js");
+const PATTERN_BOX_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>Pattern box</title></head><body><script src=\"box.js\"></script></body></html>";
+
+fn pattern_policy() -> String {
+    let origin = ORIGIN;
+    format!("default-src 'none'; script-src {origin}; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'")
+}
+
+fn pattern_box(file: &str) -> Response<Vec<u8>> {
+    let (mime, body) = match file {
+        "box.html" => ("text/html; charset=utf-8", PATTERN_BOX_PAGE),
+        "box.js" => ("text/javascript; charset=utf-8", PATTERN_BOX_SCRIPT),
+        _ => return refused(StatusCode::NOT_FOUND),
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_SECURITY_POLICY, pattern_policy())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body.as_bytes().to_vec())
+        .expect("a plain answer")
+}
+
 /// The answer to one request of a game's frame.
 pub fn response(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() != tauri::http::Method::GET {
         return refused(StatusCode::METHOD_NOT_ALLOWED);
     }
     let uri = request.uri();
+    if let Some(file) = uri.path().strip_prefix(PATTERN_BOX) {
+        return pattern_box(file);
+    }
     let Some((id, fingerprint, file)) = parts(uri.path()) else {
         return refused(StatusCode::NOT_FOUND);
     };
@@ -114,13 +151,18 @@ pub fn response(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
 // A game's page has no storage of its own (its frame is closed). What it asks the app to
 // keep as files (a saved board, a campaign) is here: `game-files/<plugin>/<game>/` in the
 // app's data folder, one file a name. The page names a file; the app decides where it is.
+// A file is `<name>.awsave`; one whose name ends in `.awi` is an Anchor Watch image
+// (PLUGIN-FORMAT.md, "An image file") and is kept as that.
 
 /// One kept file, at most.
 const MOST_FILE: usize = 256 << 20;
-/// Everything one game keeps, at most.
-const MOST_KEPT: u64 = 1 << 30;
-const MOST_FILES: usize = 200;
+/// How many files one game keeps, at most (an image is a file of its own). How much they
+/// hold together has no limit but the disk's: a tabletop's saved games, with all their
+/// pictures, are the user's to fill.
+const MOST_FILES: usize = 50_000;
 const END: &str = ".awsave";
+/// What an image file's name ends in, for the page as on the disk.
+const IMAGE: &str = ".awi";
 
 #[derive(serde::Serialize)]
 pub struct KeptFile {
@@ -131,16 +173,25 @@ pub struct KeptFile {
 }
 
 /// A name a page gave a file, if it can be a file's name here: letters, digits, spaces,
-/// `-` and `_`, up to 60 characters, and none of the names Windows keeps for devices.
+/// `-` and `_`, up to 60 characters, and none of the names Windows keeps for devices;
+/// `.awi` after it for an image file. Gives the file's name on the disk.
 fn kept_name(name: &str) -> Result<String, String> {
-    let name = name.trim();
+    let (name, end) = match name.trim().strip_suffix(IMAGE) {
+        Some(base) => (base, IMAGE),
+        None => (name.trim(), END),
+    };
     let ok = !name.is_empty() && name.chars().count() <= 60 && name.chars().all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_');
     let upper = name.to_ascii_uppercase();
     let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") || ((upper.starts_with("COM") || upper.starts_with("LPT")) && upper.len() == 4 && upper.as_bytes()[3].is_ascii_digit());
     if !ok || device {
         return Err("A name is letters, digits, spaces, - and _, up to 60 of them.".into());
     }
-    Ok(format!("{name}{END}"))
+    Ok(format!("{name}{end}"))
+}
+
+/// A file on the disk as the page names it, if it is one a game keeps.
+fn page_name(file: &str) -> Option<&str> {
+    file.strip_suffix(END).or_else(|| file.ends_with(IMAGE).then_some(file))
 }
 
 fn kept_list(dir: &std::path::Path) -> Vec<KeptFile> {
@@ -149,7 +200,7 @@ fn kept_list(dir: &std::path::Path) -> Vec<KeptFile> {
         return out;
     };
     for e in entries.flatten() {
-        let Some(name) = e.file_name().to_str().and_then(|n| n.strip_suffix(END)).map(str::to_string) else {
+        let Some(name) = e.file_name().to_str().and_then(page_name).map(str::to_string) else {
             continue;
         };
         let Ok(meta) = e.metadata() else {
@@ -184,12 +235,9 @@ pub fn game_file_write(request: tauri::ipc::Request<'_>) -> Result<Vec<KeptFile>
     if bytes.len() > MOST_FILE {
         return Err("A kept file is at most 256 MB.".into());
     }
-    let others: Vec<KeptFile> = kept_list(&dir).into_iter().filter(|k| format!("{}{END}", k.name) != file).collect();
-    if others.len() >= MOST_FILES {
-        return Err("This game keeps 200 files already. Delete one first.".into());
-    }
-    if others.iter().map(|k| k.size).sum::<u64>() + bytes.len() as u64 > MOST_KEPT {
-        return Err("This game keeps 1 GB already. Delete something first.".into());
+    let others = kept_list(&dir).into_iter().filter(|k| kept_name(&k.name).ok().as_deref() != Some(file.as_str())).count();
+    if others >= MOST_FILES {
+        return Err("This game keeps 50000 files already. Delete one first.".into());
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     // Written beside it and then put in its place, so a failed write leaves the old one whole.
@@ -202,11 +250,21 @@ pub fn game_file_write(request: tauri::ipc::Request<'_>) -> Result<Vec<KeptFile>
     Ok(kept_list(&dir))
 }
 
-/// A kept file's bytes.
+/// A kept file's bytes. With `from` or `len`: only `len` of them (left out: all the
+/// rest) from `from` on (left out: the beginning); fewer when the file ends before.
 #[tauri::command]
-pub fn game_file_read(part: String, name: String) -> Result<tauri::ipc::Response, String> {
-    let dir = crate::plugins::game_files_dir(&part)?;
-    std::fs::read(dir.join(kept_name(&name)?)).map(tauri::ipc::Response::new).map_err(|_| "There is no such file.".to_string())
+pub fn game_file_read(part: String, name: String, from: Option<u64>, len: Option<u64>) -> Result<tauri::ipc::Response, String> {
+    use std::io::{Read, Seek};
+    let path = crate::plugins::game_files_dir(&part)?.join(kept_name(&name)?);
+    let none = |_| "There is no such file.".to_string();
+    if from.is_none() && len.is_none() {
+        return std::fs::read(path).map(tauri::ipc::Response::new).map_err(none);
+    }
+    let mut file = std::fs::File::open(path).map_err(none)?;
+    file.seek(std::io::SeekFrom::Start(from.unwrap_or(0))).map_err(|e| format!("Could not read the file: {e}"))?;
+    let mut out = Vec::new();
+    file.take(len.unwrap_or(u64::MAX)).read_to_end(&mut out).map_err(|e| format!("Could not read the file: {e}"))?;
+    Ok(tauri::ipc::Response::new(out))
 }
 
 /// Deletes a kept file. Gives what is left.
@@ -215,6 +273,17 @@ pub fn game_file_remove(part: String, name: String) -> Result<Vec<KeptFile>, Str
     let dir = crate::plugins::game_files_dir(&part)?;
     std::fs::remove_file(dir.join(kept_name(&name)?)).map_err(|e| format!("Could not delete it: {e}"))?;
     Ok(kept_list(&dir))
+}
+
+/// Opens Explorer where a game's files are kept, with one of them selected.
+#[tauri::command]
+pub fn game_file_show(part: String, name: String) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let path = crate::plugins::game_files_dir(&part)?.join(kept_name(&name)?);
+    if !path.is_file() {
+        return Err("There is no such file.".into());
+    }
+    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn().map(drop).map_err(|e| format!("Could not open Explorer: {e}."))
 }
 
 /// The most one dropped file may hold to be handed to a game's page.
@@ -257,10 +326,23 @@ mod tests {
     #[test]
     fn a_kept_file_s_name_is_plain() {
         assert_eq!(kept_name(" The Sunken Keep 2 ").unwrap(), "The Sunken Keep 2.awsave");
+        assert_eq!(kept_name("g1 p0a.awi").unwrap(), "g1 p0a.awi");
+        assert_eq!(page_name("g1 p0a.awi"), Some("g1 p0a.awi"));
+        assert_eq!(page_name("g1 game.awsave"), Some("g1 game"));
+        assert_eq!(page_name("g1 game.awsave.part"), None);
+        assert!(kept_name(".awi").is_err() && kept_name("a.b.awi").is_err() && kept_name("a.png").is_err());
         assert!(kept_name("Größe_1-b").is_ok());
         for bad in ["", "  ", "a/b", "..", "a.b", "con", "COM1", "lpt9", "a\\b", "x:y", &"n".repeat(61)] {
             assert!(kept_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_pattern_box_reaches_nothing() {
+        let p = pattern_policy();
+        assert!(p.contains("connect-src 'none'") && p.contains("default-src 'none'"));
+        assert!(!p.contains("'unsafe-eval'") && !p.contains("'unsafe-inline'") && !p.contains("https:") && !p.contains(" *"));
+        assert!(parts("/-pattern/box.html").is_none());
     }
 
     #[test]

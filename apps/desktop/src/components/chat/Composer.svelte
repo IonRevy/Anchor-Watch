@@ -16,14 +16,21 @@
    * is taken in by the back end as it is added (so one that is too big is said at once, and
    * Send has nothing left to read); one taken off again is let go there. A sticker is not
    * one of these: pressing it sends it.
+   *
+   * An `@` that starts a word lists the room's other members over the box, narrowed by
+   * what is typed after it. Up and Down move through them, Enter or Tab (or a click) puts
+   * the name in, Escape puts the list away. What goes in is the member's own name, not a
+   * nickname given here: it is the name their app knows them by, so the message is shown
+   * to them in gold.
    */
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { app } from '../../lib/app.svelte';
   import { MIC_RATE, openMicrophone, suppressorChoice, type Microphone } from '../../lib/microphone';
   import { loadVoiceSettings } from '../../lib/rtc';
   import { fileBytes, formatBytes, isPicture, isVideo, llmPrefix, llmSettings, makeVideoThumb, MAX_FILES, sendMessage, SHOWN_PICTURE_MAX, stageChatFile, stageChatPath, stageClip, toBase64, unstageChatFile, type Attached, type Thumb } from '../../lib/social';
   import { stickers } from '../../lib/stickers.svelte';
+  import Avatar from '../Avatar.svelte';
   import Icon from '../Icon.svelte';
   import Waveform, { resample } from './Waveform.svelte';
 
@@ -40,6 +47,52 @@
   let input: HTMLTextAreaElement | undefined = $state();
   /** The command typed for an LLM with no key: the popup asking for one. */
   let needKey = $state<string | null>(null);
+
+  /** How many members the `@` list shows at most. */
+  const NAMES_MAX = 8;
+  /** Where the typing is in the text. */
+  let caret = $state(0);
+  /** The row of the `@` list that Enter takes. */
+  let nameAt = $state(0);
+  /** The `@` (its place in the text) whose list was put away with Escape. */
+  let namesShut = $state<number | null>(null);
+
+  /** The room's other members: a group's, or the friend of a chat with one person. */
+  const others = $derived.by(() => {
+    const s = app.social;
+    if (!s) return [];
+    if (room.startsWith('dm/')) return s.friends.filter((f) => f.room === room);
+    return (s.groups.find((g) => room.startsWith(`${g.id}/`))?.members ?? []).filter((m) => m.id !== s.me.id);
+  });
+  /** The `@` being typed (where it is, and what follows it up to the typing), or null. */
+  const tag = $derived.by(() => {
+    const found = /(?:^|[^\p{L}\p{N}_])@([^@\n]{0,40})$/u.exec(text.slice(0, caret));
+    return found ? { at: caret - found[1].length - 1, query: found[1].toLowerCase() } : null;
+  });
+  /** The members the list shows: those whose name, or nickname here, starts with what was typed. */
+  const names = $derived.by(() => {
+    const t = tag;
+    if (!t || t.at === namesShut) return [];
+    return others.filter((p) => p.name.toLowerCase().startsWith(t.query) || !!p.nickname?.toLowerCase().startsWith(t.query)).slice(0, NAMES_MAX);
+  });
+  $effect(() => {
+    void tag?.query;
+    nameAt = 0;
+  });
+  const readCaret = () => (caret = input?.selectionStart ?? text.length);
+
+  /** Puts a member's name in for the `@` being typed, with a space after it. */
+  async function pickName(name: string) {
+    const t = tag;
+    if (!t) return;
+    const start = `${text.slice(0, t.at)}@${name} `;
+    text = start + text.slice(caret).replace(/^ /, '');
+    caret = start.length;
+    namesShut = t.at;
+    await tick();
+    input?.focus();
+    input?.setSelectionRange(start.length, start.length);
+  }
 
   type Rec = { phase: 'recording' | 'stopped'; peaks: number[]; start: number; ms: number; blob: Blob | null; url: string | null; position: number | null };
   let rec = $state<Rec | null>(null);
@@ -68,7 +121,7 @@
   /** Makes room for `count` more files; says so when not all of them fit. */
   function room_for(count: number): number {
     const free = Math.max(0, MAX_FILES - pending.length);
-    if (count > free) app.say(`A message carries up to ${MAX_FILES} files.`);
+    if (count > free) app.fail(`A message carries up to ${MAX_FILES} files.`);
     return Math.min(count, free);
   }
 
@@ -104,7 +157,7 @@
       const p = mine();
       if (p?.url) URL.revokeObjectURL(p.url);
       pending = pending.filter((x) => x.key !== key);
-      app.say(String(e));
+      app.fail(String(e));
     }
   }
 
@@ -187,7 +240,7 @@
       text = '';
       replyTo = null;
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     } finally {
       sending = false;
       input?.focus();
@@ -208,10 +261,10 @@
       });
     } catch (e) {
       void context.close();
-      app.say(`The microphone could not start: ${e instanceof Error ? e.message : e}`);
+      app.fail(`The microphone could not start: ${e instanceof Error ? e.message : e}`);
       return;
     }
-    if (mic.problem) app.say(mic.problem);
+    if (mic.problem) app.fail(mic.problem);
     ctx = context;
     analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
@@ -271,7 +324,7 @@
       replyTo = null;
       discard();
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     } finally {
       sending = false;
     }
@@ -290,7 +343,7 @@
 
   function openStickers() {
     stickerMenu = !stickerMenu;
-    if (stickerMenu) void stickers.refresh().catch((e) => app.say(String(e)));
+    if (stickerMenu) void stickers.refresh().catch((e) => app.fail(String(e)));
   }
 
   /** A sticker goes as its picture file, like any picture sent; the app finds the file by the sticker's name. */
@@ -301,11 +354,27 @@
       await sendMessage(room, { type: 'sticker', name }, replyTo?.id ?? null);
       replyTo = null;
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     }
   }
 
   function keydown(e: KeyboardEvent) {
+    if (names.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        nameAt = (nameAt + (e.key === 'ArrowDown' ? 1 : names.length - 1)) % names.length;
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        e.preventDefault();
+        void pickName(names[nameAt].name);
+        return;
+      }
+      if (e.key === 'Escape') {
+        namesShut = tag?.at ?? null;
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void send();
@@ -371,7 +440,19 @@
       {#if prefix}
         <div class="mirror" aria-hidden="true"><span class="llm-cmd">{prefix.prefix}</span>{prefix.rest}</div>
       {/if}
-      <textarea bind:this={input} rows="1" placeholder="Message" bind:value={text} onkeydown={keydown} maxlength="4000" class:clear={!!prefix}></textarea>
+      <textarea bind:this={input} rows="1" placeholder="Message" bind:value={text} onkeydown={keydown} oninput={readCaret} onkeyup={readCaret} onclick={readCaret} onblur={() => (namesShut = tag?.at ?? null)} onfocus={() => (namesShut = null)} maxlength="4000" class:clear={!!prefix}></textarea>
+      {#if names.length}
+        <div class="menu names" role="listbox" aria-label="Members to name">
+          {#each names as p, i (p.id)}
+            <!-- Pressed, not clicked: the text box keeps the typing. -->
+            <button role="option" aria-selected={i === nameAt} class:at={i === nameAt} onmousedown={(e) => (e.preventDefault(), void pickName(p.name))} onmouseenter={() => (nameAt = i)}>
+              <Avatar person={p} size={24} bubble={false} />
+              <span class="pname">{p.nickname || p.name}</span>
+              {#if p.nickname && p.nickname !== p.name}<span class="muted">{p.name}</span>{/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
   {/if}
   {#if !rec}
@@ -424,7 +505,7 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   /* The files waiting to be sent, above the text. */
   .tray {
@@ -463,7 +544,7 @@
   }
   /* Still being taken in: it cannot go yet. */
   .item.taking {
-    opacity: 0.55;
+    opacity: var(--dim);
   }
   .about {
     min-width: 0;
@@ -481,7 +562,7 @@
     top: 2px;
     right: 2px;
     display: flex;
-    padding: 2px;
+    padding: var(--gap-xs);
     border: none;
     border-radius: 50%;
     background: var(--c-base);
@@ -505,8 +586,8 @@
     color: var(--tone);
   }
   .side {
-    width: 36px;
-    height: 36px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     flex: none;
     display: flex;
     align-items: center;
@@ -538,7 +619,7 @@
     margin-left: -10px;
   }
   .send:disabled {
-    opacity: 0.4;
+    opacity: var(--dim);
   }
   .time {
     color: var(--c-love);
@@ -555,7 +636,7 @@
   .menu {
     position: absolute;
     /* A step above the text box, its edge over the text box's edge. */
-    bottom: calc(36px + 2 * var(--step));
+    bottom: calc(var(--ctl-h) + 2 * var(--step));
     left: calc(-1 * var(--step));
     z-index: 21;
     display: flex;
@@ -566,14 +647,14 @@
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
     background: var(--c-base);
-    box-shadow: 0 12px 30px #0009;
+    box-shadow: var(--shadow);
   }
   .menu button {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
     min-height: 38px;
-    padding: 0 10px;
+    padding: 0 var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
     background: none;
@@ -581,6 +662,17 @@
   }
   .menu button:hover {
     background: var(--c-overlay);
+  }
+  /* The members an `@` can name: over the text, from its left edge. */
+  .menu.names {
+    bottom: calc(100% + var(--pad-1) + var(--step));
+    left: 0;
+  }
+  .menu.names button.at {
+    background: var(--c-overlay);
+  }
+  .menu.names .muted {
+    font-size: var(--fs-xs);
   }
   /* The stickers open over the right end of the bar. */
   .menu.stickers {
@@ -624,7 +716,7 @@
   .mirror {
     grid-area: 1 / 1;
     margin: 0;
-    padding: 6px 2px;
+    padding: var(--btn-gap) var(--gap-xs);
     font: inherit;
     line-height: 1.45;
     white-space: pre-wrap;
@@ -652,15 +744,15 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0008;
+    background: var(--scrim);
   }
   .ask {
     max-width: min(460px, 90vw);
-    padding: 22px 26px;
+    padding: var(--pad-2) calc(3 * var(--step) - var(--border-w));
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
-    box-shadow: 0 20px 50px #000a;
+    box-shadow: var(--shadow);
   }
   .ask p {
     margin: 0;
@@ -678,9 +770,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 6px;
-    padding: 4px 10px;
+    gap: var(--gap);
+    margin-bottom: var(--btn-gap);
+    padding: var(--gap-sm) var(--step);
     color: var(--c-subtle);
   }
   .reply span {

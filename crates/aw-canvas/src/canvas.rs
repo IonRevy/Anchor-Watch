@@ -26,8 +26,7 @@ pub use transition::{Cover, Over};
 /// Every picture the canvas draws into, and the canvas.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
-/// The graphics cards wgpu can draw on with this system's back end (Direct3D 12 on
-/// Windows, Metal on a Mac, Vulkan on Linux).
+/// The graphics cards wgpu can draw on (Direct3D 12 or Vulkan).
 pub fn adapters() -> Vec<wgpu::Adapter> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = wgpu::Backends::PRIMARY;

@@ -175,7 +175,7 @@ impl Track {
 }
 
 /// Anchor Watch's own program, as an app track names it.
-pub const OWN_EXE: &str = "anchor-watch.exe";
+pub const OWN_EXE: &str = "Anchor Watch.exe";
 
 /// A microphone, or Anchor Watch's own sound: heard in the call already, so viewers of a
 /// stream never get it. It is sent muted and kept for clips, whatever was chosen.
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn microphones_and_anchor_watch_are_for_clips_only() {
         assert!(clips_only(&track(TrackKind::Input, None)));
-        assert!(clips_only(&track(TrackKind::App, Some("Anchor-Watch.exe"))));
+        assert!(clips_only(&track(TrackKind::App, Some("ANCHOR watch.exe"))));
         assert!(!clips_only(&track(TrackKind::App, Some("Spotify.exe"))));
         assert!(!clips_only(&track(TrackKind::Desktop, None)));
         assert_eq!(plays(&track(TrackKind::App, Some(OWN_EXE))), "muted");

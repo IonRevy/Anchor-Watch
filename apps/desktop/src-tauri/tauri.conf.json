@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Anchor Watch",
-  "version": "0.1.0",
+  "mainBinaryName": "Anchor Watch",
+  "version": "1.0.0",
   "identifier": "com.anchorwatch.app",
   "build": {
     "beforeDevCommand": "npm run dev",

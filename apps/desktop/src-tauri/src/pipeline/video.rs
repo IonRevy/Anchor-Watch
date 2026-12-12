@@ -1,4 +1,5 @@
-//! Screen or window capture and H.264 encoding on a dedicated thread.
+//! Screen or window capture and video encoding (H.264, or HEVC by a plugin) on a
+//! dedicated thread.
 //!
 //! A shared window keeps the picture size it started with: if it is resized, its picture
 //! is scaled to fit, black around it (`Nv12Converter`). If it closes, the last picture
@@ -6,7 +7,7 @@
 //! on until the host picks something else.
 //!
 //! A camera can be the source instead (`aw_file::CameraReader`), whose pictures come at
-//! its own rate, and so can an external source (a GoPro, an IP camera, OBS on another PC:
+//! its own rate, and so can an external source (a GoPro, an IP camera, a streaming program on another PC:
 //! `external::ExternalPlayer`), whose H.264 or JPEG pictures are decoded on this
 //! pipeline's device as they arrive. One that stops sending is lost, as a closed window
 //! is.
@@ -363,7 +364,7 @@ pub struct VideoInfo {
 }
 
 pub struct EncodedVideo {
-    /// One picture, H.264 Annex B.
+    /// One picture, H.264 or HEVC, Annex B.
     pub data: Vec<u8>,
     pub keyframe: bool,
     /// When the picture was picked up from screen capture.
@@ -863,6 +864,8 @@ struct Small {
     /// Which drawing of the canvas the converter holds, and which went out last.
     loaded: Option<u64>,
     sent: Option<u64>,
+    /// How many more times the last picture is sent, to sharpen it, now that nothing changes.
+    sharpen: u32,
 }
 
 impl Small {
@@ -940,7 +943,11 @@ impl Parts {
         let Some((size, fps)) = wanted else {
             return true;
         };
-        // A preview is looked at, not kept: the fastest scaler, and bits by its size.
+        // A preview is looked at, not kept: the fastest scaler. Its bits go no further
+        // than the page, so they are not saved on: a fifth of a bit for each pixel, which
+        // is what a recording that looks clean takes (3 Mbit/s for half of 1080p at 30
+        // pictures a second). Tied to the program's bitrate, as it was, half a 6 Mbit/s
+        // stream's picture got 1 Mbit/s and showed its blocks.
         let made = (|| -> Result<Small> {
             let converter = Nv12Converter::with_quality(
                 &self.gpu,
@@ -951,13 +958,11 @@ impl Parts {
                 fps,
                 ScaleQuality::Fastest,
             )?;
-            let share = (size.0 * size.1) as f64 / (self.size.0 * self.size.1).max(1) as f64;
-            let rate = (fps as f64 / self.fps.max(1) as f64).powf(0.6);
             let config = EncoderConfig {
                 width: size.0,
                 height: size.1,
                 fps,
-                bitrate_kbps: ((self.bitrate_kbps as f64 * share * rate) as u32).clamp(600, 8000),
+                bitrate_kbps: small_kbps(size, fps),
                 profile: Tuning::default().profile,
                 keyframe_interval_s: 10,
                 tuning: Tuning::live(),
@@ -974,6 +979,7 @@ impl Parts {
                 last_submit: now - interval,
                 loaded: None,
                 sent: None,
+                sharpen: 0,
             })
         })();
         match made {
@@ -988,6 +994,15 @@ impl Parts {
         }
     }
 }
+
+/// The preview's bitrate for its size and frame rate: a fifth of a bit for each pixel.
+fn small_kbps(size: (u32, u32), fps: u32) -> u32 {
+    ((size.0 as u64 * size.1 as u64 * fps as u64) / 5000).clamp(1500, 16_000) as u32
+}
+
+/// How many times the preview's last picture is sent again once the canvas stops
+/// changing: the encoder sent it in a hurry, and each repeat sharpens it.
+const SMALL_SHARPEN: u32 = 8;
 
 /// The preview's size for a canvas of `canvas` divided by `divide`: even, and no smaller
 /// than encoders take.
@@ -1243,7 +1258,9 @@ fn pump(
         }
 
         // The preview: the canvas as it is now, if it changed since the preview's last
-        // picture (or the page asked to start afresh). Nothing changed: nothing is sent,
+        // picture (or the page asked to start afresh). Nothing changed: the last picture
+        // is sent a few times more, which sharpens it (a picture that stopped moving was
+        // left as coarse as the encoder made it in a hurry), and then nothing is sent
         // and the page keeps showing what it has.
         if small_due
             && let (Some(small), Main::Scene(scene)) = (&mut p.small, &mut p.main)
@@ -1251,7 +1268,9 @@ fn pump(
             if scene.draw()? {
                 drawn += 1;
             }
-            if small.sent != Some(drawn) || key_small {
+            let changed = small.sent != Some(drawn) || key_small;
+            if changed || small.sharpen > 0 {
+                small.sharpen = if changed { SMALL_SHARPEN } else { small.sharpen - 1 };
                 if small.loaded != Some(drawn) {
                     let (w, h) = scene.size();
                     small.converter.load_content(scene.canvas(), w, h)?;

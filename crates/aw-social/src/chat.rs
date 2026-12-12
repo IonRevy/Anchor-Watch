@@ -3,10 +3,11 @@
 //!
 //! A room is a group's text channel (`<group>/<channel>`) or a chat between two friends
 //! (`dm/<lower id>-<higher id>`). Messages are written in blocks of at most
-//! [`BLOCK_MESSAGES`] messages or [`BLOCK_BYTES`] bytes, one JSON line each:
+//! [`BLOCK_MESSAGES`] messages or [`BLOCK_BYTES`] bytes, one line each, sealed with this
+//! PC's chat key (`chats.key`, itself sealed for this Windows account):
 //! - `cache\chats\<room>\` for every room: deleted when the app closes (and at start,
 //!   after a crash);
-//! - `chats\<room>\` for saved rooms, with `saved.json` saying until when, and the files
+//! - `chats\<room>\` for saved rooms, with `saved.bin` (sealed) saying until when, and the files
 //!   their messages carry in `files\`.
 //!
 //! Joining, a member asks the others for the last [`FIRST_PAGE`] messages of each room;
@@ -20,7 +21,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::crypto;
 use crate::identity::{Identity, PeerKeys, now_ms, random_id};
+use aw_proto::node::{base64_decode, base64_encode};
 
 /// How far ahead of this PC's clock a message's time may be (clocks differ a little).
 const MAX_AHEAD_MS: f64 = 10.0 * 60_000.0;
@@ -136,6 +139,9 @@ pub enum Body {
     Delete {
         target: String,
     },
+    /// The author started a call in a chat between two people: shown there as a line
+    /// from the app, with Join and Ignore for the other while the call is on.
+    Call,
 }
 
 /// A file a message carries.
@@ -321,6 +327,11 @@ impl Message {
                     bail!("malformed message");
                 }
             }
+            Body::Call => {
+                if !self.room.starts_with("dm/") {
+                    bail!("a call is announced only between two people");
+                }
+            }
         }
         Ok(())
     }
@@ -410,6 +421,46 @@ pub struct ChatStore {
     /// `cache\blobs`: files people sent, by hash.
     blobs: PathBuf,
     rooms: HashMap<String, Room>,
+    /// What every message line on disk is sealed with (`chats.key`).
+    key: [u8; 32],
+}
+
+/// This PC's chat key: 32 random bytes kept in `path`, sealed for this Windows account,
+/// and made the first time. Every message line on disk is sealed with it, so a chat file
+/// copied off this account cannot be read. If the file cannot be read a new key is made:
+/// chats saved under the old one stay unread.
+fn storage_key(path: &Path) -> [u8; 32] {
+    let kept = fs::read(path).ok().and_then(|sealed| crypto::unprotect(&sealed).ok()).and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok());
+    if let Some(key) = kept {
+        return key;
+    }
+    let key: [u8; 32] = crypto::random();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    match crypto::protect(&key) {
+        Ok(sealed) => {
+            if let Err(e) = fs::write(path, sealed) {
+                eprintln!("chat: the chat key could not be kept ({e}): chats saved now cannot be read after a restart");
+            }
+        }
+        Err(e) => eprintln!("chat: the chat key could not be sealed ({e:#})"),
+    }
+    key
+}
+
+/// A message's line on disk: a nonce and the message sealed under it, as base64.
+fn seal_line(key: &[u8; 32], plain: &[u8]) -> String {
+    let nonce: [u8; crypto::NONCE_LEN] = crypto::random();
+    let mut out = nonce.to_vec();
+    out.extend(crypto::seal(key, &nonce, b"aw chat line", plain).unwrap_or_default());
+    base64_encode(&out)
+}
+
+fn unseal_line(key: &[u8; 32], line: &str) -> Option<Vec<u8>> {
+    let bytes = base64_decode(line.trim())?;
+    let (nonce, sealed) = bytes.split_at_checked(crypto::NONCE_LEN)?;
+    crypto::open(key, nonce.try_into().ok()?, b"aw chat line", sealed)
 }
 
 impl ChatStore {
@@ -427,6 +478,7 @@ impl ChatStore {
             saved: data_dir.join("chats"),
             blobs,
             rooms: HashMap::new(),
+            key: storage_key(&data_dir.join("chats.key")),
         };
         store.load_saved();
         store
@@ -437,8 +489,9 @@ impl ChatStore {
             return;
         };
         for dir in dirs.flatten().map(|d| d.path()).filter(|p| p.is_dir()) {
-            let Some(info) = fs::read(dir.join("saved.json"))
+            let Some(info) = fs::read(dir.join("saved.bin"))
                 .ok()
+                .and_then(|sealed| crypto::unprotect(&sealed).ok())
                 .and_then(|b| serde_json::from_slice::<SavedFile>(&b).ok())
             else {
                 continue;
@@ -456,12 +509,12 @@ impl ChatStore {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+                .filter(|p| p.extension().is_some_and(|e| e == "lines"))
                 .collect();
             blocks.sort();
             for b in &blocks {
                 for line in fs::read_to_string(b).unwrap_or_default().lines() {
-                    if let Ok(m) = serde_json::from_str::<Message>(line) {
+                    if let Some(m) = unseal_line(&self.key, line).and_then(|plain| serde_json::from_slice::<Message>(&plain).ok()) {
                         let key = m.key();
                         room.by_id.insert(m.id.clone(), key.clone());
                         room.messages.insert(key, m);
@@ -497,7 +550,8 @@ impl ChatStore {
             }
             return false;
         }
-        let line = serde_json::to_string(&m).expect("serializable") + "\n";
+        // Each message is a line of its own, sealed with this PC's chat key.
+        let line = seal_line(&self.key, &serde_json::to_vec(&m).expect("serializable")) + "\n";
         if room.block_count >= BLOCK_MESSAGES || room.block_bytes + line.len() as u64 > BLOCK_BYTES
         {
             room.block += 1;
@@ -508,7 +562,7 @@ impl ChatStore {
         if let Ok(mut f) = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join(format!("{:06}.jsonl", room.block)))
+            .open(dir.join(format!("{:06}.lines", room.block)))
         {
             let _ = f.write_all(line.as_bytes());
         }
@@ -657,7 +711,7 @@ impl ChatStore {
                 room: room.to_string(),
                 saved: r.saved.clone().expect("just set"),
             };
-            fs::write(target.join("saved.json"), serde_json::to_vec_pretty(&file)?)?;
+            fs::write(target.join("saved.bin"), crypto::protect(&serde_json::to_vec(&file)?)?)?;
             let hashes: Vec<String> = r
                 .messages
                 .values()
@@ -668,7 +722,7 @@ impl ChatStore {
                 self.keep_file(room, &h);
             }
         } else {
-            let _ = fs::remove_file(target.join("saved.json"));
+            let _ = fs::remove_file(target.join("saved.bin"));
             let _ = fs::remove_dir_all(target.join("files"));
         }
         Ok(())

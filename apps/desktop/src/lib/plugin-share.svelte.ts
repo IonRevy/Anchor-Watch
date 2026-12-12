@@ -515,10 +515,17 @@ class Shares {
   }
 
   /** Who shares with which part in the call: a listener's session for each part this PC has. */
+  /** Who in the call shares with a part that cannot be used here, and the part. */
+  lacking = $state<Record<string, string>>({});
+
   private listen(m: Map<string, string>) {
     for (const s of this.sessions.filter((s) => !s.host)) {
       if (m.get(s.sharer!) !== s.part) this.end(s);
     }
+    // What is shared with a part this PC cannot use: the notice of a plugin it lacks reads it.
+    const lacking: Record<string, string> = {};
+    for (const [peer, part] of m) if (!usable(part)) lacking[peer] = part;
+    if (JSON.stringify(lacking) !== JSON.stringify(this.lacking)) this.lacking = lacking;
     for (const [peer, part] of m) {
       if (this.find(part, false, peer) || !usable(part)) continue;
       const s = new Session(part, false, peer);

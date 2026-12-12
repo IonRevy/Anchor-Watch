@@ -7,7 +7,7 @@
 //! falls behind.
 //!
 //! Only cameras Media Foundation knows are listed. On Windows 10 that leaves out virtual
-//! cameras that exist only for DirectShow, such as OBS Virtual Camera.
+//! cameras that exist only for DirectShow, such as a virtual camera.
 
 use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};

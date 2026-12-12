@@ -94,7 +94,7 @@ impl AacConfig {
         };
         bail!(
             "this sound is {name} (object type {}), which Windows' decoder cannot play. \
-             Set the camera or OBS to AAC-LC.",
+             Set the camera or the sending program to AAC-LC.",
             self.object_type
         )
     }

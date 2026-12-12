@@ -42,7 +42,7 @@
       await set();
       await app.refresh();
     } catch (err) {
-      app.say(err instanceof Error ? err.message : String(err));
+      app.fail(err instanceof Error ? err.message : String(err));
     } finally {
       busy = false;
     }
@@ -77,7 +77,7 @@
       else if (p.type === 'drop') {
         over = false;
         const path = p.paths.find(isPicture);
-        if (!path) return void (p.paths.length && app.say('That is not a picture.'));
+        if (!path) return void (p.paths.length && app.fail('That is not a picture.'));
         void change(async () => {
           const webp = await toWebp(new Blob([await droppedPicture(path)]), GROUP_ICON);
           await setGroupIcon(group, { kind: 'picture', base64: toBase64(await webp.arrayBuffer()) });
@@ -121,12 +121,12 @@
   .colors {
     display: flex;
     justify-content: center;
-    gap: 8px;
-    margin: 6px 0;
+    gap: var(--gap);
+    margin: var(--btn-gap) 0;
   }
   .color {
-    width: 36px;
-    height: 36px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     padding: 0;
     border: var(--border-w) solid var(--c-hl-high);
     border-radius: var(--r-sm);
@@ -134,7 +134,7 @@
   }
   .color:hover,
   .color.now {
-    outline: 2px solid var(--c-iris);
+    outline: var(--border-w-2) solid var(--c-iris);
     outline-offset: 2px;
   }
   .box {
@@ -142,7 +142,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     height: 240px;
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
@@ -155,7 +155,7 @@
   }
   .up {
     color: var(--c-subtle);
-    margin-bottom: 10px;
+    margin-bottom: var(--step);
   }
   .big {
     font-size: var(--fs-lg);

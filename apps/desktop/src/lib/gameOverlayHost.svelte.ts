@@ -43,7 +43,7 @@ class HostOverlay {
     this.started = true;
     gameShare.onhost = (on) => {
       if (!on) this.show(false);
-      if (isTauri()) void invoke('game_overlay_arm', { keys: on ? hotkeys.keys('gameOverlay') || 'Ctrl+Shift+G' : null }).catch((e) => app.say(String(e)));
+      if (isTauri()) void invoke('game_overlay_arm', { keys: on ? hotkeys.keys('gameOverlay') || 'Ctrl+Shift+G' : null }).catch((e) => app.fail(String(e)));
     };
     if (isTauri()) {
       void listen('game-overlay-key', () => this.toggle());
@@ -62,7 +62,7 @@ class HostOverlay {
       // The keys were changed while a share runs: Windows is asked for the new ones.
       $effect(() => {
         const keys = hotkeys.keys('gameOverlay') || 'Ctrl+Shift+G';
-        if (isTauri() && gameShare.mine) void invoke('game_overlay_arm', { keys }).catch((e) => app.say(String(e)));
+        if (isTauri() && gameShare.mine) void invoke('game_overlay_arm', { keys }).catch((e) => app.fail(String(e)));
       });
     });
   }
@@ -81,7 +81,7 @@ class HostOverlay {
     gameShare.hold(on);
     if (!isTauri()) return;
     if (on) {
-      void invoke('game_overlay_show', { on: true }).catch((e) => app.say(String(e)));
+      void invoke('game_overlay_show', { on: true }).catch((e) => app.fail(String(e)));
     } else {
       // It slides away first; then its window goes and the game has the keyboard again.
       this.send();

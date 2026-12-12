@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{IDC_ARROW, LoadCursorW};
 
 use super::drawn::{Painter, Pool, Shared, target};
 use super::screen::Duplicated;
@@ -98,20 +98,12 @@ fn the_pointer_is_drawn_where_it_points() {
         gpu.context
             .ClearRenderTargetView(&view, &[0.8, 0.4, 0.2, 1.0])
     };
-    let mut at = POINT::default();
-    unsafe { GetCursorPos(&mut at) }.unwrap();
+    // Windows' own arrow, and not whatever pointer the mouse has just now: a game or a
+    // video shows a pointer with nothing in it, and nothing of that can be looked for.
+    let arrow = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap();
+    let at = POINT { x: 1000, y: 700 };
     // A picture whose middle is where the pointer points.
-    let mut showing = false;
-    painter.locked(|painter| {
-        painter.pointer(&view, (at.x - 64, at.y - 64), |_| {
-            showing = true;
-            true
-        })
-    });
-    if !showing {
-        eprintln!("the pointer is hidden (a game has it): nothing to look at");
-        return;
-    }
+    painter.locked(|painter| painter.pointer_at(&view, (at.x - 64, at.y - 64), arrow, at));
     let picture = crate::snapshot::read_back(&gpu.device, &texture, 128, 128).unwrap();
     let changed: Vec<(usize, usize)> = picture
         .pixels

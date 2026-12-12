@@ -16,9 +16,12 @@
    * so its thumbnail does not come by itself.
    */
   import { onDestroy, untrack } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
   import { app } from '../../lib/app.svelte';
-  import { clipStreamUrl, fetchFile, fileBytes, formatBytes, openClipStream, saveFileAs, type Attached, type ClipStream } from '../../lib/social';
+  import { clipStreamUrl, fetchFile, fileBytes, formatBytes, openClipStream, CANCELED, cancelFile, pauseFile, resumeFile, saveFileAs, type Attached, type ClipStream } from '../../lib/social';
+  import { transfers } from '../../lib/transfers.svelte';
   import Icon from '../Icon.svelte';
+  import Uploads from './Uploads.svelte';
 
   let { file, room, held = false, small = false }: { file: Attached; room: string; held?: boolean; small?: boolean } = $props();
 
@@ -27,6 +30,9 @@
   let error = $state('');
   let saving = $state(false);
   let saved = $state('');
+  /** The file as it comes, while it is being saved. */
+  const down = $derived(saving ? transfers.down[file.hash] : undefined);
+  const pause = () => void (down?.paused ? resumeFile(file.hash) : pauseFile(file.hash));
   let gone = false;
   let player: HTMLVideoElement | undefined = $state();
   /** The clip is HEVC, converted as it is watched: where the player reads its pieces from. */
@@ -69,11 +75,18 @@
 
   /**
    * The player could not show it, or plays its sound with no picture (what it does with a
-   * video it cannot decode): it may be HEVC, which is converted as it plays instead.
+   * video it cannot decode). It says the same when it was given no video at all, so the
+   * back end is asked whether the video can be fetched: when it cannot (no one who has it
+   * is online, say), that is what is wrong, not the video.
    */
-  function failed() {
+  async function failed() {
     playing = false;
-    error = 'This video could not be played here: it is a kind this app does not show. Save keeps a copy for another player.';
+    error = '';
+    const unreachable = await invoke<string | null>('clip_problem', { room, hash: file.hash, size: file.size }).catch(() => null);
+    if (gone || playing) return;
+    error = unreachable
+      ? `This video could not be fetched: ${unreachable}`
+      : 'This video could not be played here: it is a kind this app does not show. Save keeps a copy for another player.';
   }
 
   /**
@@ -97,13 +110,15 @@
       converted = stream.url;
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
-      // HEVC that cannot be converted here (no plugin for it) says why; anything else,
-      // a file the back end does not read among them, is left to the player.
-      if (/HEVC/.test(why) && !/not HEVC/.test(why)) {
+      // HEVC that cannot be converted here (no plugin for it) says why. A clip that is
+      // not HEVC is the player's from now on. Anything else (a file the back end does not
+      // read, or one it could not fetch) is left to the player this once: the next press
+      // asks again.
+      if (/not HEVC/.test(why)) plain = true;
+      else if (/HEVC/.test(why)) {
         error = why;
         return;
       }
-      plain = true;
     } finally {
       starting = false;
     }
@@ -127,9 +142,11 @@
       const to = await saveFileAs(room, file);
       if (to) saved = to;
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      const text = e instanceof Error ? e.message : String(e);
+      if (!text.includes(CANCELED)) app.fail(text);
     } finally {
       saving = false;
+      transfers.forget(file.hash);
     }
   }
 </script>
@@ -145,8 +162,8 @@
       poster={picture ?? undefined}
       controls
       autoplay
-      onerror={failed}
-      onloadedmetadata={(e) => !converted && !e.currentTarget.videoWidth && failed()}
+      onerror={() => void failed()}
+      onloadedmetadata={(e) => !converted && !e.currentTarget.videoWidth && void failed()}
     ></video>
   {:else}
     <button class="frame tile" style:aspect-ratio={shape} aria-label="Play {file.name}" disabled={starting} onclick={() => void play()}>
@@ -161,9 +178,15 @@
   {/if}
   <div class="row">
     <span class="fname">{file.name}</span>
-    <span class="muted">{formatBytes(file.size)}</span>
-    <button class="btn" onclick={saveAs} disabled={saving} aria-label="Save a copy"><Icon name="download" size={16} /> {saving ? 'Saving…' : 'Save'}</button>
+    <span class="muted">{formatBytes(file.size)}{down ? ` · ${Math.floor((down.received * 100) / down.size)}%${down.paused ? ' · Paused' : down.speed !== null ? ` · ${formatBytes(Math.round(down.speed))}/s` : ''}` : ''}</span>
+    {#if down}
+      <button class="btn" onclick={pause}><Icon name={down.paused ? 'play' : 'pause'} size={16} /> {down.paused ? 'Resume' : 'Pause'}</button>
+      <button class="btn" onclick={() => void cancelFile(file.hash)}><Icon name="circle-x" size={16} /> Cancel</button>
+    {:else}
+      <button class="btn" onclick={saveAs} disabled={saving} aria-label="Save a copy"><Icon name="download" size={16} /> {saving ? 'Saving…' : 'Save'}</button>
+    {/if}
   </div>
+  <Uploads hash={file.hash} />
   {#if error}<span class="error">{error}</span>{/if}
   {#if saved}<span class="muted">Saved to {saved}</span>{/if}
 </div>
@@ -172,7 +195,7 @@
   .video {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
     width: min(100%, 420px);
   }
   .video.small {
@@ -206,8 +229,8 @@
     align-items: center;
     justify-content: center;
     border-radius: 50%;
-    background: rgb(0 0 0 / 0.55);
-    color: #fff;
+    background: var(--scrim);
+    color: var(--on-picture);
   }
   .busy {
     position: absolute;
@@ -215,9 +238,9 @@
     right: 0;
     top: 50%;
     transform: translateY(-50%);
-    padding: 6px 10px;
-    background: rgb(0 0 0 / 0.6);
-    color: #fff;
+    padding: var(--btn-gap) var(--step);
+    background: var(--scrim);
+    color: var(--on-picture);
     text-align: center;
   }
   .tile:hover .play {
@@ -227,16 +250,16 @@
     position: absolute;
     right: 8px;
     bottom: 8px;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: rgb(0 0 0 / 0.65);
-    color: #fff;
+    padding: 1px var(--btn-gap);
+    border-radius: var(--r-xs);
+    background: var(--scrim);
+    color: var(--on-picture);
     font-size: var(--fs-sm);
   }
   .row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .fname {
     flex: 1;

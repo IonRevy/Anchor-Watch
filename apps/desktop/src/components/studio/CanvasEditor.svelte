@@ -358,7 +358,7 @@
     outline-color: var(--c-iris);
   }
   .frame.picked {
-    outline: 2px solid var(--c-iris);
+    outline: var(--border-w-2) solid var(--c-iris);
   }
   .handle {
     --size: 11px;
@@ -366,7 +366,7 @@
     width: var(--size);
     height: var(--size);
     margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2);
-    border: 2px solid var(--c-iris);
+    border: var(--border-w-2) solid var(--c-iris);
     border-radius: 2px;
     background: var(--c-base);
     cursor: pointer;

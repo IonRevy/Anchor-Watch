@@ -149,6 +149,25 @@ pub fn set_debug_mode(app: AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Deletes the logs (cleaning up, `cleanup.rs`): the one of the run before, and the last
+/// one unless it is being written now. Gives the bytes that went.
+pub(crate) fn delete_logs() -> u64 {
+    let Some(dir) = crate::crash::folder() else { return 0 };
+    let mut names = vec![BEFORE];
+    if !WRITING.load(Ordering::Relaxed) {
+        names.push(LOG);
+    }
+    let mut bytes = 0;
+    for name in names {
+        let path = dir.join(name);
+        let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+        if std::fs::remove_file(&path).is_ok() {
+            bytes += len;
+        }
+    }
+    bytes
+}
+
 /// Whether there is a log to show: debug mode is on, or was and left one.
 #[tauri::command]
 pub fn debug_log_kept() -> bool {

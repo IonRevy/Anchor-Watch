@@ -5,12 +5,13 @@
  *   --r-lg  panels, windows, dialogs
  *   --r-md  sub panels: the text box, group icons, polls, sound buttons, menus
  *   --r-sm  buttons, fields, list rows
+ *   --r-xs  small marks inside those: tags, thumbnails, dividers; --r-pill a full round end
  * Each level sits --step inside the one around it, so a button straight in a panel sits
  * two steps in (Layout/spacing guide.png). A box's 1px border counts: --pad-1 and --pad-2
  * are the paddings that put a bordered box's children one and two steps from its edge.
  * Buttons side by side are --btn-gap apart, and a divider has a step above and below it
  * and ends where the buttons beside it end.
- *   --fs-lg names and titles; --fs-sm everything else
+ *   --fs-lg names and titles; --fs-sm everything else; --fs-xs small notes and tags
  * Dividers (<hr>) are solid Highlight Med bars with no border.
  */
 :root {
@@ -35,19 +36,46 @@
   /* Every box's border: its color and how thick it is. */
   --border: var(--c-hl-med);
   --border-w: 1px;
+  /* A thicker line: a ring round what is picked or speaking, a drop outline, the focus ring. */
+  --border-w-2: 2px;
+  /* A divider's thickness, and any line drawn as one. */
+  --rule-w: 4px;
 
   --r-lg: 24px;
   --r-md: 15px;
   --r-sm: 6px;
+  --r-xs: 4px;
+  --r-pill: 999px;
   --step: 9px;
   --pad-1: calc(var(--step) - var(--border-w));
   --pad-2: calc(2 * var(--step) - var(--border-w));
   --btn-gap: 6px;
   /* The space between panels, everywhere. */
   --gap: 8px;
+  /* Smaller than a step: between an icon and its text, between lines that belong together. */
+  --gap-sm: 4px;
+  --gap-xs: 2px;
   --fs-lg: 20px;
   --fs-group: 24px;
   --fs-sm: 14px;
+  --fs-xs: 12px;
+  --fw-bold: 600;
+  /* A button's or a field's height, and a square button's side. */
+  --ctl-h: 36px;
+  /* The dark layer over what is behind a dialog or over a picture, and a floating box's shadow. */
+  --scrim-color: #000000;
+  --scrim-strength: 0.67;
+  --scrim: color-mix(in srgb, var(--scrim-color) calc(var(--scrim-strength) * 100%), transparent);
+  /* Lighter, behind a panel that opens beside what it belongs to; heavier, behind a picture shown full size. */
+  --scrim-light: #0004;
+  --scrim-heavy: #000d;
+  /* The one shadow, round anything that floats: an even dark edge, with no drop. */
+  --shadow-blur: 50px;
+  --shadow: 0 0 var(--shadow-blur) var(--scrim);
+  /* Words and icons over a picture or a video: white in every theme. */
+  --on-picture: #fff;
+  /* How faint something switched off, disabled or being dragged is. */
+  --dim: 0.5;
 
   /* Status bubbles */
   --st-online: var(--c-foam);
@@ -57,6 +85,7 @@
   --st-live: var(--c-love);
 
   --font: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
 }
 
 * {
@@ -97,57 +126,17 @@ button {
 
 button:disabled {
   cursor: default;
-  opacity: 0.5;
+  opacity: var(--dim);
 }
 
 input,
-textarea,
-select {
+textarea {
   font: inherit;
   color: inherit;
   user-select: text;
 }
 
-/* A dropdown's list is the app's own, not Windows': the look of a menu (Menu.svelte).
-   `base-select` is what lets the web view draw the list from these styles. */
-select,
-::picker(select) {
-  appearance: base-select;
-}
-select {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  cursor: pointer;
-}
-select::picker-icon {
-  color: var(--c-subtle);
-  transition: rotate 120ms;
-}
-select:open::picker-icon {
-  rotate: 180deg;
-}
-::picker(select) {
-  margin-top: 4px;
-  padding: var(--pad-1);
-  border: var(--border-w) solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--c-base);
-  color: var(--c-text);
-  box-shadow: 0 10px 30px #0008;
-  max-height: 320px;
-  overflow-y: auto;
-}
-select option {
-  padding: 7px 10px;
-  border-radius: var(--r-sm);
-  background: none;
-  color: inherit;
-  cursor: pointer;
-}
-select option:hover,
-select option:focus-visible {
+:focus-visible {
   background: var(--c-overlay);
   outline: none;
 }
@@ -162,7 +151,7 @@ select optgroup {
 }
 
 :focus-visible {
-  outline: 2px solid var(--c-foam);
+  outline: var(--border-w-2) solid var(--c-foam);
   outline-offset: 2px;
 }
 
@@ -177,7 +166,7 @@ select optgroup {
 }
 ::-webkit-scrollbar-thumb {
   background: var(--c-hl-med);
-  border-radius: 10px;
+  border-radius: var(--r-pill);
   border: 3px solid transparent;
   background-clip: padding-box;
 }
@@ -190,9 +179,9 @@ select optgroup {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 14px;
+  gap: var(--gap);
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
   border: var(--border-w) solid var(--border);
   border-radius: var(--r-sm);
   background: var(--c-overlay);
@@ -216,8 +205,8 @@ select optgroup {
 
 .field {
   width: 100%;
-  min-height: 36px;
-  padding: 6px 10px;
+  min-height: var(--ctl-h);
+  padding: var(--btn-gap) var(--pad-1);
   border: var(--border-w) solid var(--border);
   border-radius: var(--r-sm);
   background: var(--c-surface);
@@ -234,19 +223,19 @@ select optgroup {
 /* A /claude or /gpt command, in a foam box. The box is drawn with a shadow, not padding,
    so the text keeps its width (the text box lays a copy of the text over what is typed). */
 .llm-cmd {
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--c-foam);
-  box-shadow: 0 0 0 2px var(--c-foam);
+  box-shadow: 0 0 0 var(--border-w-2) var(--c-foam);
   color: var(--c-base);
 }
 
 hr {
   flex: none;
   width: 100%;
-  height: 4px;
+  height: var(--rule-w);
   margin: var(--step) 0;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--c-hl-med);
 }
 

@@ -65,11 +65,11 @@
         await app.updateSharing();
       } else {
         const cams = await looking;
-        if (!cams.length) return app.say('No camera found. Plug one in and try again.');
+        if (!cams.length) return app.fail('No camera found. Plug one in and try again.');
         oncamera(cams.length === 1 ? cams[0] : null);
       }
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     } finally {
       cameraBusy = false;
     }
@@ -174,7 +174,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    padding: 0 3px;
+    padding: 0 var(--gap-sm);
     /* Two lines as tall as the buttons beside them. */
     line-height: 17px;
   }

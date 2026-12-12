@@ -7,14 +7,12 @@
 
 use std::path::PathBuf;
 
-use tauri::AppHandle;
-
 /// Far more than a theme takes (a few dozen short values).
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 40;
 const MAX_THEMES: usize = 200;
 
-fn dir(_app: &AppHandle) -> Result<PathBuf, String> {
+fn dir() -> Result<PathBuf, String> {
     let base = match crate::dev_var("AW_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
         None => crate::folders::data().map_err(|e| format!("Themes have no folder: {e}"))?,
@@ -84,19 +82,19 @@ fn names(dir: &std::path::Path) -> Vec<String> {
 
 /// The saved themes' names, in alphabetical order.
 #[tauri::command]
-pub fn themes(app: AppHandle) -> Result<Vec<String>, String> {
-    Ok(names(&dir(&app)?))
+pub fn themes() -> Result<Vec<String>, String> {
+    Ok(names(&dir()?))
 }
 
 /// Saves a theme under `name` (in place of one with that name). Gives the name it got.
 #[tauri::command]
-pub fn save_theme(app: AppHandle, name: String, json: String) -> Result<String, String> {
+pub fn save_theme(name: String, json: String) -> Result<String, String> {
     let name = clean_name(&name);
     if name.is_empty() {
         return Err("Give the theme a name with letters or digits.".into());
     }
     checked(&json)?;
-    let dir = dir(&app)?;
+    let dir = dir()?;
     let path = dir.join(format!("{name}.json"));
     if !path.exists() && names(&dir).len() >= MAX_THEMES {
         return Err(format!(
@@ -109,9 +107,9 @@ pub fn save_theme(app: AppHandle, name: String, json: String) -> Result<String, 
 
 /// A saved theme's JSON.
 #[tauri::command]
-pub fn theme(app: AppHandle, name: String) -> Result<String, String> {
+pub fn theme(name: String) -> Result<String, String> {
     let name = clean_name(&name);
-    let path = dir(&app)?.join(format!("{name}.json"));
+    let path = dir()?.join(format!("{name}.json"));
     let size = std::fs::metadata(&path)
         .map_err(|_| format!("There is no theme named {name}."))?
         .len();
@@ -122,9 +120,9 @@ pub fn theme(app: AppHandle, name: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn delete_theme(app: AppHandle, name: String) -> Result<(), String> {
+pub fn delete_theme(name: String) -> Result<(), String> {
     let name = clean_name(&name);
-    let path = dir(&app)?.join(format!("{name}.json"));
+    let path = dir()?.join(format!("{name}.json"));
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

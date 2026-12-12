@@ -16,12 +16,13 @@
   import { plugins } from '../../lib/plugins.svelte';
   import CaptureMethod from '../CaptureMethod.svelte';
   import GpuPreference from '../GpuPreference.svelte';
+  import Select from '../Select.svelte';
   import Switch from '../Switch.svelte';
 
-  const ANCHOR_WATCH = 'anchor-watch.exe';
+  const ANCHOR_WATCH = 'Anchor Watch.exe';
   /** Offered whether it has sound open or not: Anchor Watch itself. */
   const VOICE_APPS: AudioApp[] = [{ exe: ANCHOR_WATCH, name: 'Anchor Watch', playing: false }];
-  const isAnchorWatch = (t: HostTrack) => t.kind === 'app' && t.target?.toLowerCase() === ANCHOR_WATCH;
+  const isAnchorWatch = (t: HostTrack) => t.kind === 'app' && t.target?.toLowerCase() === ANCHOR_WATCH.toLowerCase();
   /** The microphone and Anchor Watch are heard in the call already: in clips only. */
   const clipsOnly = (t: HostTrack) => t.kind === 'input' || isAnchorWatch(t);
   const PLAYS: [TrackPlays, string][] = [
@@ -62,7 +63,7 @@
     try {
       await job();
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     }
     await load();
     busy = false;
@@ -85,7 +86,7 @@
       const mic = tracks.find((t) => t.kind === 'input');
       await add('input', mic?.target ?? null, 'Microphone', 'muted');
       await add('app', ANCHOR_WATCH, 'Anchor Watch', 'muted');
-      for (const t of rest.filter((x) => !(x.kind === 'app' && x.target?.toLowerCase() === ANCHOR_WATCH)).slice(0, MAX_TRACKS - 2)) {
+      for (const t of rest.filter((x) => !(x.kind === 'app' && x.target?.toLowerCase() === ANCHOR_WATCH.toLowerCase())).slice(0, MAX_TRACKS - 2)) {
         await add(t.kind, t.target, t.name, t.plays);
       }
     });
@@ -114,26 +115,23 @@
       <span class="num">Track {i + 1}</span>
       <input class="field name" value={t.name} maxlength="40" aria-label="Track {i + 1} name" onchange={(e) => void run(() => updateAudioTrack(t.id, { name: (e.currentTarget as HTMLInputElement).value }))} />
       {#if t.kind === 'input'}
-        <select class="field" aria-label="Microphone" value={t.target ?? ''} onchange={(e) => void run(() => updateAudioTrack(t.id, { target: (e.currentTarget as HTMLSelectElement).value || null }))}>
-          <option value="">Windows default microphone</option>
-          {#each inputs as d (d.id)}<option value={d.id}>{d.name}</option>{/each}
-        </select>
+        <Select label="Microphone" value={t.target ?? ''} options={[{ value: '', label: 'Windows default microphone' }, ...inputs.map((d) => ({ value: d.id, label: d.name }))]} onchange={(v) => void run(() => updateAudioTrack(t.id, { target: v || null }))} />
       {:else if i === 1 && isAnchorWatch(t)}
         <span class="kind">Anchor Watch (always track 2)</span>
       {:else if t.kind === 'app'}
-        <select class="field" aria-label="App" value={t.target ?? ''} onchange={(e) => void run(() => updateAudioTrack(t.id, { target: (e.currentTarget as HTMLSelectElement).value, name: appName((e.currentTarget as HTMLSelectElement).value) }))}>
-          {#if t.target && !appChoices.some((a) => a.exe.toLowerCase() === t.target?.toLowerCase())}<option value={t.target}>{appName(t.target)}</option>{/if}
-          {#each appChoices as a (a.exe)}<option value={a.exe}>{a.name}</option>{/each}
-        </select>
+        <Select
+          label="App"
+          value={t.target ?? ''}
+          options={[...(t.target && !appChoices.some((a) => a.exe.toLowerCase() === t.target?.toLowerCase()) ? [{ value: t.target, label: appName(t.target) }] : []), ...appChoices.map((a) => ({ value: a.exe, label: a.name }))]}
+          onchange={(v) => void run(() => updateAudioTrack(t.id, { target: v, name: appName(v) }))}
+        />
       {:else}
         <span class="kind">Everything this PC plays</span>
       {/if}
       {#if clipsOnly(t)}
-        <select class="field plays" aria-label="Who hears it" disabled><option>Clips only</option></select>
+        <Select class="plays" label="Who hears it" disabled value="Clips only" options={[{ value: 'Clips only', label: 'Clips only' }]} />
       {:else}
-        <select class="field plays" aria-label="Who hears it" value={t.plays} onchange={(e) => void run(async () => setTrackPlays(t.id, (e.currentTarget as HTMLSelectElement).value as TrackPlays))}>
-          {#each PLAYS as [id, label] (id)}<option value={id}>{label}</option>{/each}
-        </select>
+        <Select class="plays" label="Who hears it" value={t.plays} options={PLAYS.map(([id, label]) => ({ value: id, label }))} onchange={(v) => void run(async () => setTrackPlays(t.id, v))} />
       {/if}
       <button class="icon" aria-label="Remove track {i + 1}" disabled={live || busy || (usual && i < 2)} onclick={() => void run(() => removeAudioTrack(t.id))}><Icon name="trash" size={18} /></button>
       {#if t.note}<span class="note">{t.note.message}</span>{/if}
@@ -147,10 +145,7 @@
   {#if !usual}<button class="btn primary" disabled={live || busy} onclick={useUsual}>Use the usual tracks</button>{/if}
   <button class="btn" disabled={live || busy || tracks.length >= MAX_TRACKS} onclick={() => void run(() => add('input', null, 'Microphone', 'muted'))}>Add microphone</button>
   <button class="btn" disabled={live || busy || tracks.length >= MAX_TRACKS} onclick={() => void run(() => add('desktop', null, 'Desktop', 'source'))}>Add desktop</button>
-  <select class="field app" aria-label="App to add" bind:value={addApp} disabled={live || busy || tracks.length >= MAX_TRACKS}>
-    <option value="">Add an app…</option>
-    {#each appChoices.filter((a) => a.exe.toLowerCase() !== ANCHOR_WATCH || !usual) as a (a.exe)}<option value={a.exe}>{a.name}</option>{/each}
-  </select>
+  <Select class="app" label="App to add" bind:value={addApp} disabled={live || busy || tracks.length >= MAX_TRACKS} options={[{ value: '', label: 'Add an app…' }, ...appChoices.filter((a) => a.exe.toLowerCase() !== ANCHOR_WATCH || !usual).map((a) => ({ value: a.exe, label: a.name }))]} />
   {#if addApp}<button class="btn" disabled={live || busy} onclick={() => void run(async () => { await add('app', addApp, appName(addApp), 'source'); addApp = ''; })}>Add</button>{/if}
 </div>
 
@@ -172,8 +167,8 @@
   .capture {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-top: 16px;
+    gap: var(--btn-gap);
+    margin-top: calc(2 * var(--step));
   }
   .capture .muted {
     margin: 0;
@@ -181,21 +176,21 @@
   .tracks {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-top: 6px;
+    gap: var(--gap);
+    margin-top: var(--btn-gap);
   }
   .track {
     display: grid;
     grid-template-columns: 62px minmax(90px, 1fr) minmax(120px, 1.4fr) 170px 32px;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .num {
     color: var(--c-subtle);
   }
   .kind {
     color: var(--c-muted);
-    padding: 0 4px;
+    padding: 0 var(--gap-sm);
   }
   .note {
     grid-column: 2 / -1;
@@ -206,7 +201,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 4px;
+    padding: var(--gap-sm);
     border: none;
     background: none;
     color: var(--c-subtle);
@@ -217,7 +212,7 @@
   .rowbtns {
     flex-wrap: wrap;
   }
-  .app {
+  .rowbtns :global(.app) {
     width: auto;
     min-width: 150px;
   }

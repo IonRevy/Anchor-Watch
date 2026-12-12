@@ -21,7 +21,6 @@ use std::time::Duration;
 use aw_canvas::{Area, Effect, MaskImage, Picture, Place};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
-use tauri::AppHandle;
 
 use crate::studio::SourceRef;
 
@@ -223,7 +222,7 @@ impl Shared {
 }
 
 /// Where mask pictures are kept; set once at start.
-pub fn init(_app: &AppHandle) {
+pub fn init() {
     let base = match crate::dev_var("AW_DATA_DIR") {
         Some(dir) => Some(PathBuf::from(dir)),
         None => crate::folders::data().ok(),

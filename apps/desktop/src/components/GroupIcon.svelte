@@ -46,7 +46,7 @@
   }
   /* Over two colors the initials are always light, with a little shade to stand out. */
   .colors {
-    color: #fff;
-    text-shadow: 0 1px 3px #0009;
+    color: var(--on-picture);
+    text-shadow: 0 1px 3px var(--scrim);
   }
 </style>

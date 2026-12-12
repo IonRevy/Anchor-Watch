@@ -1,8 +1,11 @@
-//! Messages shared between the Tauri front end and the Rust core, and the signaling
-//! messages exchanged between host and viewer. [`h264`] holds the H.264 basics that clips,
-//! outputs, encoders and decoders share, and [`bits`] the bit reader under them.
+//! Messages shared between the Tauri front end and the Rust core, and the messages two
+//! copies of the app exchange. Every copy is a node ([`node`]): it shares channels of its
+//! own and watches other nodes'. [`h264`] and [`hevc`] hold the basics of the two video
+//! formats that clips, outputs, encoders and decoders share, [`bits`] the bit reader
+//! under them, and [`limit`] the limits on what a node takes from another.
 //!
-//! Host and viewer talk over two paths. Before WebRTC is up, the viewer uses HTTP on the
+//! For one channel, the node that shares it is the host and a node that watches it a
+//! viewer. They talk over two paths. Before WebRTC is up, the viewer uses HTTP on the
 //! host's signaling port: `GET /v1/info` returns [`HostInfo`], `POST /v1/join` sends a
 //! [`JoinRequest`] and gets a [`JoinResponse`] or a [`Refusal`], and `POST /v1/leave`
 //! sends [`LeaveRequest`]. Once connected, the host sends [`Control`] messages as JSON

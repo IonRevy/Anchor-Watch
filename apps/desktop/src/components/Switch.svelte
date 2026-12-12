@@ -30,7 +30,7 @@
     height: 20px;
     padding: 0;
     border: 0;
-    border-radius: 10px;
+    border-radius: var(--r-pill);
     background: var(--c-hl-med);
     cursor: pointer;
     transition: background 0.15s;
@@ -41,7 +41,7 @@
   }
 
   .switch:disabled {
-    opacity: 0.45;
+    opacity: var(--dim);
     cursor: not-allowed;
   }
 

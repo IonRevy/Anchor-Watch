@@ -49,6 +49,11 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 /// both routers are in the way and nobody relays. Trying on would never end, and would
 /// tell the viewer nothing.
 const NO_PATH_TRIES: u32 = 2;
+/// The longest wait after being told "no room here" (the node answered: only its places
+/// are taken), for the first [`NO_ROOM_QUICK_TRIES`] such answers in a row. After those
+/// the usual waits apply.
+const NO_ROOM_WAIT: Duration = Duration::from_secs(1);
+const NO_ROOM_QUICK_TRIES: u32 = 10;
 /// Waits between reconnection attempts; the last one repeats until the viewer leaves.
 const BACKOFF: [Duration; 5] = [
     Duration::from_millis(500),
@@ -62,7 +67,7 @@ pub enum WatchEvent {
     /// Media can flow now.
     Connected,
     Video {
-        /// H.264 Annex B, starting with a keyframe after any loss.
+        /// H.264 or HEVC, Annex B, starting with a keyframe after any loss.
         data: Vec<u8>,
         keyframe: bool,
         /// When the host captured it, on our clock (ms since the Unix epoch).
@@ -752,9 +757,24 @@ pub struct WatchSession {
     supervisor: Option<JoinHandle<()>>,
     stats: Arc<Mutex<WatchStats>>,
     keyframe_wanted: Arc<AtomicBool>,
+    /// For [`Self::mover`]: the supervisor's own word that a connection ended, and the
+    /// mark that says this one is left on purpose.
+    ended_tx: mpsc::Sender<EndReason>,
+    leaving: Arc<AtomicBool>,
 }
 
 impl WatchSession {
+    /// Something to call to leave the node the stream comes from now and join again at
+    /// once, wherever [`WatchConfig::reroute`] says: for moving to a nearer node while
+    /// nothing is wrong with this one. The node left is told, so its seat is free.
+    pub fn mover(&self) -> impl Fn() + Send + Sync + 'static {
+        let (ended, leaving) = (Mutex::new(self.ended_tx.clone()), self.leaving.clone());
+        move || {
+            leaving.store(true, Ordering::Relaxed);
+            let _ = ended.lock().unwrap().send(EndReason::Moved);
+        }
+    }
+
     /// Joins once and returns why if that fails (wrong code, host unreachable), so the
     /// viewer hears at once. After that, drops are retried in the background until the
     /// session is dropped. `on_event` gets every event from every connection, plus
@@ -783,10 +803,13 @@ impl WatchSession {
         )?;
         let joined = first.joined.clone();
         let stop = Arc::new(AtomicBool::new(false));
+        let leaving = Arc::new(AtomicBool::new(false));
+        let mover = ended_tx.clone();
         let supervisor = {
             let mut supervisor = Supervisor {
                 config,
                 sink,
+                leaving: leaving.clone(),
                 ended_tx,
                 ended_rx,
                 media_up,
@@ -806,6 +829,8 @@ impl WatchSession {
             supervisor: Some(supervisor),
             stats,
             keyframe_wanted,
+            ended_tx: mover,
+            leaving,
         })
     }
 
@@ -876,6 +901,8 @@ struct Supervisor {
     stop: Arc<AtomicBool>,
     token: String,
     keyframe_wanted: Arc<AtomicBool>,
+    /// The connection is being left on purpose ([`WatchSession::mover`]).
+    leaving: Arc<AtomicBool>,
 }
 
 impl Supervisor {
@@ -907,8 +934,15 @@ impl Supervisor {
                 self.emit(WatchEvent::Ended(reason));
                 return;
             }
+            let leaving = self.leaving.swap(false, Ordering::Relaxed);
             if let Some(dropped) = current.take() {
-                dropped.abandon();
+                // Left for a nearer node: the one left is told, and its seat is free.
+                // Otherwise it is not, and keeps the seat for when we are back.
+                if leaving {
+                    drop(dropped);
+                } else {
+                    dropped.abandon();
+                }
             }
             let was_up = self.media_up.swap(false, Ordering::Relaxed);
             ever_up |= was_up;
@@ -941,12 +975,18 @@ impl Supervisor {
     /// wait (the host moved: no point waiting).
     fn rejoin(&mut self, attempt: &mut u32, at_once: bool) -> Option<Watcher> {
         let mut now = at_once;
+        // Answers of "no room here" in a row. Someone answered, so the group is there and
+        // only the places are taken: when the node that passed the channel on has just
+        // gone, the streamer's place stays taken for a few seconds until it notices, and
+        // a long wait then is seconds without a picture for nothing.
+        let mut no_room = 0u32;
         loop {
             *attempt += 1;
             let wait = if std::mem::take(&mut now) {
                 Duration::ZERO
             } else {
-                BACKOFF[(*attempt as usize - 1).min(BACKOFF.len() - 1)]
+                let usual = BACKOFF[(*attempt as usize - 1).min(BACKOFF.len() - 1)];
+                if (1..=NO_ROOM_QUICK_TRIES).contains(&no_room) { usual.min(NO_ROOM_WAIT) } else { usual }
             };
             self.emit(WatchEvent::Reconnecting {
                 attempt: *attempt,
@@ -995,11 +1035,16 @@ impl Supervisor {
                 // Another node may have the channel: choose again next time.
                 Err(SignalError::Refused(r)) => {
                     eprintln!("watch: refused ({}); choosing again", r.message);
+                    if r.reason == RefusalReason::Full {
+                        no_room += 1;
+                        continue;
+                    }
                 }
                 // Nothing answers there now: the next try may find it back, or another way.
                 Err(SignalError::Unreachable(_)) => {}
                 Err(SignalError::Protocol(e)) => eprintln!("watch: rejoining failed: {e}"),
             }
+            no_room = 0;
         }
     }
 }

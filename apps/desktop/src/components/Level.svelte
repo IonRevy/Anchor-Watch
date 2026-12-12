@@ -185,6 +185,6 @@
     height: var(--knob);
   }
   .level:has(input:focus-visible) .knob {
-    box-shadow: 0 0 0 2px var(--c-foam);
+    box-shadow: 0 0 0 var(--border-w-2) var(--c-foam);
   }
 </style>

@@ -10,7 +10,7 @@
 //!   marks its sender online at the node, whether or not our polls reach them.
 //! - `friend` / `friend-ok` / `unfriend`: friend requests (with an invite's token, or not)
 //!   and their answers. `join`: an invite into a group.
-//! - `group`: a group's copy, merged on both sides.
+//! - `group`: a group's log of signed changes, played again on both sides.
 //! - `presence`: online or away, the voice channel one is in, sharing or not, the
 //!   picture's hash, LLMs connected.
 //! - `msg`: a chat message; `history`: older messages of a room; `blob`: a piece of a
@@ -44,13 +44,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use aw_proto::limit::{self, Downloads};
-use aw_proto::node::{NodeCard, base64_decode, base64_encode, is_node_id};
+use aw_proto::node::{NodeCard, base64_decode, is_node_id};
 use aw_proto::{Refusal, RefusalReason};
 use aw_social::chat::{self, Body, ChatStore, Message};
 use aw_social::crypto;
 use aw_social::friendcode::{self, CodeKeys};
 use aw_social::group::{Action, Event, GroupCopy, Icon};
-use aw_social::identity::{Envelope, Identity, PeerKeys, hex, now_ms, safety_words};
+use aw_social::identity::{Envelope, Identity, PeerKeys, UNKNOWN_SESSION, bytes_of, hex, now_ms, safety_words, with_bytes};
 use aw_social::social::{
     AddressRecord, ChannelKind, Friend, Group, Invite, InviteLink, Left, Loaded, Member, Reach,
     Request, SocialData, clean_name,
@@ -140,8 +140,6 @@ const RELAY_CREDS_FRESH: Duration = Duration::from_secs(115 * 60);
 /// works (the DHT forgets what is not refreshed), and this soon after a try that failed.
 const CODE_REPUBLISH_EVERY: Duration = aw_dht::REPUBLISH_EVERY;
 const CODE_RETRY_AFTER: Duration = Duration::from_secs(60);
-/// What a peer answers to a message sealed under a session it does not have.
-const UNKNOWN_SESSION: &str = "unknown session";
 /// Tries of ways to contacts in flight at once, over all contacts.
 const MAX_TRIES_IN_FLIGHT: usize = 64;
 
@@ -162,25 +160,19 @@ pub struct Presence {
     /// Sharing a screen or camera in the voice channel.
     #[serde(default)]
     pub live: bool,
+    /// An intro is chosen: joining a voice channel plays it, so those in it wait for
+    /// it and do not play the join sound.
+    #[serde(default)]
+    pub intro: bool,
     /// The profile picture's hash.
     #[serde(default)]
     pub avatar: Option<String>,
     /// The header's hash: the picture behind their card.
     #[serde(default)]
     pub header: Option<String>,
-    /// Rooms this member saved (they give older messages to others).
+    /// A tunnel this member offers: the group, and the game's port and protocol.
     #[serde(default)]
-    pub saved: Vec<String>,
-    /// A tunnel this member offers: the group, and the game's port and protocol. One
-    /// that does not read as an offer is dropped, and the rest of the presence kept.
-    #[serde(default, deserialize_with = "lenient_tunnel")]
     pub tunnel: Option<TunnelOffer>,
-}
-
-/// Reads a tunnel offer, or None when what was sent is not one, so a member whose
-/// offer is odd still shows as online, in voice, with their picture.
-fn lenient_tunnel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<TunnelOffer>, D::Error> {
-    Ok(Option::<Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// One way to reach a node's signaling: its TCP port, its media socket over ours, or
@@ -282,8 +274,10 @@ pub struct Social {
     app: AppHandle,
     presence: Mutex<HashMap<String, Presence>>,
     mine: Mutex<Presence>,
-    /// When each room was last read (its newest message's time).
+    /// When each room was last read (its newest message's time). Those of kept chats are
+    /// in `reads.bin`, sealed, so what was read before a restart is not counted as new after it.
     reads: Mutex<HashMap<String, f64>>,
+    reads_path: PathBuf,
     /// When a reconnect to each contact was last started.
     reconnect_tried: Mutex<HashMap<String, Instant>>,
     /// Contacts waiting for a reconnect worker, and how many workers run.
@@ -313,6 +307,16 @@ pub struct Social {
     lan: Mutex<Option<Arc<LanBrowser>>>,
     /// Files being fetched.
     fetching: Mutex<HashSet<String>>,
+    /// Files whose fetch stopped part way, by hash.
+    partials: Mutex<HashMap<String, Partial>>,
+    /// Fetches the user paused, by hash, and what wakes one when it is taken up again.
+    paused: Mutex<HashSet<String>>,
+    resumed: std::sync::Condvar,
+    /// Fetches the user gave up, by hash.
+    canceled: Mutex<HashSet<String>>,
+    /// Downloads from this PC its user stopped: who and which file, and when. That person
+    /// is refused the file's pieces for `REFUSED_FOR`, so the pieces on their way end it.
+    stopped: Mutex<HashMap<(String, String), Instant>>,
     /// The biggest file this user sends, in bytes.
     send_limit: AtomicU64,
     /// Pictures that turned out unusable (too big, or not what their hash says): not
@@ -438,6 +442,7 @@ impl Outbox {
     fn load(path: &Path) -> Self {
         let by_peer: HashMap<String, VecDeque<Value>> = std::fs::read(path)
             .ok()
+            .and_then(|sealed| aw_social::crypto::unprotect(&sealed).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let mut outbox = Self::default();
@@ -460,7 +465,8 @@ impl Outbox {
         if !self.dirty {
             return;
         }
-        let written = serde_json::to_vec(&self.by_peer).ok().and_then(|bytes| {
+        // Sealed for this Windows account: what waits is other people's messages.
+        let written = serde_json::to_vec(&self.by_peer).ok().and_then(|bytes| aw_social::crypto::protect(&bytes).ok()).and_then(|bytes| {
             let temp = path.with_extension("tmp");
             std::fs::write(&temp, bytes).ok()?;
             std::fs::rename(&temp, path).ok()
@@ -595,7 +601,7 @@ impl Social {
         if dht_on {
             dht.start();
         }
-        let (data, loaded) = SocialData::load_checked(&dir.join("social.json"));
+        let (data, loaded) = SocialData::load_checked(&dir.join("social.bin"));
         let notice = match loaded {
             Loaded::Damaged {
                 kept: Some(kept), ..
@@ -629,12 +635,13 @@ impl Social {
             app: app.clone(),
             presence: Mutex::new(HashMap::new()),
             mine: Mutex::new(mine),
-            reads: Mutex::new(HashMap::new()),
+            reads: Mutex::new(std::fs::read(dir.join("reads.bin")).ok().and_then(|sealed| aw_social::crypto::unprotect(&sealed).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()),
+            reads_path: dir.join("reads.bin"),
             reconnect_tried: Mutex::new(HashMap::new()),
             reconnect_queue: Mutex::new(VecDeque::new()),
             reconnecting: AtomicUsize::new(0),
             network: Mutex::new(None),
-            outbox_path: dir.join("outbox.json"),
+            outbox_path: dir.join("outbox.bin"),
             lan_seen: Mutex::new(HashSet::new()),
             holding: Mutex::new(HashSet::new()),
             flushing: Mutex::new(HashSet::new()),
@@ -645,6 +652,11 @@ impl Social {
             fetched: Mutex::new(HashSet::new()),
             lan: Mutex::new(None),
             fetching: Mutex::new(HashSet::new()),
+            partials: Mutex::new(HashMap::new()),
+            paused: Mutex::new(HashSet::new()),
+            resumed: std::sync::Condvar::new(),
+            canceled: Mutex::new(HashSet::new()),
+            stopped: Mutex::new(HashMap::new()),
             send_limit: AtomicU64::new(chat::DEFAULT_MAX_FILE),
             bad_pictures: Mutex::new(HashSet::new()),
             blob_rooms: Mutex::new(HashMap::new()),
@@ -659,7 +671,7 @@ impl Social {
             punches_taken: Mutex::new(HashMap::new()),
             dht,
             published: Mutex::new(None),
-            outbox: Mutex::new(Outbox::load(&dir.join("outbox.json"))),
+            outbox: Mutex::new(Outbox::load(&dir.join("outbox.bin"))),
             forwarded: Mutex::new(HashMap::new()),
             rtc_waiting: Mutex::new(HashMap::new()),
             rtc_via: Mutex::new(HashMap::new()),
@@ -695,7 +707,7 @@ impl Social {
     }
 
     fn save(&self, data: &SocialData) {
-        if let Err(e) = data.save(&self.dir.join("social.json")) {
+        if let Err(e) = data.save(&self.dir.join("social.bin")) {
             eprintln!("social: could not save: {e:#}");
         }
     }
@@ -1992,6 +2004,8 @@ impl Social {
             }
             "history" => self.on_history(&peer, &payload),
             "blob" => self.on_blob(&peer, &payload),
+            "blob-map" => self.on_blob_map(&peer, &payload),
+            "blob-note" => self.on_blob_note(&peer, &payload),
             // A plugin this user has on, asked for by someone they know (`plugin_exchange`).
             kind @ ("plugin-offer" | "plugin-piece") => crate::plugin_exchange::answer(self, &peer, kind, &payload),
             "rtc" => {
@@ -2500,6 +2514,9 @@ impl Social {
     /// Hands the group's current key to its members who are online (or to `only`).
     /// Sealed for each, like every message; never kept waiting for someone who is
     /// away, since what waits is written to disk: they ask when they are back.
+    ///
+    /// The key is not used for anything yet: it is handed on so every member has it when
+    /// a use is built (`aw_social::group`, "Keys"). Membership is the log's alone.
     fn send_group_key(self: &Arc<Self>, gid: &str, only: Option<&str>) {
         let (key, members) = {
             let data = self.data.lock().unwrap();
@@ -2681,6 +2698,10 @@ impl Social {
         if group.was_kicked(peer) {
             bail!("You were removed from this group. A member has to add you back.");
         }
+        // The same for someone who left: an invite does not undo it, a member does.
+        if group.has_left(peer) {
+            bail!("You left this group. A member has to add you back.");
+        }
         let added = group.add_member(
             &Member {
                 id: peer.to_string(),
@@ -2714,11 +2735,6 @@ impl Social {
             "card": self.node.card(),
             "nodeToken": self.node.token_for(peer),
         }))
-    }
-
-    /// Where the file with this hash is, if it is here.
-    pub(crate) fn staged_path(&self, hash: &str) -> Option<PathBuf> {
-        self.blob_path(hash)
     }
 
     /// Whether `peer` is someone this user knows: a friend, or a member of a group they
@@ -2764,12 +2780,14 @@ impl Social {
         if !members.iter().any(|x| x == peer) || !members.contains(&m.author) {
             bail!("not a member of that room");
         }
-        self.take_message(m)?;
+        self.take_message(m, false)?;
         Ok(json!({}))
     }
 
     /// Checks and stores a message from anyone; tells the page about a new one.
-    fn take_message(self: &Arc<Self>, m: Message) -> Result<bool> {
+    /// `old`: it comes with a room's history, not as it was written, and the page is told
+    /// so (nothing sounds for it).
+    fn take_message(self: &Arc<Self>, m: Message, old: bool) -> Result<bool> {
         let keys = self
             .keys_of(&m.author)
             .ok_or_else(|| anyhow!("unknown author"))?;
@@ -2807,7 +2825,7 @@ impl Social {
             }
             let _ = self
                 .app
-                .emit("chat", json!({ "room": room, "message": for_page(m) }));
+                .emit("chat", json!({ "room": room, "message": for_page(m), "old": old }));
             // Voice memos are small: fetched at once, so they play straight away.
             if memo && let Some((hash, size, _)) = files.into_iter().next() {
                 let s = self.clone();
@@ -2851,6 +2869,7 @@ impl Social {
         if download && let Err(wait) = self.downloads_out.begin(peer, hash) {
             bail!("{}", limit::wait_text(wait));
         }
+        self.not_refused(peer, hash)?;
         let offset = payload["offset"].as_u64().unwrap_or(0);
         let len = payload["len"]
             .as_u64()
@@ -2862,11 +2881,121 @@ impl Social {
         f.seek(SeekFrom::Start(offset.min(size)))?;
         let mut buf = vec![0u8; len.min(size.saturating_sub(offset)) as usize];
         f.read_exact(&mut buf)?;
-        Ok(json!({ "size": size, "data": base64_encode(&buf) }))
+        // A download says how much of the file it has with each piece it asks for: what
+        // this PC's user is shown of it, under the file in the chat.
+        if download && let Some(have) = payload["have"].as_u64() {
+            self.sending(peer, hash, have, size, "going");
+        }
+        Ok(with_bytes(json!({ "size": size }), &buf))
+    }
+
+    /// A word from someone downloading a file from here: the download was paused, is
+    /// done, or stopped. Only shown to this PC's user; nothing is sent for it.
+    fn on_blob_note(&self, peer: &str, payload: &Value) -> Result<Value> {
+        let hash = payload["hash"].as_str().unwrap_or("");
+        let (path, download) = self
+            .blob_for(peer, payload["room"].as_str(), hash)
+            .ok_or_else(|| anyhow!("no such file here"))?;
+        let state = match payload["state"].as_str() {
+            Some("paused") => "paused",
+            Some("done") => "done",
+            _ => "stopped",
+        };
+        if download {
+            let size = std::fs::metadata(&path)?.len();
+            self.sending(peer, hash, payload["have"].as_u64().unwrap_or(0), size, state);
+        }
+        Ok(json!({}))
+    }
+
+    fn sending(&self, peer: &str, hash: &str, have: u64, size: u64, state: &str) {
+        let _ = self.app.emit("file-sending", json!({ "hash": hash, "peer": peer, "have": have.min(size), "size": size, "state": state }));
+    }
+
+    /// Fails for someone whose download of this file was just stopped here.
+    fn not_refused(&self, peer: &str, hash: &str) -> Result<()> {
+        let mut refused = self.stopped.lock().unwrap();
+        if refused.is_empty() {
+            return Ok(());
+        }
+        refused.retain(|_, at| at.elapsed() < REFUSED_FOR);
+        if refused.contains_key(&(peer.to_string(), hash.to_string())) {
+            bail!("{STOPPED_BY_SENDER}");
+        }
+        Ok(())
+    }
+
+    /// Stops someone's download of a file from this PC: the pieces they ask for next are
+    /// refused, which ends it there. They may start it again later.
+    pub fn stop_sending(&self, peer: &str, hash: &str) {
+        self.stopped.lock().unwrap().insert((peer.to_string(), hash.to_string()), Instant::now());
+        self.sending(peer, hash, 0, 0, "stopped");
+    }
+
+    /// Gives a fetch under way up: what came of the file is thrown away.
+    pub fn cancel_file(&self, hash: &str) {
+        if self.fetching.lock().unwrap().contains(hash) {
+            self.canceled.lock().unwrap().insert(hash.to_string());
+            self.resume_file(hash);
+        }
+    }
+
+    /// Pauses a fetch under way: the pieces asked for still come, no more are asked for.
+    pub fn pause_file(&self, hash: &str) {
+        if self.fetching.lock().unwrap().contains(hash) {
+            self.paused.lock().unwrap().insert(hash.to_string());
+        }
+    }
+
+    /// Takes a paused fetch up again.
+    pub fn resume_file(&self, hash: &str) {
+        self.paused.lock().unwrap().remove(hash);
+        self.resumed.notify_all();
+    }
+
+    /// Tells the members a file was coming from what became of the download.
+    fn note_sources(self: &Arc<Self>, sources: &[String], room: &str, hash: &str, have: u64, state: &str) {
+        let payload = json!({ "t": "blob-note", "room": room, "hash": hash, "have": have, "state": state });
+        for from in sources {
+            let (social, from, payload) = (self.clone(), from.clone(), payload.clone());
+            std::thread::spawn(move || {
+                let _ = social.request(&from, &payload);
+            });
+        }
+    }
+
+    /// The hashes of a file's pieces, `count` of them from piece `from`: what the one who
+    /// fetches it checks each piece against, so a piece that arrived wrong is asked for
+    /// again alone, a fetch that stopped carries on, and pieces can come from several
+    /// members. Who may ask, and how often, is as for the pieces themselves.
+    fn on_blob_map(&self, peer: &str, payload: &Value) -> Result<Value> {
+        let hash = payload["hash"].as_str().unwrap_or("");
+        let (path, download) = self
+            .blob_for(peer, payload["room"].as_str(), hash)
+            .ok_or_else(|| anyhow!("no such file here"))?;
+        if download && let Err(wait) = self.downloads_out.begin(peer, hash) {
+            bail!("{}", limit::wait_text(wait));
+        }
+        self.not_refused(peer, hash)?;
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(&path)?;
+        let size = f.metadata()?.len();
+        let pieces = size.div_ceil(chat::PIECE);
+        let from = payload["from"].as_u64().unwrap_or(0).min(pieces);
+        let count = payload["count"].as_u64().unwrap_or(MAP_PAGE).min(MAP_PAGE).min(pieces - from);
+        f.seek(SeekFrom::Start(from * chat::PIECE))?;
+        let mut hashes = Vec::with_capacity(count as usize * 32);
+        let mut buf = vec![0u8; chat::PIECE as usize];
+        for i in from..from + count {
+            let len = (size - i * chat::PIECE).min(chat::PIECE) as usize;
+            f.read_exact(&mut buf[..len])?;
+            hashes.extend_from_slice(&crypto::sha256(&buf[..len]));
+        }
+        Ok(with_bytes(json!({ "size": size }), &hashes))
     }
 
     /// Where a file (or picture) with this hash is kept here.
-    fn blob_path(&self, hash: &str) -> Option<PathBuf> {
+    pub(crate) fn blob_path(&self, hash: &str) -> Option<PathBuf> {
         if !chat::is_hash(hash) {
             return None;
         }
@@ -3531,13 +3660,20 @@ impl Social {
             let (s, p) = (self.clone(), p.clone());
             std::thread::spawn(move || {
                 let told = s.request(&id, &json!({ "t": "presence", "presence": p }));
+                let taken = told.is_ok();
                 match told {
                     Ok(_) => {
-                        s.presence_told.lock().unwrap().insert(id.clone(), p);
+                        s.presence_told.lock().unwrap().insert(id.clone(), p.clone());
                     }
                     Err(e) => eprintln!("social: presence to {id}: {e:#}"),
                 }
                 s.presence_going.lock().unwrap().remove(&id);
+                // It changed again while this was on its way: they are told the newer one
+                // now, not on the next tick. (Only after an answer: one who does not
+                // answer waits for the tick as before.)
+                if taken && *s.mine.lock().unwrap() != p {
+                    s.tell_presence();
+                }
             });
         }
     }
@@ -4612,7 +4748,26 @@ impl Social {
 
     pub fn mark_read(&self, room: &str) {
         let ts = self.chat.lock().unwrap().newest_ts(room);
-        self.reads.lock().unwrap().insert(room.to_string(), ts);
+        let reads = {
+            let mut reads = self.reads.lock().unwrap();
+            if reads.insert(room.to_string(), ts) == Some(ts) {
+                return;
+            }
+            reads.clone()
+        };
+        // Only kept chats have messages after a restart, so only their marks are written.
+        let kept: HashMap<String, f64> = {
+            let chat = self.chat.lock().unwrap();
+            if chat.saved(room).is_none() {
+                return;
+            }
+            reads.into_iter().filter(|(room, _)| chat.saved(room).is_some()).collect()
+        };
+        let temp = self.reads_path.with_extension("tmp");
+        let written = serde_json::to_vec(&kept).ok().and_then(|bytes| aw_social::crypto::protect(&bytes).ok()).and_then(|bytes| std::fs::write(&temp, bytes).ok()).and_then(|_| std::fs::rename(&temp, &self.reads_path).ok());
+        if written.is_none() {
+            eprintln!("social: could not write {}", self.reads_path.display());
+        }
     }
 
     fn unread(&self, room: &str) -> usize {
@@ -4669,7 +4824,7 @@ impl Social {
             serde_json::from_value(reply["messages"].clone()).unwrap_or_default();
         let mut added = 0;
         for m in messages.into_iter().filter(|m| m.room == room) {
-            if self.take_message(m).unwrap_or(false) {
+            if self.take_message(m, true).unwrap_or(false) {
                 added += 1;
             }
         }
@@ -4706,12 +4861,6 @@ impl Social {
         let page = chat.before(room, before, ts, chat::PAGE);
         let complete = chat.complete(room) && page.len() < chat::PAGE;
         Ok((page.into_iter().map(for_page).collect(), complete))
-    }
-
-    /// The biggest file this PC takes in: what a message may claim at most. What the
-    /// user set for their own sending does not limit what others send them.
-    fn max_file(&self) -> u64 {
-        chat::MAX_FILE_CLAIM
     }
 
     /// The biggest file this user sends.
@@ -4790,7 +4939,7 @@ impl Social {
         if !chat::is_hash(hash) {
             bail!("That is not a file.");
         }
-        let max = self.max_file().max(chat::MAX_MEMO_BYTES);
+        let max = chat::MAX_FILE_CLAIM.max(chat::MAX_MEMO_BYTES);
         if size == 0 || size > max {
             bail!(
                 "That file is bigger than this PC accepts ({} GB).",
@@ -4812,109 +4961,226 @@ impl Social {
             (chat.partial_path(hash), chat.blob_dir().join(hash))
         };
         // A file downloaded on request: one every ten seconds from each person, so a member
-        // we took one from in the last ten seconds is not asked (they would refuse).
+        // we took one from in the last ten seconds is not asked (they would refuse). A
+        // download taken up again is the same download.
         let download = self.room_carries(room, hash).unwrap_or(true);
-        let mut cleared: HashSet<usize> = HashSet::new();
         let mut wait: Option<Duration> = None;
-        // Written to disk as it comes, and hashed on the way: a file may be larger
-        // than memory. The page is told how far it is (`file-progress`).
-        use std::io::Write;
-        if let Some(dir) = partial.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut out = std::fs::File::create(&partial)?;
-        let mut hasher = crypto::Sha256::new();
-        let mut received = 0u64;
-        let progress = |received: u64| {
-            let _ = self.app.emit(
-                "file-progress",
-                json!({ "hash": hash, "received": received, "size": size }),
-            );
-        };
-        progress(0);
-        let mut source = 0;
-        let mut misses = 0;
-        let result = (|| -> Result<()> {
-        while received < size {
-            let at = source % sources.len();
-            let from = &sources[at];
-            // The next few pieces are asked for side by side and written in their order:
-            // one after another, a file came no faster than a piece and its round trips
-            // (Chris measured 800 KB a second between two PCs, 2026-11-25).
-            let replies: Vec<Result<Value>> = if !download || cleared.contains(&at) {
-                let offsets: Vec<u64> = (0..PIECES_AT_ONCE).map(|i| received + i * chat::PIECE).filter(|o| *o < size).collect();
-                std::thread::scope(|s| {
-                    let asked: Vec<_> = offsets
-                        .iter()
-                        .map(|offset| s.spawn(move || self.request(from, &json!({ "t": "blob", "room": room, "hash": hash, "offset": offset, "len": chat::PIECE }))))
-                        .collect();
-                    asked.into_iter().map(|a| a.join().unwrap_or_else(|_| Err(anyhow!("the request stopped")))).collect()
-                })
-            } else {
-                match self.downloads_in.begin(from, hash) {
-                    Ok(()) => {
-                        cleared.insert(at);
-                        continue;
-                    }
-                    Err(left) => vec![Err(anyhow!("{}", limit::wait_text(left)))],
-                }
-            };
-            for reply in replies {
-                // Their own count may differ from ours (this app restarted): what they
-                // say is what holds.
-                if let Err(e) = &reply
-                    && let Some(left) = limit::wait_from(&format!("{e:#}"))
-                {
+        let sources: Vec<String> = sources
+            .into_iter()
+            .filter(|from| match download.then(|| self.downloads_in.begin(from, hash)) {
+                Some(Err(left)) => {
                     wait = Some(wait.map_or(left, |w| w.min(left)));
+                    false
                 }
-                match reply.ok().and_then(|r| base64_decode(r["data"].as_str()?)) {
-                    Some(piece) if !piece.is_empty() => {
-                        if received + piece.len() as u64 > size {
-                            bail!("The file arrived damaged.");
+                _ => true,
+            })
+            .collect();
+        if sources.is_empty() {
+            bail!("{}", wait.map_or("No one who has that file is online.".to_string(), limit::wait_text));
+        }
+        let progress = |received: u64, size: u64| {
+            let _ = self.app.emit("file-progress", json!({ "hash": hash, "received": received, "size": size, "paused": false }));
+        };
+        self.paused.lock().unwrap().remove(hash);
+        self.canceled.lock().unwrap().remove(hash);
+        progress(0, size);
+        let pieces = size.div_ceil(chat::PIECE) as usize;
+        let piece_len = |i: usize| (size - i as u64 * chat::PIECE).min(chat::PIECE);
+
+        // What arrived of it before, when a fetch of it stopped part way: carried on from
+        // there. Otherwise the hashes of its pieces are asked for first, from whoever answers.
+        let kept = self.partials.lock().unwrap().remove(hash).filter(|k| k.hashes.len() == pieces * 32 && partial.metadata().is_ok_and(|m| m.len() == size));
+        let (hashes, have) = match kept {
+            Some(kept) => (kept.hashes, kept.have),
+            None => {
+                let map = sources.iter().find_map(|from| {
+                    let mut hashes: Vec<u8> = Vec::with_capacity(pieces * 32);
+                    while hashes.len() < pieces * 32 {
+                        let reply = self
+                            .request_within(from, &json!({ "t": "blob-map", "room": room, "hash": hash, "from": hashes.len() / 32, "count": MAP_PAGE }), PIECE_TIMEOUT)
+                            .inspect_err(|e| {
+                                if let Some(left) = limit::wait_from(&format!("{e:#}")) {
+                                    wait = Some(wait.map_or(left, |w| w.min(left)));
+                                }
+                            })
+                            .ok()?;
+                        let page = bytes_of(&reply).filter(|p| !p.is_empty() && p.len() % 32 == 0 && hashes.len() + p.len() <= pieces * 32)?;
+                        if reply["size"].as_u64() != Some(size) {
+                            return None;
                         }
-                        out.write_all(&piece)?;
-                        hasher.update(&piece);
-                        received += piece.len() as u64;
-                        // A piece that came is a source that works: its misses are forgiven.
-                        misses = 0;
-                        progress(received);
-                        // A short piece: the ones asked for after it start elsewhere
-                        // than where the file is now.
-                        if piece.len() as u64 != chat::PIECE {
-                            break;
-                        }
+                        hashes.extend_from_slice(&page);
                     }
-                    _ => {
-                        misses += 1;
-                        source += 1;
-                        if misses > sources.len() * 2 {
-                            match wait {
-                                Some(left) => bail!("{}", limit::wait_text(left)),
-                                None => bail!("No one online could send that file."),
+                    Some(hashes)
+                });
+                let Some(hashes) = map else {
+                    progress(0, 0);
+                    bail!("{}", wait.map_or("No one online could send that file.".to_string(), limit::wait_text));
+                };
+                if let Some(dir) = partial.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                // The size comes from another member: the file is made as long as that
+                // only as pieces come (a sparse end), never written out beforehand.
+                std::fs::File::create(&partial)?.set_len(size)?;
+                (hashes, vec![false; pieces])
+            }
+        };
+
+        // The pieces still to come, asked for from every source at once, a few at a time
+        // from each and without waiting for one another: as one comes the next is asked
+        // for. Each is checked against its hash and written in its place; one that does
+        // not come or is wrong goes back for another try, by this source or the next.
+        let out = std::fs::OpenOptions::new().write(true).open(&partial)?;
+        let received: u64 = (0..pieces).filter(|i| have[*i]).map(piece_len).sum();
+        progress(received, size);
+        let state = Mutex::new(Fetching {
+            todo: (0..pieces).filter(|i| !have[*i]).collect(),
+            have,
+            received,
+            out,
+            asked: 0,
+            wait,
+            failed: None,
+            refused: false,
+        });
+        // Paused, the pieces asked for still come and this waits to be taken up again;
+        // then they are asked for anew, from the same members.
+        loop {
+            // In a call the voice comes first: one piece at a time from each.
+            let at_once = if self.mine.lock().unwrap().voice.is_some() { 1 } else { PIECES_AT_ONCE };
+            let workers = (sources.len() * at_once).min(MOST_AT_ONCE).max(1);
+            std::thread::scope(|s| {
+                for w in 0..workers {
+                    let from = &sources[w % sources.len()];
+                    let (state, hashes, progress) = (&state, &hashes, &progress);
+                    s.spawn(move || {
+                        use std::io::{Seek, SeekFrom, Write};
+                        let mut misses = 0;
+                        loop {
+                            if self.paused.lock().unwrap().contains(hash) || self.canceled.lock().unwrap().contains(hash) {
+                                return;
+                            }
+                            let (i, so_far) = {
+                                let mut st = state.lock().unwrap();
+                                if st.failed.is_some() {
+                                    return;
+                                }
+                                match st.todo.pop_front() {
+                                    Some(i) => {
+                                        st.asked += 1;
+                                        (i, st.received)
+                                    }
+                                    // Nothing left to ask for; a piece another is waiting on may still come back.
+                                    None if st.asked == 0 => return,
+                                    None => {
+                                        drop(st);
+                                        std::thread::sleep(Duration::from_millis(20));
+                                        continue;
+                                    }
+                                }
+                            };
+                            let reply = self.request_within(from, &json!({ "t": "blob", "room": room, "hash": hash, "offset": i as u64 * chat::PIECE, "len": chat::PIECE, "have": so_far }), PIECE_TIMEOUT);
+                            let left = reply.as_ref().err().and_then(|e| limit::wait_from(&format!("{e:#}")));
+                            let refused = reply.as_ref().err().is_some_and(|e| format!("{e:#}").contains(STOPPED_BY_SENDER));
+                            let piece = reply.ok().and_then(|r| bytes_of(&r)).filter(|p| p.len() as u64 == piece_len(i) && crypto::sha256(p)[..] == hashes[i * 32..i * 32 + 32]);
+                            let mut st = state.lock().unwrap();
+                            st.asked -= 1;
+                            match piece {
+                                Some(piece) => {
+                                    let wrote = st.out.seek(SeekFrom::Start(i as u64 * chat::PIECE)).and_then(|_| st.out.write_all(&piece));
+                                    if let Err(e) = wrote {
+                                        st.failed = Some(format!("The file could not be written: {e}"));
+                                        return;
+                                    }
+                                    st.have[i] = true;
+                                    st.received += piece.len() as u64;
+                                    misses = 0;
+                                    progress(st.received, size);
+                                }
+                                None => {
+                                    st.todo.push_front(i);
+                                    if let Some(left) = left {
+                                        st.wait = Some(st.wait.map_or(left, |w| w.min(left)));
+                                    }
+                                    misses += 1;
+                                    st.refused |= refused;
+                                    // This source does not send it (it went offline, or refuses): the others carry on.
+                                    if misses >= SOURCE_MISSES || left.is_some() || refused {
+                                        return;
+                                    }
+                                }
                             }
                         }
-                        // The pieces after the one that did not come are asked for again.
-                        break;
-                    }
+                    });
                 }
+            });
+            let (left, so_far) = {
+                let st = state.lock().unwrap();
+                (!st.todo.is_empty() && st.failed.is_none(), st.received)
+            };
+            if !left || !self.paused.lock().unwrap().contains(hash) {
+                break;
+            }
+            self.note_sources(&sources, room, hash, so_far, "paused");
+            let _ = self.app.emit("file-progress", json!({ "hash": hash, "received": so_far, "size": size, "paused": true }));
+            let mut paused = self.paused.lock().unwrap();
+            while paused.contains(hash) {
+                paused = self.resumed.wait(paused).unwrap();
+            }
+            drop(paused);
+            // The members it came from may have had enough of waiting: each gets its tries again.
+            progress(so_far, size);
+        }
+        self.paused.lock().unwrap().remove(hash);
+        let Fetching { have, todo, received, out, wait, failed, refused, .. } = state.into_inner().unwrap();
+        drop(out);
+        if self.canceled.lock().unwrap().remove(hash) && !todo.is_empty() {
+            let _ = std::fs::remove_file(&partial);
+            self.note_sources(&sources, room, hash, received, "stopped");
+            progress(0, 0);
+            bail!("{CANCELED}");
+        }
+        if !todo.is_empty() || failed.is_some() {
+            // What arrived is kept (until the app closes), and the next try carries on from it.
+            self.partials.lock().unwrap().insert(hash.to_string(), Partial { hashes, have });
+            self.note_sources(&sources, room, hash, received, "stopped");
+            progress(0, 0);
+            if let Some(why) = failed {
+                bail!("{why}");
+            }
+            let so_far = received * 100 / size;
+            match wait {
+                Some(left) if received == 0 => bail!("{}", limit::wait_text(left)),
+                _ if refused => bail!("{STOPPED_BY_SENDER}"),
+                _ => bail!("The file stopped coming at {so_far}%. Try again to carry on from there."),
             }
         }
-        Ok(())
-        })();
-        drop(out);
-        let whole = result.and_then(|()| {
+        // Every piece matched the hash its sender gave for it; the whole is what says the
+        // file is the one the message names.
+        let whole = (|| -> Result<PathBuf> {
+            use std::io::Read;
+            let mut f = std::fs::File::open(&partial)?;
+            let mut hasher = crypto::Sha256::new();
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
             if hex(&hasher.finish()) != hash {
                 bail!("The file arrived damaged.");
             }
+            drop(f);
             std::fs::rename(&partial, &target)?;
             Ok(target)
-        });
+        })();
+        self.note_sources(&sources, room, hash, if whole.is_ok() { size } else { 0 }, if whole.is_ok() { "done" } else { "stopped" });
         if whole.is_err() {
             let _ = std::fs::remove_file(&partial);
             // The page's bar goes: nothing is on its way any more.
-            let _ = self
-                .app
-                .emit("file-progress", json!({ "hash": hash, "received": 0, "size": 0 }));
+            progress(0, 0);
         }
         whole
     }
@@ -4928,33 +5194,42 @@ impl Social {
             bail!("No one who has that file is online.");
         }
         let download = self.room_carries(room, hash).unwrap_or(true);
-        let mut wait: Option<Duration> = None;
-        // Each member is asked twice at most: one who does not have the file says so at once.
-        for from in sources.iter().chain(sources.iter()) {
-            // Watching a file is a download like saving it: one every ten seconds from
-            // each person, and its pieces are the same download.
-            if download && let Err(left) = self.downloads_in.begin(from, hash) {
-                wait = Some(wait.map_or(left, |w| w.min(left)));
-                continue;
+        // Twice: when everyone who could send it is within the ten seconds between
+        // downloads, the wait is sat out here and they are asked again. Whoever watches
+        // a clip right after another from the same person waits those seconds, and is
+        // not told the clip cannot be played (which is what the player made of the
+        // refusal: Chris's users reported it as a compatibility error, 2026-11-30).
+        for round in 0..2 {
+            let mut wait: Option<Duration> = None;
+            // Each member is asked twice at most: one who does not have the file says so at once.
+            for from in sources.iter().chain(sources.iter()) {
+                // Watching a file is a download like saving it: one every ten seconds from
+                // each person, and its pieces are the same download.
+                if download && let Err(left) = self.downloads_in.begin(from, hash) {
+                    wait = Some(wait.map_or(left, |w| w.min(left)));
+                    continue;
+                }
+                let reply = self.request(from, &json!({ "t": "blob", "room": room, "hash": hash, "offset": offset, "len": chat::PIECE }));
+                if let Err(e) = &reply
+                    && let Some(left) = limit::wait_from(&format!("{e:#}"))
+                {
+                    wait = Some(wait.map_or(left, |w| w.min(left)));
+                }
+                if let Some(piece) = reply.ok().and_then(|r| bytes_of(&r))
+                    && !piece.is_empty()
+                    && piece.len() as u64 <= chat::PIECE
+                    && offset + piece.len() as u64 <= size
+                {
+                    return Ok(piece);
+                }
             }
-            let reply = self.request(from, &json!({ "t": "blob", "room": room, "hash": hash, "offset": offset, "len": chat::PIECE }));
-            if let Err(e) = &reply
-                && let Some(left) = limit::wait_from(&format!("{e:#}"))
-            {
-                wait = Some(wait.map_or(left, |w| w.min(left)));
-            }
-            if let Some(piece) = reply.ok().and_then(|r| base64_decode(r["data"].as_str()?))
-                && !piece.is_empty()
-                && piece.len() as u64 <= chat::PIECE
-                && offset + piece.len() as u64 <= size
-            {
-                return Ok(piece);
+            match wait {
+                Some(left) if round == 0 => std::thread::sleep(left + Duration::from_millis(300)),
+                Some(left) => bail!("{}", limit::wait_text(left)),
+                None => bail!("No one online could send that file."),
             }
         }
-        match wait {
-            Some(left) => bail!("{}", limit::wait_text(left)),
-            None => bail!("No one online could send that file."),
-        }
+        bail!("No one online could send that file.")
     }
 
     /// `len` bytes of a file a message carries, from `start`, for a player that shows it
@@ -4978,7 +5253,7 @@ impl Social {
             let size = std::fs::metadata(&path)?.len();
             return read(&path, size);
         }
-        if size == 0 || size > self.max_file() || start >= size {
+        if size == 0 || size > chat::MAX_FILE_CLAIM || start >= size {
             bail!("That part of the file is not there.");
         }
         let watched = {
@@ -4989,6 +5264,11 @@ impl Social {
                     let path = self.chat.lock().unwrap().blob_dir().join(format!("{hash}.watch"));
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir)?;
+                    }
+                    // The size is the sender's word, and the whole of it is set aside on the
+                    // disk at once: not when that would leave the disk without room.
+                    if free_space(&path).is_some_and(|free| size.saturating_add(DISK_MARGIN) > free) {
+                        bail!("There is not enough room on the disk to play that file.");
                     }
                     std::fs::File::create(&path)?.set_len(size)?;
                     let made = Arc::new(Mutex::new(Watched {
@@ -5082,8 +5362,7 @@ impl Social {
             if total == 0 || total > kind.max_bytes() as u64 {
                 return Err(unusable("a picture too large"));
             }
-            let piece = base64_decode(reply["data"].as_str().unwrap_or(""))
-                .ok_or_else(|| anyhow!("malformed"))?;
+            let piece = bytes_of(&reply).ok_or_else(|| anyhow!("malformed"))?;
             if piece.is_empty() || (bytes.len() + piece.len()) as u64 > total {
                 bail!("a damaged picture");
             }
@@ -5227,14 +5506,6 @@ impl Social {
         until_ms: Option<f64>,
     ) -> Result<()> {
         self.chat.lock().unwrap().set_saved(room, keep, until_ms)?;
-        let saved: Vec<String> = {
-            let chat = self.chat.lock().unwrap();
-            chat.rooms()
-                .into_iter()
-                .filter(|r| chat.saved(r).is_some())
-                .collect()
-        };
-        self.set_presence(|p| p.saved = saved);
         self.changed();
         Ok(())
     }
@@ -5437,6 +5708,7 @@ impl Social {
             "muted": p.muted,
             "deafened": p.deafened,
             "live": p.live,
+            "intro": p.intro,
             "avatar": p.avatar,
             "header": p.header,
             "tunnel": p.tunnel,
@@ -5641,6 +5913,18 @@ fn own_picture(dir: &Path, kind: Picture) -> Option<String> {
 /// only from someone in that group with us, a private room (`dm/<a>-<b>`) only from the
 /// other of the two, and a tunnel room (`tunnel:<id>`) only from someone who shares a
 /// group with us.
+/// What a file played from a chat leaves free on the disk at the least.
+const DISK_MARGIN: u64 = 2 << 30;
+
+/// How many bytes this user may still write on the disk `path` is on.
+fn free_space(path: &Path) -> Option<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let dir = windows::core::HSTRING::from(path.parent()?.as_os_str());
+    let mut free = 0u64;
+    unsafe { GetDiskFreeSpaceExW(&dir, Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
 fn rtc_room_allowed(groups: &BTreeMap<String, Group>, me: &str, peer: &str, room: &str) -> bool {
     if peer == me {
         return false;
@@ -5675,46 +5959,124 @@ fn refusal(reason: RefusalReason, message: &str) -> Refusal {
 }
 
 /// Where this copy of the app keeps its keys, friends, groups and saved chats: the app
-/// data folder, or `profiles\<n>` for a second copy open at the same time (it is another
-/// person, as far as friends can tell).
-pub fn profile_dir(_app: &AppHandle) -> Result<PathBuf> {
+/// data folder, or, in debug mode only, `profiles\<n>` for a second copy open at the same
+/// time (it is another person, as far as friends can tell).
+pub fn profile_dir(app: &AppHandle) -> Result<PathBuf> {
     if let Some(dir) = crate::dev_var("AW_DATA_DIR") {
         return Ok(PathBuf::from(dir));
     }
     let base = crate::folders::data().map_err(std::io::Error::other)?;
-    for n in 0..8u32 {
+    if claim("profile-0") {
+        come_forward_when_asked(app.clone());
+        return Ok(base);
+    }
+    // `second_copy_refused` let this one through, or the first copy started in the same moment.
+    if !crate::debuglog::debug_mode() {
+        bail!("Anchor Watch is already open.")
+    }
+    for n in 1..8u32 {
         if claim(&format!("profile-{n}")) {
-            return Ok(if n == 0 {
-                base
-            } else {
-                base.join("profiles").join(n.to_string())
-            });
+            return Ok(base.join("profiles").join(n.to_string()));
         }
     }
     bail!("too many copies of Anchor Watch are open")
 }
 
-/// How many copies of the app have a profile open in this Windows session, this one
-/// included (each holds the mutex `profile_dir` claimed for it).
-pub fn copies_open() -> usize {
+/// How long a copy that finds another one open waits for it to close before giving up: an
+/// app that restarts itself (a reset) starts the new copy while the old one is closing.
+const CLOSING_WAIT: Duration = Duration::from_secs(3);
+
+/// At the very start of a run: whether this copy may not open, because the app is open
+/// already and debug mode is off. The open copy's window is then asked to the front. In
+/// debug mode a second copy opens as another person (`profile_dir`); a test copy with a
+/// folder of its own (`AW_DATA_DIR`) is never refused.
+pub fn second_copy_refused() -> bool {
+    if crate::dev_var("AW_DATA_DIR").is_some() || crate::debuglog::debug_mode() {
+        return false;
+    }
+    let until = Instant::now() + CLOSING_WAIT;
+    // Asked at once, so the window comes forward without a wait. This copy still waits
+    // before it gives up: a copy that is closing holds its names until it is gone, and
+    // then this one is the app starting again.
+    if held(0) {
+        ask_forward();
+    }
+    while held(0) {
+        if Instant::now() >= until {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// The event a second copy sets to have the open one show its window.
+const FORWARD: &str = "AnchorWatch-come-forward";
+
+fn wide(name: &str) -> Vec<u16> {
+    format!(r"Local\{name}").encode_utf16().chain(Some(0)).collect()
+}
+
+/// Asks the open copy to bring its window to the front.
+fn ask_forward() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    let name = wide(FORWARD);
+    let Ok(event) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, windows::core::PCWSTR(name.as_ptr())) }) else {
+        return;
+    };
+    // Windows lets a window come to the front only when the program in front allows it:
+    // this copy, just started by the user, is that program.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    let _ = unsafe { SetEvent(event) };
+    let _ = unsafe { CloseHandle(event) };
+}
+
+/// The first copy: shows its main window (out of the taskbar too) whenever a copy that was
+/// refused asks.
+fn come_forward_when_asked(app: AppHandle) {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    let name = wide(FORWARD);
+    let Ok(event) = (unsafe { CreateEventW(None, false, false, windows::core::PCWSTR(name.as_ptr())) }) else {
+        return;
+    };
+    // A handle is not `Send` by its type; the event is this thread's from here on.
+    let event = event.0 as usize;
+    let _ = std::thread::Builder::new().name("come forward".into()).spawn(move || {
+        let event = windows::Win32::Foundation::HANDLE(event as _);
+        while unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
+            let Some(window) = app.get_webview_window("main") else { continue };
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    });
+}
+
+/// Whether a copy of the app holds profile `n` in this Windows session (the mutex
+/// `profile_dir` claimed for it).
+fn held(n: u32) -> bool {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-    (0..8u32)
-        .filter(|n| {
-            let wide: Vec<u16> = format!(r"Local\AnchorWatch-profile-{n}")
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let name = windows::core::PCWSTR(wide.as_ptr());
-            match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) } {
-                Ok(handle) => {
-                    let _ = unsafe { CloseHandle(handle) };
-                    true
-                }
-                Err(_) => false,
-            }
-        })
-        .count()
+    let wide: Vec<u16> = format!(r"Local\AnchorWatch-profile-{n}")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::PCWSTR(wide.as_ptr())) } {
+        Ok(handle) => {
+            let _ = unsafe { CloseHandle(handle) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// How many copies of the app have a profile open in this Windows session, this one
+/// included.
+pub fn copies_open() -> usize {
+    (0..8u32).filter(|n| held(*n)).count()
 }
 
 /// Claims a name for this process (a named mutex in this Windows session).
@@ -5923,6 +6285,7 @@ pub struct PresenceChange {
     muted: Option<bool>,
     deafened: Option<bool>,
     live: Option<bool>,
+    intro: Option<bool>,
 }
 
 fn double_option<'de, D: serde::Deserializer<'de>>(
@@ -5948,6 +6311,9 @@ pub fn set_presence(social: S<'_>, change: PresenceChange) {
         }
         if let Some(l) = change.live {
             p.live = l;
+        }
+        if let Some(i) = change.intro {
+            p.intro = i;
         }
     });
 }
@@ -6006,6 +6372,8 @@ pub enum Outgoing {
     Delete {
         target: String,
     },
+    /// This user started a call in a chat between two people.
+    Call,
 }
 
 /// A file the page names in a message: one taken in before, by its hash.
@@ -6040,7 +6408,45 @@ struct Watched {
 /// The most of a file one answer to the player carries.
 const WATCH_ANSWER: u64 = 4 * chat::PIECE;
 /// Pieces of a file asked for at once from the member it is downloaded from.
-const PIECES_AT_ONCE: u64 = 4;
+const PIECES_AT_ONCE: usize = 4;
+/// And over all the members it comes from.
+const MOST_AT_ONCE: usize = 12;
+/// A member that fails to send this many pieces in a row is not asked for more.
+const SOURCE_MISSES: usize = 2;
+/// A piece, or a page of piece hashes, may take this long: the line is shared with the
+/// other pieces on their way.
+const PIECE_TIMEOUT: Duration = Duration::from_secs(20);
+/// The hashes of this many pieces are asked for at once (64 MB of file, 8 KB of hashes).
+const MAP_PAGE: u64 = 256;
+/// What a fetch the user gave up ends with: the page says nothing for it.
+const CANCELED: &str = "Download canceled.";
+/// What someone is told whose download this PC's user stopped.
+const STOPPED_BY_SENDER: &str = "The sender stopped this download.";
+/// How long they are told so; after it they may ask anew.
+const REFUSED_FOR: Duration = Duration::from_secs(30);
+
+/// A file whose fetch stopped part way: the hashes of its pieces and which of them are
+/// in its partial file. Kept while the app runs (the partial file goes when it closes).
+struct Partial {
+    hashes: Vec<u8>,
+    have: Vec<bool>,
+}
+
+/// A fetch under way, shared by the threads that ask for its pieces.
+struct Fetching {
+    /// The pieces still to ask for.
+    todo: VecDeque<usize>,
+    have: Vec<bool>,
+    received: u64,
+    out: std::fs::File,
+    /// Pieces asked for and not yet answered.
+    asked: usize,
+    /// How long a member said to wait before it sends more.
+    wait: Option<Duration>,
+    failed: Option<String>,
+    /// A member's user stopped this download.
+    refused: bool,
+}
 
 fn too_big(size: u64, max_file: u64) -> anyhow::Error {
     anyhow!(
@@ -6203,6 +6609,54 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
+/// Why a video a message carries cannot be fetched now, in words (no one who has it is
+/// online, say); nothing when its start can be. Asked when the player gave up on it: the
+/// player only knows that it got no video, and takes that for a video it cannot show.
+#[tauri::command]
+pub async fn clip_problem(app: AppHandle, room: String, hash: String, size: u64) -> Result<Option<String>, String> {
+    blocking(&app, move |s| Ok(s.watch_file(&room, &hash, size, 0, 1).err().map(|e| format!("{e:#}")))).await
+}
+
+/// Pauses a download under way.
+#[tauri::command]
+pub async fn pause_file(app: AppHandle, hash: String) -> Result<(), String> {
+    blocking(&app, move |s| {
+        s.pause_file(&hash);
+        Ok(())
+    })
+    .await
+}
+
+/// Gives a download under way up.
+#[tauri::command]
+pub async fn cancel_file(app: AppHandle, hash: String) -> Result<(), String> {
+    blocking(&app, move |s| {
+        s.cancel_file(&hash);
+        Ok(())
+    })
+    .await
+}
+
+/// Stops someone's download of a file from this PC.
+#[tauri::command]
+pub async fn stop_sending(app: AppHandle, peer: String, hash: String) -> Result<(), String> {
+    blocking(&app, move |s| {
+        s.stop_sending(&peer, &hash);
+        Ok(())
+    })
+    .await
+}
+
+/// Takes a paused download up again.
+#[tauri::command]
+pub async fn resume_file(app: AppHandle, hash: String) -> Result<(), String> {
+    blocking(&app, move |s| {
+        s.resume_file(&hash);
+        Ok(())
+    })
+    .await
+}
+
 /// A file taken in for a message is not sent after all (taken off the message, or the
 /// chat was left).
 #[tauri::command]
@@ -6288,7 +6742,7 @@ pub async fn send_message(
             }
             // A sticker is the app's own file, found by its name: nothing to choose.
             Outgoing::Sticker { name } => {
-                let path = crate::stickers::path(&app2, &name).map_err(|e| anyhow!("{e}"))?;
+                let path = crate::stickers::path(&name).map_err(|e| anyhow!("{e}"))?;
                 Body::Files {
                     text: String::new(),
                     files: vec![s.attach_path(&path)?],
@@ -6313,11 +6767,13 @@ pub async fn send_message(
                 }
             }
             Outgoing::Delete { target } => Body::Delete { target },
+            Outgoing::Call => Body::Call,
         };
         let llm = match &body {
-            Body::Text { text } | Body::Files { text, .. } => crate::llm::command_in(text),
+            Body::Text { text } | Body::Files { text, .. } => crate::llm::asked(&s, &room, text, reply_to.as_deref()),
             _ => None,
         };
+        let thread = reply_to.clone();
         // Pictures in quick succession: only so many, then a wait.
         let wait = s.chat.lock().unwrap().picture_wait(&room, s.me.id(), body.pictures(), now_ms());
         if let Some(wait) = wait {
@@ -6337,6 +6793,7 @@ pub async fn send_message(
                 m.id.clone(),
                 provider,
                 prompt,
+                thread,
             );
         }
         Ok(m)
@@ -6713,7 +7170,7 @@ mod tests {
     fn waiting_messages_are_kept_between_runs_and_told_apart_by_room() {
         let dir = std::env::temp_dir().join(format!("aw-outbox-{}", hex(&crypto::random::<8>())));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("outbox.json");
+        let path = dir.join("outbox.bin");
         let (ana, kai) = ("0123456789abcdef", "fedcba9876543210");
         let msg =
             |id: &str, room: &str| json!({ "t": "msg", "message": { "id": id, "room": room } });
@@ -6745,7 +7202,7 @@ mod tests {
         assert_eq!(Outbox::load(&path).waiting(ana), 1);
         std::fs::write(
             &path,
-            serde_json::to_vec(&json!({ "not an id": [msg("m9", "g1/t1")], ana: [{ "t": "presence" }, msg("m3", "g1/t1")] })).unwrap(),
+            aw_social::crypto::protect(&serde_json::to_vec(&json!({ "not an id": [msg("m9", "g1/t1")], ana: [{ "t": "presence" }, msg("m3", "g1/t1")] })).unwrap()).unwrap(),
         )
         .unwrap();
         let odd = Outbox::load(&path);

@@ -282,7 +282,7 @@
       app.say(`Saved ${mmss(outMs - from)}${fileName ? ` as ${fileName}` : ''}.`);
       onclose();
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     } finally {
       saving = false;
     }
@@ -403,12 +403,12 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--step);
     padding: var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
-    box-shadow: 0 12px 34px #000a;
+    box-shadow: var(--shadow);
     color: var(--c-text);
     cursor: default;
   }
@@ -421,7 +421,7 @@
     font-weight: 400;
   }
   .of {
-    margin: 2px 0 0;
+    margin: var(--gap-xs) 0 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -448,7 +448,7 @@
   .row {
     display: flex;
     align-items: flex-end;
-    gap: 8px;
+    gap: var(--gap);
   }
   .play {
     flex: none;
@@ -457,7 +457,7 @@
     place-items: center;
     width: 42px;
     height: 58px;
-    margin-bottom: 24px;
+    margin-bottom: calc(3 * var(--step));
     padding: 0;
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
@@ -475,7 +475,7 @@
     min-width: 0;
     box-sizing: border-box;
     height: 58px;
-    margin: 22px 0 24px;
+    margin: calc(2 * var(--step)) 0 calc(3 * var(--step));
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
     background: var(--c-surface);
@@ -521,7 +521,7 @@
     flex-direction: column;
     justify-content: space-between;
     height: 58px;
-    margin-bottom: 24px;
+    margin-bottom: calc(3 * var(--step));
   }
   .zoom .glyph {
     width: 28px;
@@ -574,13 +574,13 @@
     width: 10px;
     height: 18px;
     margin-top: -9px;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
     background: var(--c-iris);
   }
   .handle:focus-visible {
-    outline: 2px solid var(--c-foam);
+    outline: var(--border-w-2) solid var(--c-foam);
     outline-offset: 0;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
   }
   /* Each handle's time, over it; beside it, away from the other, when the two are close. */
   .stamp {
@@ -614,7 +614,7 @@
     display: grid;
     grid-template-columns: minmax(80px, max-content) 180px;
     align-items: center;
-    gap: 6px 14px;
+    gap: var(--btn-gap) calc(2 * var(--step));
   }
   .tname {
     max-width: 320px;
@@ -629,7 +629,7 @@
   .actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .actions .field {
     flex: 1;

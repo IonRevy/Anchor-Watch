@@ -1,6 +1,6 @@
 //! External sources: streams coming in from devices or another PC that become channels.
 //! A GoPro (its live stream over RTMP, or webcam mode found on USB or the network), an IP
-//! camera by `http(s)://` link, or OBS on another PC sending RTMP or SRT here.
+//! camera by `http(s)://` link, or a streaming program on another PC sending RTMP or SRT here.
 //!
 //! Each source is received from the moment it is added until it is removed
 //! (`aw_transport::ingest`), so the Studio can say whether it is coming and show its
@@ -124,7 +124,7 @@ pub fn get() -> &'static External {
 pub fn start(settings: &Settings) {
     let external = get();
     for config in settings
-        .get::<Vec<ExternalConfig>>(EXTERNAL_SOURCES)
+        .get_sealed::<Vec<ExternalConfig>>(EXTERNAL_SOURCES)
         .unwrap_or_default()
     {
         let id = config.id.clone();
@@ -161,21 +161,19 @@ impl External {
         let (mut camera, mut gopro) = (None, None);
         match config.kind {
             ExternalKind::Rtmp => {
-                let key = config
-                    .key
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("no stream key"))?;
                 self.rtmp_on(ingest::lan_ip())?;
-                self.rtmp_keys.add(key, feed.clone(), None);
+                // No key: any sender that reaches the server is taken.
+                match config.key.as_deref() {
+                    Some(key) => self.rtmp_keys.add(key, feed.clone(), None),
+                    None => self.rtmp_keys.add_open(feed.clone(), None),
+                }
             }
             ExternalKind::Srt => {
-                let key = config
-                    .key
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("no stream ID"))?;
                 self.srt_on(ingest::lan_ip())?;
-                self.srt_keys
-                    .add(key, feed.clone(), config.passphrase.clone());
+                match config.key.as_deref() {
+                    Some(key) => self.srt_keys.add(key, feed.clone(), config.passphrase.clone()),
+                    None => self.srt_keys.add_open(feed.clone(), config.passphrase.clone()),
+                }
             }
             ExternalKind::Http => {
                 let url = config.url.as_deref().ok_or_else(|| anyhow!("no link"))?;
@@ -251,12 +249,12 @@ impl External {
         let at = sources.iter().position(|s| s.config.id == id)?;
         let source = sources.remove(at);
         let left = |kind| sources.iter().any(|s| s.config.kind == kind);
-        if let Some(key) = &source.config.key {
-            match source.config.kind {
-                ExternalKind::Rtmp => self.rtmp_keys.remove(key),
-                ExternalKind::Srt => self.srt_keys.remove(key),
-                _ => {}
-            }
+        match (&source.config.kind, &source.config.key) {
+            (ExternalKind::Rtmp, Some(key)) => self.rtmp_keys.remove(key),
+            (ExternalKind::Rtmp, None) => self.rtmp_keys.remove_open(&source.feed),
+            (ExternalKind::Srt, Some(key)) => self.srt_keys.remove(key),
+            (ExternalKind::Srt, None) => self.srt_keys.remove_open(&source.feed),
+            _ => {}
         }
         // Nothing listens for a kind no source has.
         if !left(ExternalKind::Rtmp) {
@@ -311,7 +309,7 @@ pub enum Mode {
 fn mode_of(feed: &Feed, bframes: Option<u64>) -> Mode {
     if bframes.is_some_and(|session| session == feed.status().sessions) {
         return Mode::Reencode(
-            "It sends B-frames, which viewers' low-latency players and clips cannot take as they are. In OBS, set B-frames to 0 (or use the zerolatency tune) to pass it through.".into(),
+            "It sends B-frames, which viewers' low-latency players and clips cannot take as they are. In the sending program, set B-frames to 0 (or use the zerolatency tune) to pass it through.".into(),
         );
     }
     match feed.keyframe() {
@@ -890,7 +888,7 @@ pub struct ExternalView {
     id: String,
     name: String,
     kind: ExternalKind,
-    /// What to point the device or OBS at, or the camera's link.
+    /// What to point the device or the sending program at, or the camera's link.
     address: String,
     /// RTMP stream key or SRT stream ID.
     key: Option<String>,
@@ -964,7 +962,7 @@ fn sentence(text: String) -> String {
 }
 
 fn save(settings: &Settings) {
-    settings.set(EXTERNAL_SOURCES, &get().configs());
+    settings.set_sealed(EXTERNAL_SOURCES, &get().configs());
 }
 
 #[tauri::command]
@@ -1021,7 +1019,6 @@ fn prepare(request: AddExternal) -> Result<ExternalConfig, String> {
             config.name = Some(clean(&name))
                 .filter(|n| !n.is_empty())
                 .unwrap_or("RTMP stream".into());
-            config.key = Some(ingest::new_key());
         }
         AddExternal::Srt { name, passphrase } => {
             let passphrase = passphrase.filter(|p| !p.is_empty());
@@ -1035,7 +1032,6 @@ fn prepare(request: AddExternal) -> Result<ExternalConfig, String> {
             config.name = Some(clean(&name))
                 .filter(|n| !n.is_empty())
                 .unwrap_or("SRT stream".into());
-            config.key = Some(ingest::new_key());
             config.passphrase = passphrase;
         }
         AddExternal::Http { name, url } => {
@@ -1101,6 +1097,30 @@ pub async fn add_external(
         .ok_or_else(|| "The source went away.".into())
 }
 
+/// Gives an RTMP or SRT source a stream key: from now on only a sender with the key is
+/// taken for it. A source starts with none, so anything that reaches the server can send.
+#[tauri::command]
+pub fn add_external_key(settings: State<'_, Settings>, id: String) -> Result<ExternalView, String> {
+    let external = get();
+    {
+        let mut sources = external.sources.lock().unwrap();
+        let source = sources.iter_mut().find(|s| s.config.id == id).ok_or("There is no such source.")?;
+        let keys = match source.config.kind {
+            ExternalKind::Rtmp => &external.rtmp_keys,
+            ExternalKind::Srt => &external.srt_keys,
+            _ => return Err("Only an RTMP or SRT source has a key.".into()),
+        };
+        if source.config.key.is_none() {
+            let key = ingest::new_key();
+            keys.remove_open(&source.feed);
+            keys.add(&key, source.feed.clone(), source.config.passphrase.clone());
+            source.config.key = Some(key);
+        }
+    }
+    save(&settings);
+    external.views().into_iter().find(|v| v.id == id).ok_or_else(|| "The source went away.".into())
+}
+
 /// Removes a source, and its channel if it has one.
 #[tauri::command]
 pub async fn remove_external(
@@ -1154,7 +1174,7 @@ mod tests {
         // B-frames from this sender: re-encoded.
         let sessions = feed.status().sessions;
         assert!(matches!(mode_of(&feed, Some(sessions)), Mode::Reencode(_)));
-        // A new sender (OBS set to no B-frames, say) is tried again.
+        // A new sender (one set to no B-frames, say) is tried again.
         feed.begin("192.168.1.40");
         feed.push(h264(77, true, 1, 0));
         assert_eq!(mode_of(&feed, Some(sessions)), Mode::Passthrough);
@@ -1329,7 +1349,7 @@ mod tests {
     fn views_say_where_to_send_and_how_it_goes() {
         let config = ExternalConfig {
             id: "ext-abc".into(),
-            name: "OBS on the gaming PC".into(),
+            name: "Encoder on the gaming PC".into(),
             kind: ExternalKind::Rtmp,
             key: Some("k3y".into()),
             passphrase: None,
@@ -1343,7 +1363,7 @@ mod tests {
             json,
             serde_json::json!({
                 "id": "ext-abc",
-                "name": "OBS on the gaming PC",
+                "name": "Encoder on the gaming PC",
                 "kind": "rtmp",
                 "address": "rtmp://192.168.1.20:1935/live",
                 "key": "k3y",
@@ -1382,18 +1402,19 @@ mod tests {
     fn requests_are_read_as_the_studio_sends_them() {
         let read = |v: serde_json::Value| serde_json::from_value::<AddExternal>(v).unwrap();
         let rtmp = prepare(read(
-            serde_json::json!({ "kind": "rtmp", "name": "  OBS  " }),
+            serde_json::json!({ "kind": "rtmp", "name": "  Encoder  " }),
         ))
         .unwrap();
-        assert_eq!((rtmp.kind, rtmp.name.as_str()), (ExternalKind::Rtmp, "OBS"));
-        assert_eq!(rtmp.key.as_ref().map(|k| k.len()), Some(20));
+        assert_eq!((rtmp.kind, rtmp.name.as_str()), (ExternalKind::Rtmp, "Encoder"));
+        // No key to start with: one is added when asked for (`add_external_key`).
+        assert_eq!(rtmp.key, None);
         assert!(rtmp.id.starts_with("ext-"));
         let srt = prepare(read(serde_json::json!({ "kind": "srt", "name": "" }))).unwrap();
         assert_eq!(
             (srt.name.as_str(), srt.passphrase.clone()),
             ("SRT stream", None)
         );
-        assert_ne!(srt.key, rtmp.key);
+        assert_eq!(srt.key, None);
         let short = read(serde_json::json!({ "kind": "srt", "name": "x", "passphrase": "short" }));
         assert!(prepare(short).unwrap_err().contains("10 to 79"));
         let http = prepare(read(serde_json::json!({
@@ -1454,7 +1475,7 @@ mod tests {
     }
 
     /// The whole way in: H.264 from the hardware encoder and AAC from Windows' encoder,
-    /// published over RTMP by the app's own RTMP output (as OBS would), received by the
+    /// published over RTMP by the app's own RTMP output (as a streaming program would), received by the
     /// ingest, decoded by the channel's player into pictures of the right size and color,
     /// and sound that is not silent.
     #[test]

@@ -16,6 +16,7 @@
    * An application or a remote desktop is all that is shared: starting it ends whatever
    * else was (controls only leaves that alone).
    */
+  import { hotkeys } from '../../lib/hotkeys.svelte';
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../../lib/app.svelte';
   import { listWindows, type MonitorInfo, type WindowInfo } from '../../lib/backend';
@@ -25,6 +26,7 @@
   import Icon from '../Icon.svelte';
   import Level from '../Level.svelte';
   import Segmented from '../Segmented.svelte';
+  import Select from '../Select.svelte';
   import Switch from '../Switch.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -117,7 +119,7 @@
       await gameShare.start(room, $state.snapshot(target) as GameTarget, $state.snapshot(choice));
       onclose();
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -222,9 +224,7 @@
       <section class="side" aria-label="Quality and controls">
         <h3>Quality</h3>
         <label class="lbl" for="game-size">Resolution</label>
-        <select id="game-size" class="field" disabled={tab === 'controls'} value={String(choice.maxHeight)} onchange={(e) => (choice.maxHeight = Number(e.currentTarget.value))}>
-          {#each GAME_HEIGHTS as h (h)}<option value={String(h)}>{h === 2160 ? '4K (2160p)' : `${h}p`}</option>{/each}
-        </select>
+        <Select id="game-size" disabled={tab === 'controls'} value={String(choice.maxHeight)} options={GAME_HEIGHTS.map((h) => ({ value: String(h), label: h === 2160 ? '4K (2160p)' : `${h}p` }))} onchange={(v) => (choice.maxHeight = Number(v))} />
         <span class="lbl">Frame rate</span>
         <Segmented label="Frame rate" fill disabled={tab === 'controls'} value={String(choice.fps)} onchange={(id) => (choice.fps = Number(id))} options={GAME_RATES.map((r) => ({ id: String(r), label: `${r} fps` }))} />
         <span class="lbl">Bitrate <span class="val">{mbps(choice.bitrateKbps)}</span></span>
@@ -256,15 +256,7 @@
           <div class="toggle"><Switch checked={choice.single} label="Emulate single controller" onchange={(on) => (choice.single = on)} /><span>Emulate single controller</span></div>
           {#if pads && !pads.available}
             <p class="problem">{pads.problem ?? 'Controllers need a plugin that makes them on this PC (Settings › System › Plugins). None is on.'}</p>
-          {:else}
-            <p class="muted">{choice.single ? 'Everyone you switch on plays the one controller together.' : 'Each person you switch on is a controller on this PC, in the order you give them in the game share widget.'} Whatever they hold (the other kind of controller, or a keyboard and mouse) is made into {choice.controller === 'xbox' ? 'an XInput' : 'a PlayStation'} controller on their side.</p>
           {/if}
-        {:else if tab === 'desktop'}
-          <p class="muted">People watch a screen in full screen and click it. Their pointer over the picture is this PC's pointer on that screen, and what they type goes to whatever is in front.</p>
-        {:else if tab === 'controls'}
-          <p class="muted">What people press goes to whatever is in front on this PC.</p>
-        {:else}
-          <p class="muted">People play in full screen. What they press reaches this PC only while the game is in front, and their mouse stays inside its window.</p>
         {/if}
       </section>
       {/if}
@@ -293,7 +285,7 @@
       </footer>
     {:else}
     <footer>
-      <span class="muted grow">{tab === 'controls' ? 'Nobody’s input is on until you switch it on.' : 'Starting ends whatever else you share. Nobody’s input is on until you switch it on.'}</span>
+      <span class="muted grow">Game share overlay: {hotkeys.keys('gameOverlay') || 'Ctrl+Shift+G'}</span>
       {#if gameShare.mine}<button class="btn danger" disabled={gameShare.busy} onclick={stop}>{gameShare.mine.kind === 'desktop' ? 'Stop remote desktop' : 'Stop game share'}</button>{/if}
       <button class="btn primary" disabled={!ready} onclick={start}>
         <Icon name="gamepad" size={18} />
@@ -308,7 +300,7 @@
   .toggle {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   /* The share window's own shapes (`SourcePicker`), with the settings beside the choices. */
   .veil {
@@ -318,7 +310,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0008;
+    background: var(--scrim);
   }
   .box {
     width: min(1100px, 94vw);
@@ -333,7 +325,7 @@
   header {
     display: flex;
     align-items: center;
-    gap: 18px;
+    gap: calc(2 * var(--step));
     padding: var(--pad-2) var(--pad-2) 0;
   }
   .title {
@@ -341,12 +333,12 @@
   }
   .tabs {
     display: flex;
-    gap: 6px;
+    gap: var(--btn-gap);
     flex: 1;
   }
   .tabs button {
-    height: 36px;
-    padding: 0 14px;
+    height: var(--ctl-h);
+    padding: 0 var(--pad-2);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -381,14 +373,14 @@
   .body {
     min-height: 0;
     overflow-y: auto;
-    padding: 16px var(--pad-2);
+    padding: calc(2 * var(--step)) var(--pad-2);
   }
   .body > .muted {
-    margin: 0 0 12px;
+    margin: 0 0 var(--step);
   }
   /* Who to use a remote desktop with: said before anything can be chosen. */
   .warn {
-    margin: 0 0 14px;
+    margin: 0 0 calc(2 * var(--step));
     padding: var(--pad-1) var(--pad-2);
     border: var(--border-w) solid var(--c-love);
     border-radius: var(--r-md);
@@ -398,8 +390,8 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin: 16px var(--pad-2) 16px 0;
+    gap: var(--gap);
+    margin: calc(2 * var(--step)) var(--pad-2) calc(2 * var(--step)) 0;
     padding: var(--pad-1) var(--pad-2) var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
@@ -411,9 +403,9 @@
     margin: 0;
   }
   h3 {
-    margin: 6px 0 0;
+    margin: var(--btn-gap) 0 0;
     font-size: var(--fs-sm);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     color: var(--c-subtle);
   }
   .lbl {
@@ -431,7 +423,7 @@
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 14px;
+    gap: calc(2 * var(--step));
   }
   .grid > .muted {
     grid-column: 1 / -1;
@@ -441,8 +433,8 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 8px;
+    gap: var(--gap-xs);
+    padding: var(--gap);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-md);
     background: none;
@@ -457,7 +449,7 @@
   .thumb {
     position: relative;
     aspect-ratio: 16 / 9;
-    margin-bottom: 6px;
+    margin-bottom: var(--btn-gap);
     display: flex;
     border-radius: var(--r-sm);
     background: var(--c-surface);
@@ -517,10 +509,10 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
     min-height: 88px;
-    padding: 10px var(--pad-2);
-    border-top: 4px solid var(--c-hl-med);
+    padding: var(--step) var(--pad-2);
+    border-top: var(--rule-w) solid var(--c-hl-med);
     overflow-x: auto;
   }
   .hint {
@@ -532,7 +524,7 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: var(--gap-sm);
   }
   .minithumb {
     width: 112px;
@@ -548,7 +540,7 @@
     object-fit: cover;
   }
   .mininame {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -568,7 +560,7 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
     padding: var(--step) var(--pad-2) var(--pad-2);
   }
   .grow {

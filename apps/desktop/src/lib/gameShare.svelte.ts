@@ -78,6 +78,10 @@ export interface GameShareState {
   on: Record<string, Device[]>;
   /** Input waits: the game is not in front on the host's PC. */
   paused: boolean;
+  /** It is not in front because it is minimized. */
+  minimized: boolean;
+  /** It runs as administrator on the host's PC and the app does not: keys and the mouse cannot reach it. */
+  elevated: boolean;
   /** Input waits: the host has its overlay open. */
   held: boolean;
 }
@@ -124,7 +128,7 @@ function stateFrom(m: Record<string, unknown>): GameShareState | null {
       if (Array.isArray(devices)) on[who] = (['keys', 'mouse', 'pad'] as Device[]).filter((d) => devices.includes(d));
     }
   }
-  return { kind: m.kind as GameKind, channels, name: m.name.slice(0, 80), controller: m.controller as Controller, single: m.single === true, order, on, paused: m.paused === true, held: m.held === true };
+  return { kind: m.kind as GameKind, channels, name: m.name.slice(0, 80), controller: m.controller as Controller, single: m.single === true, order, on, paused: m.paused === true, minimized: m.minimized === true, elevated: m.elevated === true, held: m.held === true };
 }
 
 class GameShare {
@@ -222,7 +226,7 @@ class GameShare {
       if (isTauri()) await invoke('game_start', { target: told, controller: choice.controller, single: choice.single });
       this.sources = sources;
       const name = target.kind === 'app' ? sourceName(target.source) : target.kind === 'desktop' ? 'Remote desktop' : 'Controls only';
-      this.mine = { kind: target.kind, channels: shown.map((s) => s.channel), name, controller: choice.controller, single: choice.single, order: [], on: {}, paused: false, held: false };
+      this.mine = { kind: target.kind, channels: shown.map((s) => s.channel), name, controller: choice.controller, single: choice.single, order: [], on: {}, paused: false, minimized: false, elevated: false, held: false };
       voice.takesInput = true;
       this.place();
       this.tell();
@@ -268,16 +272,17 @@ class GameShare {
     const sources = this.sources;
     if (!app.me?.voice || (sources.length && !sources.some((source) => app.sharing.some((s) => sameSource(s, source))))) return void this.end();
     if (!isTauri()) return;
-    const status = await invoke<{ active: boolean; paused: boolean; problem: string | null }>('game_status').catch(() => null);
+    const status = await invoke<{ active: boolean; paused: boolean; minimized: boolean; elevated: boolean; problem: string | null }>('game_status').catch(() => null);
     if (!status || this.mine !== mine) return;
     if (!status.active) return void this.end();
     this.place();
     if (status.problem !== this.problem) {
       this.problem = status.problem;
-      if (status.problem) app.say(status.problem);
+      if (status.problem) app.fail(status.problem);
     }
-    if (status.paused !== mine.paused) {
-      this.mine = { ...mine, paused: status.paused };
+    if (status.elevated && !mine.elevated) app.fail(`${mine.name} runs as administrator, so the keyboard and mouse people send cannot reach it. Start it again without administrator rights, or run Anchor Watch as administrator.`);
+    if (status.paused !== mine.paused || status.minimized !== mine.minimized || status.elevated !== mine.elevated) {
+      this.mine = { ...mine, paused: status.paused, minimized: status.minimized, elevated: status.elevated };
       this.tell();
     }
   }
@@ -295,7 +300,7 @@ class GameShare {
     this.mine = { ...mine, on: now.length ? { ...others, [peer]: now } : others };
     this.tell();
     const allow = { keys: now.includes('keys'), mouse: now.includes('mouse'), pad: now.includes('pad') };
-    if (isTauri()) await invoke('game_allow', { peer, allow }).catch((e) => app.say(String(e)));
+    if (isTauri()) await invoke('game_allow', { peer, allow }).catch((e) => app.fail(String(e)));
   }
 
   /** The people in the call who can play (everyone but the host), in the host's order; those it has not placed yet come last. */
@@ -317,7 +322,7 @@ class GameShare {
     if (!this.mine) return;
     this.mine = { ...this.mine, order };
     this.tell();
-    if (isTauri()) void invoke('game_order', { order }).catch((e) => app.say(String(e)));
+    if (isTauri()) void invoke('game_order', { order }).catch((e) => app.fail(String(e)));
   }
 
   /** The host puts `peer` where `onto` is in the order: the order is the controllers'. */
@@ -337,7 +342,7 @@ class GameShare {
     if (!mine || mine.held === on) return;
     this.mine = { ...mine, held: on };
     this.tell();
-    if (isTauri()) void invoke('game_hold', { on }).catch((e) => app.say(String(e)));
+    if (isTauri()) void invoke('game_hold', { on }).catch((e) => app.fail(String(e)));
   }
 
   /** The game share that `streamer`'s stream `channel` belongs to, if it does to one. */

@@ -1,5 +1,5 @@
-//! Receiving with synthetic senders: the crate's own RTMP and SRT outputs as OBS stands
-//! in for, transport streams from `TsMuxer` (and one written by hand with other packet
+//! Receiving with synthetic senders: the crate's own RTMP and SRT outputs as
+//! senders, transport streams from `TsMuxer` (and one written by hand with other packet
 //! IDs and B-frame times), small fake web servers for an MJPEG camera, a TS camera and a
 //! GoPro's control.
 
@@ -122,7 +122,16 @@ fn keys_are_found_however_senders_wrap_them() {
     assert!(keys.find(&key[..19]).is_none());
     assert!(keys.find("publish:somethingelse").is_none());
     keys.remove(&key);
-    assert!(keys.find(&key).is_none() && keys.0.lock().unwrap().is_empty());
+    assert!(keys.find(&key).is_none() && keys.0.lock().unwrap().by_key.is_empty());
+    // A source that asks for no key takes whatever is presented, but not a known key's sender.
+    let open = Feed::new();
+    keys.add(&key, feed.clone(), None);
+    keys.add_open(open.clone(), None);
+    assert!(Arc::ptr_eq(&keys.find("").unwrap().feed, &open));
+    assert!(Arc::ptr_eq(&keys.find("live/anything").unwrap().feed, &open));
+    assert!(Arc::ptr_eq(&keys.find(&key).unwrap().feed, &feed));
+    keys.remove_open(&open);
+    assert!(keys.find("").is_none());
 }
 
 #[test]
@@ -197,7 +206,7 @@ fn jpeg(width: u16, height: u16, n: u8) -> Vec<u8> {
     j
 }
 
-/// OBS stands in: the crate's RTMP output publishes with the source's key.
+/// The sender: the crate's RTMP output publishes with the source's key.
 #[test]
 fn rtmp_publishers_are_taken_by_their_key() {
     let keys = Keys::default();
@@ -275,7 +284,7 @@ fn rtmp_publishers_are_taken_by_their_key() {
     assert_eq!(feed.status().sessions, 1);
 }
 
-/// OBS's SRT output stands in: the stream ID is the key, encrypted with the passphrase.
+/// The sender is the SRT output: the stream ID is the key, encrypted with the passphrase.
 #[test]
 fn srt_callers_are_taken_by_stream_id_and_passphrase() {
     let keys = Keys::default();

@@ -7,13 +7,23 @@
 //! when its row's reload is pressed, so a new build shows without adding it again or
 //! restarting anything.
 //!
-//! The app keeps four things for each, in the settings database, all by plugin id:
+//! The app keeps six things for each, in the settings database, all by plugin id:
 //! - whether it is on (`plugins.on`);
 //! - the plugin's own settings the user changed (`plugins.settings`: key to value);
 //! - what each of its parts starts with where it is used (`plugins.parts`: part id to key
 //!   to value). Each use's own values live with the use (a filter's with its effect in the
 //!   Studio's scenes);
-//! - what its dependency check said, with the plugin's fingerprint (`plugins.checks`).
+//! - what its dependency check said, with the plugin's fingerprint (`plugins.checks`);
+//! - the rows of the lists it declares (`plugins.lists`);
+//! - the texts the user set for its parts (`plugins.texts`: part id to key to text).
+//!
+//! A seventh key, `plugins.dev`, holds where the plugins in developer mode are, and an
+//! eighth, `plugins.authors`, the key each installed plugin's id was first signed with.
+//!
+//! An installed plugin is signed (`aw_plugin::sign`), by the key its id belongs to: one
+//! that is not signed, was changed after signing, or is signed by another key than the
+//! one remembered for its id is listed as not loaded, with why. Plugins in developer
+//! mode are their author's work in progress and are not asked for a signature.
 //!
 //! A plugin carries the program that checks its dependencies; the app cannot look for
 //! them itself. Checks run only from Settings › System › Plugins (`check_plugins`), and
@@ -47,6 +57,28 @@ const LISTS: &str = "plugins.lists";
 const TEXTS: &str = "plugins.texts";
 /// The folders of the plugins in developer mode.
 const DEV: &str = "plugins.dev";
+/// Whose key each installed plugin was signed with when it was first taken in, by plugin
+/// id: no other key is taken for that id after.
+const AUTHORS: &str = "plugins.authors";
+
+/// The key Anchor Watch's own plugins are signed with (`aw_plugin::sign`).
+const OWN_KEY: &str = "5b01de15d4aa06dfd194d0beea9f85e252447940f366a8b6d248652137c5af5e5b429fae8a0012f9ae8382e58fdc762f7652bd9d7cbe25f2a5490aa50aeb3251";
+
+/// Why an installed plugin signed by `signer` is not taken, given the key remembered for
+/// its id; None if it is. A plugin must be signed, and by the key its id was first seen
+/// with: a copy someone changed on its way here, or another plugin under a known id, is
+/// refused.
+fn not_the_authors(signer: Option<&str>, remembered: Option<&str>) -> Option<String> {
+    match (signer, remembered) {
+        (None, _) => Some("it is not signed, so nothing says who made it or that it is as they made it (an unsigned plugin loads in developer mode only)".into()),
+        (Some(now), Some(before)) if now != before => Some(format!(
+            "it is signed by another key ({}) than the plugin with this id you had ({}). If its author did change keys, delete the plugin and add it again",
+            aw_plugin::sign::short(now),
+            aw_plugin::sign::short(before)
+        )),
+        _ => None,
+    }
+}
 
 /// What a plugin's check said, for the plugin as it was then.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +127,8 @@ struct Registry {
     /// The texts the user set for parts (`[[source.text]]`), by plugin, part and key.
     texts: HashMap<String, BTreeMap<String, BTreeMap<String, String>>>,
     checks: HashMap<String, CheckRecord>,
+    /// The key each installed plugin's id belongs to (`AUTHORS`).
+    authors: HashMap<String, String>,
     /// What was handed to the canvas, by part, until something changes.
     shaders: HashMap<String, PluginPart>,
     /// Each plugin's helper, while it runs (by plugin id).
@@ -145,6 +179,7 @@ pub fn init(settings: &Settings) {
         r.lists = settings.get(LISTS).unwrap_or_default();
         r.texts = settings.get(TEXTS).unwrap_or_default();
         r.checks = settings.get(CHECKS).unwrap_or_default();
+        r.authors = settings.get(AUTHORS).unwrap_or_default();
         r.dev = settings.get::<Vec<String>>(DEV).unwrap_or_default().into_iter().map(PathBuf::from).collect();
         r.scan();
     });
@@ -177,6 +212,27 @@ impl Registry {
         }
         found.extend(self.dev.iter().map(|at| open_dev(at)));
         for result in found {
+            // An installed plugin is signed, by the key its id belongs to. One in
+            // developer mode is its author's own work in progress: not asked.
+            let result = result.and_then(|plugin| {
+                if plugin.kind == Kind::Folder || self.dev.contains(&plugin.path) {
+                    return Ok(plugin);
+                }
+                match not_the_authors(plugin.signer.as_deref(), self.authors.get(plugin.id()).map(String::as_str)) {
+                    Some(reason) => Err(Refused {
+                        path: plugin.path.clone(),
+                        id: Some(plugin.id().to_string()),
+                        name: Some(plugin.manifest.plugin.name.clone()),
+                        reason,
+                    }),
+                    None => {
+                        if let Some(signer) = &plugin.signer {
+                            self.authors.entry(plugin.id().to_string()).or_insert_with(|| signer.clone());
+                        }
+                        Ok(plugin)
+                    }
+                }
+            });
             match result {
                 Ok(plugin) => {
                     if let Some(at) = self.plugins.iter().position(|p| p.id() == plugin.id()) {
@@ -243,6 +299,11 @@ impl Registry {
         self.settings.remove(id);
         self.part_defaults.remove(id);
         self.checks.remove(id);
+        self.authors.remove(id);
+        self.lists.remove(id);
+        self.texts.remove(id);
+        // A game's kept files (`game-files/<plugin>`) stay: they are the user's saved games,
+        // and are there again when the plugin is added again.
     }
 
     /// What the check says now, for the plugin as it is now.
@@ -407,6 +468,11 @@ impl Registry {
             version: m.plugin.version.clone(),
             fingerprint: p.fingerprint.clone(),
             author: m.plugin.author.clone(),
+            signed: match p.signer.as_deref() {
+                Some(OWN_KEY) => "Signed by Anchor Watch".into(),
+                Some(key) => format!("Signed with key {}", aw_plugin::sign::short(key)),
+                None => "Not signed".into(),
+            },
             description: m.plugin.description.clone(),
             credits: m
                 .plugin
@@ -484,6 +550,7 @@ impl Registry {
         settings.set(LISTS, &self.lists);
         settings.set(TEXTS, &self.texts);
         settings.set(CHECKS, &self.checks);
+        settings.set(AUTHORS, &self.authors);
         settings.set(DEV, &self.dev.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>());
         VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -638,6 +705,9 @@ pub struct PluginView {
     /// Changes when its files do: what the page keeps of it (a compiled module) is made again.
     fingerprint: String,
     author: String,
+    /// Who signed it, in words: Anchor Watch, a key as people compare it, or nobody (in
+    /// developer mode only).
+    signed: String,
     description: String,
     /// Who and what it credits, in its order: shown under the description.
     credits: Vec<CreditView>,
@@ -1250,7 +1320,15 @@ pub fn set_plugin_list(
 /// What went wrong with a part while it ran, for its plugin's window to show.
 pub fn part_problem(part: &str, why: &str) {
     eprintln!("plugins: {part}: {why}");
-    with(|r| r.problems.insert(part.to_string(), why.to_string()));
+    // Told once: the notice says which plugin, its window says why.
+    let name = with(|r| {
+        let new = r.problems.insert(part.to_string(), why.to_string()).is_none();
+        let id = part.split('/').next().unwrap_or(part);
+        new.then(|| r.plugin(id).map_or_else(|| id.to_string(), |p| p.manifest.plugin.name.clone()))
+    });
+    if let Some(name) = name {
+        crate::notice::fail(format!("The {name} plugin stopped working."));
+    }
 }
 
 /// A part ran as it should: what went wrong before no longer stands.
@@ -1328,7 +1406,8 @@ pub struct Shared {
 
 pub fn shared(id: &str) -> Option<Shared> {
     with(|r| {
-        let p = r.plugin(id).filter(|p| r.active(p) && matches!(p.kind, aw_plugin::Kind::Archive))?;
+        // Never one in developer mode: an unfinished build is not handed to friends.
+        let p = r.plugin(id).filter(|p| r.active(p) && matches!(p.kind, aw_plugin::Kind::Archive) && !r.in_dev(p))?;
         Some(Shared {
             file: p.path.clone(),
             name: p.manifest.plugin.name.clone(),
@@ -1336,6 +1415,16 @@ pub fn shared(id: &str) -> Option<Shared> {
             page: p.manifest.plugin.page.clone(),
         })
     })
+}
+
+/// Whether installed plugin `id` runs programs of its own (`native_code`).
+pub fn runs_programs(id: &str) -> bool {
+    with(|r| r.plugin(id).is_some_and(|p| p.manifest.permissions.native_code))
+}
+
+/// Whether an installed plugin is one of Anchor Watch's own, by its signature.
+pub fn own(id: &str) -> bool {
+    with(|r| r.plugin(id).is_some_and(|p| p.signer.as_deref() == Some(OWN_KEY)))
 }
 
 /// Turns an installed plugin on and runs its check. An error is why it cannot work here;
@@ -1380,6 +1469,10 @@ pub fn install_bytes(settings: &Settings, bytes: &[u8]) -> Result<String, String
         }
     };
     let id = plugin.id().to_string();
+    if let Some(reason) = with(|r| not_the_authors(plugin.signer.as_deref(), r.authors.get(&id).map(String::as_str))) {
+        let _ = std::fs::remove_file(&trial);
+        return Err(format!("That plugin cannot be installed: {reason}."));
+    }
     let at = dir.join(format!("{id}.awp"));
     std::fs::rename(&trial, &at).map_err(|e| format!("Could not save the plugin: {e}"))?;
     println!("plugins: installed {id} {}", plugin.manifest.plugin.version);
@@ -1545,6 +1638,35 @@ pub fn remove_refused(settings: State<'_, Settings>, file: String) -> Result<Plu
     })
 }
 
+/// What can be deleted when cleaning up (`cleanup.rs`): the folders programs were
+/// unpacked and compiled into (`<programs>/<id>/<fingerprint>`) for plugins that are gone
+/// or are another version now, and a plugin half taken in that is older than `written`.
+pub fn stale_files(written: std::time::Duration) -> Vec<PathBuf> {
+    let (dir, cache, now) = with(|r| {
+        let now: HashMap<String, String> = r.plugins.iter().map(|p| (p.id().to_string(), p.fingerprint.clone())).collect();
+        (r.dir.clone(), r.cache.clone(), now)
+    });
+    let mut stale = Vec::new();
+    for entry in cache.and_then(|c| std::fs::read_dir(c).ok()).into_iter().flatten().flatten() {
+        match now.get(entry.file_name().to_string_lossy().as_ref()) {
+            None => stale.push(entry.path()),
+            Some(fingerprint) => {
+                for version in std::fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                    if version.file_name() != fingerprint.as_str() {
+                        stale.push(version.path());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(part) = dir.map(|d| d.join(".new.awp.part"))
+        && std::fs::metadata(&part).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|d| d > written))
+    {
+        stale.push(part);
+    }
+    stale
+}
+
 /// Compiled modules, by plugin version and module path: compiled once for every source.
 static COMPILED: Mutex<Option<HashMap<(String, String), aw_wasm::AudioModule>>> = Mutex::new(None);
 
@@ -1568,10 +1690,26 @@ fn audio_module(p: &Plugin, module: &str, cache: Option<&Path>) -> anyhow::Resul
                 }
             }
         }
-        base.join(&p.fingerprint).join("compiled").join(format!("{}.cwasm", module.replace('/', "_")))
+        base.join(&p.fingerprint).join("compiled").join(format!("{}.sealed", module.replace('/', "_")))
     });
     let started = std::time::Instant::now();
-    let m = aw_wasm::AudioModule::load(&bytes, file.as_deref())?;
+    // The compiled module is machine code that is run as it is read, so it is kept
+    // sealed for this Windows user (`crypto::protect`): a file that anything else wrote
+    // or changed does not open, and the module is compiled again.
+    let read = || {
+        let sealed = std::fs::read(file.as_deref()?).ok()?;
+        aw_social::crypto::unprotect(&sealed).ok()
+    };
+    let write = |compiled: &[u8]| {
+        let Some(file) = file.as_deref() else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(sealed) = aw_social::crypto::protect(compiled) {
+            let _ = std::fs::write(file, sealed);
+        }
+    };
+    let m = aw_wasm::AudioModule::load(&bytes, Some(&aw_wasm::Kept { read: &read, write: &write }))?;
     println!("plugins: {}'s {module} ready in {} ms", p.id(), started.elapsed().as_millis());
     map.insert(key, m.clone());
     Ok(m)
@@ -2303,5 +2441,19 @@ url = "https://download.example.com/20.exe"
         // Passed: not run again, on or off.
         let (r, _) = registry(Some(record(&p, true, &[])));
         assert!(r.due().is_empty());
+    }
+
+    #[test]
+    fn an_installed_plugin_is_signed_by_the_key_its_id_belongs_to() {
+        // Not signed: refused whatever is remembered.
+        assert!(not_the_authors(None, None).unwrap().contains("not signed"));
+        assert!(not_the_authors(None, Some(OWN_KEY)).is_some());
+        // The first key seen is taken, and the same key after.
+        assert_eq!(not_the_authors(Some(OWN_KEY), None), None);
+        assert_eq!(not_the_authors(Some(OWN_KEY), Some(OWN_KEY)), None);
+        // Another key under a known id is refused, naming both.
+        let other = "00".repeat(64);
+        let why = not_the_authors(Some(&other), Some(OWN_KEY)).unwrap();
+        assert!(why.contains(&aw_plugin::sign::short(&other)) && why.contains(&aw_plugin::sign::short(OWN_KEY)), "{why}");
     }
 }

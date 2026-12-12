@@ -58,7 +58,7 @@
       if (!next.has(key) && held !== key) controls = controls.map((c) => (c.key === key ? now : c));
     } catch (e) {
       next.delete(key);
-      app.say(typeof e === 'string' ? e : e instanceof Error ? e.message : 'The camera did not take that setting.');
+      app.fail(typeof e === 'string' ? e : e instanceof Error ? e.message : 'The camera did not take that setting.');
     }
     busy.delete(key);
     const waiting = next.get(key);
@@ -74,7 +74,7 @@
       open = got.open;
       controls = got.controls;
     } catch (e) {
-      app.say(typeof e === 'string' ? e : 'The camera could not be put back to its defaults.');
+      app.fail(typeof e === 'string' ? e : 'The camera could not be put back to its defaults.');
     }
   }
 </script>
@@ -116,8 +116,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: var(--pad-1) var(--pad-1) 6px var(--pad-2);
+    gap: var(--gap);
+    padding: var(--pad-1) var(--pad-1) var(--btn-gap) var(--pad-2);
     color: var(--c-subtle);
   }
   .settings {
@@ -126,7 +126,7 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
     padding: 0 var(--pad-2) var(--pad-2);
   }
   .settings > p {
@@ -136,11 +136,11 @@
     display: grid;
     grid-template-columns: 120px minmax(0, 1fr) 64px 84px;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   /* Set by the camera: the slider shows what it chose, and moving it takes over. */
   .self :global(.level) {
-    opacity: 0.55;
+    opacity: var(--dim);
   }
   .val {
     text-align: right;
@@ -151,7 +151,7 @@
     grid-column: 4;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     color: var(--c-subtle);
   }
 </style>

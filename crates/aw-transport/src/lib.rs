@@ -1818,8 +1818,8 @@ mod tests {
     }
 
     /// MediaMTX, another RTMP and SRT implementation (its SRT is gosrt), takes the
-    /// outputs: RTMP with the server alone and the path as the stream key, as OBS is told
-    /// to use MediaMTX, and SRT encrypted with a passphrase. Needs MediaMTX on this PC, on
+    /// outputs: RTMP with the server alone and the path as the stream key,
+    /// and SRT encrypted with a passphrase. Needs MediaMTX on this PC, on
     /// its usual ports, with a path `live/secret` that has `srtPublishPassphrase:
     /// agoodpassphrase`: `cargo test -p aw-transport mediamtx -- --ignored --nocapture`.
     #[test]
@@ -1850,10 +1850,10 @@ mod tests {
         };
         let keyframe_wanted = Arc::new(AtomicBool::new(false));
         takes(
-            "aw-obs-style",
+            "aw-path-as-key",
             rtmp_output(
                 "rtmp://127.0.0.1:1935".into(),
-                "aw-obs-style",
+                "aw-path-as-key",
                 keyframe_wanted.clone(),
             ),
             keyframe_wanted,
@@ -1992,11 +1992,11 @@ mod tests {
             other => panic!("a second copy within the wait: {other:?}"),
         }
         assert!(kai.fetch_bite(chris.id(), "Chris_000", false).is_ok());
-        chris.play_sound("Chris_000", 42);
+        chris.play_sound("Chris_000", 42, false);
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut heard = None;
         while heard.is_none() && Instant::now() < deadline {
-            if let Ok(NodeEvent::Sound { from, id, age }) =
+            if let Ok(NodeEvent::Sound { from, id, age, .. }) =
                 kai_events.recv_timeout(Duration::from_millis(100))
             {
                 heard = Some((from, id, age));

@@ -106,6 +106,8 @@ export interface ShareApp extends AudioApp {
   /** The copy's process. */
   pid: number;
   windows: { title: string; exe: string; app: string }[];
+  /** It has a window, minimized or not. */
+  open: boolean;
 }
 
 export interface InputDevice {
@@ -274,9 +276,9 @@ export async function setDisplayName(name: string): Promise<string> {
 export async function listAudioApps(): Promise<AudioApp[]> {
   if (!isTauri()) {
     return [
-      { exe: 'Spotify.exe', name: 'Spotify', playing: true },
-      { exe: 'FortniteClient-Win64-Shipping.exe', name: 'Fortnite', playing: true },
-      { exe: 'Discord.exe', name: 'Discord', playing: false },
+      { exe: 'MusicPlayer.exe', name: 'Music Player', playing: true },
+      { exe: 'SkyRacers.exe', name: 'Sky Racers', playing: true },
+      { exe: 'Talk.exe', name: 'Talk', playing: false },
     ];
   }
   return invoke<AudioApp[]>('list_audio_apps');
@@ -287,10 +289,10 @@ export async function listShareApps(): Promise<ShareApp[]> {
   if (!isTauri()) {
     const win = (title: string, exe: string, app: string) => ({ title, exe, app });
     return [
-      { exe: 'Spotify.exe', name: 'Spotify', playing: true, pid: 4100, windows: [win('Spotify Premium', 'Spotify.exe', 'Spotify')] },
-      { exe: 'vlc.exe', name: 'VLC media player', playing: true, pid: 5200, windows: [win('Holiday 2025.mp4 - VLC media player', 'vlc.exe', 'VLC media player')] },
-      { exe: 'vlc.exe', name: 'VLC media player', playing: false, pid: 5300, windows: [win('Lecture 4.mkv - VLC media player', 'vlc.exe', 'VLC media player')] },
-      { exe: 'Discord.exe', name: 'Discord', playing: false, pid: 6400, windows: [] },
+      { exe: 'MusicPlayer.exe', name: 'Music Player', playing: true, pid: 4100, windows: [win('Music Player', 'MusicPlayer.exe', 'Music Player')], open: true },
+      { exe: 'VideoPlayer.exe', name: 'Video Player', playing: true, pid: 5200, windows: [win('Holiday 2025.mp4 - Video Player', 'VideoPlayer.exe', 'Video Player')], open: true },
+      { exe: 'VideoPlayer.exe', name: 'Video Player', playing: false, pid: 5300, windows: [win('Lecture 4.mkv - Video Player', 'VideoPlayer.exe', 'Video Player')], open: true },
+      { exe: 'Talk.exe', name: 'Talk', playing: false, pid: 6400, windows: [], open: false },
     ];
   }
   return invoke<ShareApp[]>('list_share_apps');
@@ -408,7 +410,7 @@ export interface GpuPreferenceView {
   performanceCard: string | null;
 }
 
-let mockGpu: GpuPreferenceView = { preference: 'auto', pending: false, cards: 2, savingCard: 'Intel UHD Graphics 770', performanceCard: 'NVIDIA GeForce RTX 2070' };
+let mockGpu: GpuPreferenceView = { preference: 'auto', pending: false, cards: 2, savingCard: 'Graphics card B', performanceCard: 'Graphics card A' };
 
 export async function gpuPreference(): Promise<GpuPreferenceView> {
   if (!isTauri()) return mockGpu;
@@ -455,9 +457,9 @@ export function captureHidesBorder(): Promise<boolean> {
 export async function listWindows(): Promise<WindowInfo[]> {
   if (!isTauri()) {
     return [
-      { id: '101', title: 'Fortnite', app: 'Fortnite', exe: 'FortniteClient-Win64-Shipping.exe', width: 2560, height: 1440, minimized: false, game: true },
-      { id: '102', title: 'Inbox - Outlook', app: 'Microsoft Outlook', exe: 'OUTLOOK.EXE', width: 1400, height: 900, minimized: false, game: false },
-      { id: '103', title: 'Spotify Premium', app: 'Spotify', exe: 'Spotify.exe', width: 1200, height: 800, minimized: true, game: false },
+      { id: '101', title: 'Sky Racers', app: 'Sky Racers', exe: 'SkyRacers.exe', width: 2560, height: 1440, minimized: false, game: true },
+      { id: '102', title: 'Inbox - Mail', app: 'Mail', exe: 'Mail.exe', width: 1400, height: 900, minimized: false, game: false },
+      { id: '103', title: 'Music Player', app: 'Music Player', exe: 'MusicPlayer.exe', width: 1200, height: 800, minimized: true, game: false },
     ];
   }
   return invoke<WindowInfo[]>('list_windows');
@@ -537,9 +539,12 @@ export async function setDhtEnabled(on: boolean): Promise<boolean> {
 /** A STUN or TURN server for the page's WebRTC connections, as RTCPeerConnection takes it. */
 export type IceServer = { urls: string[]; username?: string; credential?: string };
 
+/** The public STUN servers, as Rust lists them too (`aw_transport::nat::stun::DEFAULT_SERVERS`): what the page has before Rust's list arrives, and outside the app. */
+export const STUN_SERVERS: IceServer[] = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+
 /** The STUN and TURN servers to connect with right now (friends' relays among them). */
 export async function iceServers(): Promise<IceServer[]> {
-  if (!isTauri()) return [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+  if (!isTauri()) return STUN_SERVERS;
   return invoke<IceServer[]>('ice_servers');
 }
 
@@ -573,7 +578,7 @@ function mockRelayView(): RelayStatus {
     eligible: mockRelay.on && open,
     why: mockRelay.on && !open ? 'The router does not forward to this PC, so friends cannot reach a relay here.' : '',
     address: mockRelay.on && open ? '203.0.113.7:47801' : null,
-    users: mockRelay.on && open ? [{ id: 'eeeeeeeeeeeeeeee', name: 'Eric', rateMbps: 2.4, totalMb: 118, expiresInS: 540 }] : [],
+    users: mockRelay.on && open ? [{ id: 'eeeeeeeeeeeeeeee', name: 'Ana', rateMbps: 2.4, totalMb: 118, expiresInS: 540 }] : [],
   };
 }
 
@@ -680,7 +685,7 @@ export async function liveStatus(): Promise<LiveStatus> {
       viewers: !mockLive
         ? []
         : [
-            { id: 1, name: 'Sam', connected: true, reconnecting: false, seconds: 95, framesSent: 5700, keyframeRequests: 0, relayed: true },
+            { id: 1, name: 'Ana', connected: true, reconnecting: false, seconds: 95, framesSent: 5700, keyframeRequests: 0, relayed: true },
             { id: 2, name: 'Alex', connected: false, reconnecting: false, seconds: 1, framesSent: 0, keyframeRequests: 0, relayed: false },
             { id: 3, name: 'Jordan', connected: false, reconnecting: true, seconds: 412, framesSent: 0, keyframeRequests: 0, relayed: false },
           ],
@@ -700,7 +705,7 @@ export async function listClips(): Promise<ClipInfo[]> {
 
 /** A URL the page can play a clip from (listClips lets the page read the clip files). */
 export function clipUrl(path: string): string | null {
-  return isTauri() ? convertFileSrc(path) : null;
+  return isTauri() ? convertFileSrc(path) : (mockClipUrls.get(path) ?? null);
 }
 
 /** Opens Explorer with the clip selected. */
@@ -739,18 +744,70 @@ function mockInfo(): LiveInfo {
 }
 let mockTracks: HostTrack[] = [
   { id: 2, name: 'Microphone', kind: 'input', target: null, send: true, gain: 1.41, available: true, note: null, plays: 'muted' },
-  { id: 4, name: 'Voice chat', kind: 'app', target: 'anchor-watch.exe', send: true, gain: 1, available: true, note: null, plays: 'muted' },
+  { id: 4, name: 'Voice chat', kind: 'app', target: 'Anchor Watch.exe', send: true, gain: 1, available: true, note: null, plays: 'muted' },
   { id: 1, name: 'Desktop', kind: 'desktop', target: null, send: true, gain: 1, available: true, note: null, plays: 'source' },
-  { id: 3, name: 'Fortnite', kind: 'app', target: 'FortniteClient-Win64-Shipping.exe', send: true, gain: 1, available: false, note: { kind: 'waiting', message: "FortniteClient-Win64-Shipping isn't running. The track picks it up when it starts." }, plays: 'source' },
+  { id: 3, name: 'Sky Racers', kind: 'app', target: 'SkyRacers.exe', send: true, gain: 1, available: false, note: { kind: 'waiting', message: "SkyRacers isn't running. The track picks it up when it starts." }, plays: 'source' },
 ];
 let mockAutoTracks = true;
 let mockCapture: CaptureChoice = CAPTURE_DEFAULT;
-let mockName = 'Chris';
+let mockName = 'Sam';
 let mockRendezvous: string | null = null;
 let mockPreset = 'low-latency';
 let mockCustom: Preset | null = null;
 let mockClips: ClipInfo[] = [
-  { id: 3, path: 'C:\\Users\\Chris\\Videos\\Anchor Clips\\Group 1\\Chris today.mp4', fileName: 'Chris today.mp4', hostName: 'Chris', inMs: Date.now() - 600_000, durationMs: 30_000, tracks: [{ name: 'Desktop', volume: 1 }, { name: 'Microphone', volume: 0.5 }], mixed: true, bytes: 24e6, createdAt: Date.now() - 590_000, exists: true },
-  { id: 2, path: 'C:\\Users\\Chris\\Videos\\Anchor Clips\\Living room.mp4', fileName: 'Living room.mp4', hostName: 'Living room PC', inMs: Date.now() - 90_000_000, durationMs: 62_000, tracks: [{ name: 'Desktop', volume: 1 }, { name: 'Microphone', volume: 1 }], mixed: false, bytes: 51e6, createdAt: Date.now() - 89_000_000, exists: true },
-  { id: 1, path: 'C:\\Users\\Chris\\Videos\\Anchor Clips\\Old.mp4', fileName: 'Old.mp4', hostName: 'Chris', inMs: Date.now() - 900_000_000, durationMs: 15_000, tracks: [{ name: 'Desktop', volume: 1 }], mixed: true, bytes: 9e6, createdAt: Date.now() - 899_000_000, exists: false },
+  { id: 8, path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Harbor Crew\\Photo finish.mp4', fileName: 'Photo finish.mp4', hostName: 'Ben', inMs: Date.now() - 730000, durationMs: 30000, tracks: [{ name: 'Desktop', volume: 1 }, { name: 'Microphone', volume: 1 }], mixed: true, bytes: 24e6, createdAt: Date.now() - 720000, exists: true },
+  { id: 7, path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Harbor Crew\\Ana wins the lap.mp4', fileName: 'Ana wins the lap.mp4', hostName: 'Ana', inMs: Date.now() - 11410000, durationMs: 45000, tracks: [{ name: 'Desktop', volume: 1 }, { name: 'Microphone', volume: 1 }], mixed: true, bytes: 37e6, createdAt: Date.now() - 11400000, exists: true },
+  { id: 6, path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Harbor Crew\\Mira laughing.mp4', fileName: 'Mira laughing.mp4', hostName: 'Mira', inMs: Date.now() - 90010000, durationMs: 12000, tracks: [{ name: 'Microphone', volume: 1 }], mixed: true, bytes: 9e6, createdAt: Date.now() - 90000000, exists: true },
+  { id: 5, path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Harbor Crew\\Summit view.mp4', fileName: 'Summit view.mp4', hostName: 'Ana', inMs: Date.now() - 264010000, durationMs: 62000, tracks: [{ name: 'Desktop', volume: 1 }], mixed: true, bytes: 51e6, createdAt: Date.now() - 264000000, exists: true },
+  { id: 4, path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Ben explains the map.mp4', fileName: 'Ben explains the map.mp4', hostName: 'Ben', inMs: Date.now() - 180010000, durationMs: 95000, tracks: [{ name: 'Desktop', volume: 1 }, { name: 'Microphone', volume: 1 }], mixed: true, bytes: 70e6, createdAt: Date.now() - 180000000, exists: true },
+  { id: 3, path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Late night build.mp4', fileName: 'Late night build.mp4', hostName: 'Ana', inMs: Date.now() - 540010000, durationMs: 20000, tracks: [{ name: 'Desktop', volume: 1 }], mixed: true, bytes: 15e6, createdAt: Date.now() - 540000000, exists: true },
+  { id: 2, path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Studio\\Stream highlight.mp4', fileName: 'Stream highlight.mp4', hostName: 'Sam', inMs: Date.now() - 36010000, durationMs: 30000, tracks: [{ name: 'Stream', volume: 1 }], mixed: true, bytes: 28e6, createdAt: Date.now() - 36000000, exists: true },
+  { id: 1, path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Recordings\\Recording 2026-12-10 20.14.mp4', fileName: 'Recording 2026-12-10 20.14.mp4', hostName: 'Sam', inMs: Date.now() - 82810000, durationMs: 2710000, tracks: [{ name: 'Stream', volume: 1 }], mixed: true, bytes: 1900e6, createdAt: Date.now() - 82800000, exists: true },
 ];
+/** The browser preview's clips as the page can play them: a second of a painted scene each, recorded here once. */
+const mockClipUrls = new Map<string, string>();
+async function mockClipVideo(path: string, n: number): Promise<void> {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 360;
+  const g = canvas.getContext('2d')!;
+  const hue = (n * 67) % 360;
+  const draw = (t: number) => {
+    const sky = g.createLinearGradient(0, 0, 0, 360);
+    sky.addColorStop(0, `hsl(${hue} 45% 26%)`);
+    sky.addColorStop(1, `hsl(${(hue + 40) % 360} 60% 68%)`);
+    g.fillStyle = sky;
+    g.fillRect(0, 0, 640, 360);
+    g.fillStyle = `hsl(${(hue + 20) % 360} 80% 88%)`;
+    g.beginPath();
+    g.arc(470 - n * 30, 110, 34, 0, Math.PI * 2);
+    g.fill();
+    for (const [i, top] of [0.52, 0.62, 0.74].entries()) {
+      g.fillStyle = `hsl(${(hue + 150 + i * 12) % 360} 32% ${34 - i * 9}%)`;
+      g.beginPath();
+      g.moveTo(0, 360);
+      for (let x = 0; x <= 640; x += 8) g.lineTo(x, 360 * top + Math.sin(x / (70 + i * 40) + n + i * 2) * 22);
+      g.lineTo(640, 360);
+      g.fill();
+    }
+    g.fillStyle = '#e0566f';
+    g.beginPath();
+    g.roundRect(120 + t * 40 + n * 25, 286, 84, 28, 8);
+    g.roundRect(138 + t * 40 + n * 25, 270, 46, 22, 7);
+    g.fill();
+  };
+  draw(0);
+  const recorder = new MediaRecorder(canvas.captureStream(15), { mimeType: 'video/webm' });
+  const parts: Blob[] = [];
+  recorder.ondataavailable = (e) => parts.push(e.data);
+  const done = new Promise<void>((ok) => (recorder.onstop = () => ok()));
+  recorder.start();
+  for (let i = 1; i <= 12; i++) {
+    await new Promise((r) => setTimeout(r, 70));
+    draw(i / 12);
+  }
+  recorder.stop();
+  await done;
+  mockClipUrls.set(path, URL.createObjectURL(new Blob(parts, { type: 'video/webm' })));
+}
+if (!isTauri() && typeof MediaRecorder !== 'undefined') for (const c of mockClips) void mockClipVideo(c.path, c.id).catch(() => {});

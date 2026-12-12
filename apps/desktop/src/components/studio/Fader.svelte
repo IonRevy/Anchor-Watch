@@ -89,7 +89,7 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .track {
     position: relative;
@@ -102,7 +102,7 @@
     flex: none;
     width: 4ch;
     text-align: right;
-    font-size: var(--fs-sm, 13px);
+    font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
     color: var(--c-subtle);
   }
@@ -112,7 +112,7 @@
     right: 0;
     top: 6px;
     height: 12px;
-    border-radius: 6px;
+    border-radius: var(--r-sm);
     background: var(--c-hl-med);
     overflow: hidden;
   }
@@ -120,7 +120,7 @@
   .zones {
     position: absolute;
     inset: 0;
-    background: linear-gradient(to right, #6bd08b 0 70%, #f0a04b 70% 90%, var(--c-love) 90% 100%);
+    background: linear-gradient(to right, var(--c-foam) 0 70%, var(--c-gold) 70% 90%, var(--c-love) 90% 100%);
   }
   /* What is louder than the track is now stays dark, with the zones faintly seen. */
   .cover {
@@ -176,7 +176,7 @@
     cursor: ew-resize;
   }
   .track:has(input:focus-visible) {
-    outline: 2px solid var(--c-foam);
+    outline: var(--border-w-2) solid var(--c-foam);
     outline-offset: 2px;
     border-radius: var(--r-sm);
   }

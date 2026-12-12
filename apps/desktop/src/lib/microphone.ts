@@ -13,6 +13,8 @@ export const MIC_RATE = 48_000;
 /** Something that takes the noise out of a microphone: the sound goes through `node` (one channel). */
 export interface Suppression {
   node: AudioNode;
+  /** Called if it stops working after it started, with why. Set by whoever uses it. */
+  onstop: ((why: string) => void) | null;
   close(): void;
 }
 
@@ -51,14 +53,17 @@ const rnnoise: Suppressor = async (ctx) => {
       fail(new Error('its processor could not start'));
     };
   });
-  return {
+  const made: Suppression = {
     node,
+    onstop: null,
     close() {
       // The processor lets go of its memory and ends.
       node.port.postMessage('close');
       node.disconnect();
     },
   };
+  node.onprocessorerror = () => made.onstop?.('its processor stopped');
+  return made;
 };
 
 /** A plugin's suppressor as the microphone runs it: its part, a version that changes with its files, its values in order, and its name. */
@@ -119,19 +124,22 @@ function pluginSuppressor(choice: SuppressorChoice): Suppressor {
       };
       node.onprocessorerror = () => (clearTimeout(wait), fail(new Error('its processor could not start')));
     });
-    node.port.onmessage = (e) => {
-      if (e.data?.failed) console.warn(`noise suppression: ${choice.name} ${e.data.failed}; the sound goes through as it comes`);
-    };
     const entry = { part: choice.part, node };
     live.add(entry);
-    return {
+    node.port.onmessage = (e) => {
+      if (e.data?.failed) made.onstop?.(String(e.data.failed));
+    };
+    node.onprocessorerror = () => made.onstop?.('its processor stopped');
+    const made: Suppression = {
       node,
+      onstop: null,
       close() {
         live.delete(entry);
         node.port.postMessage('close');
         node.disconnect();
       },
     };
+    return made;
   };
 }
 
@@ -147,6 +155,10 @@ export interface Microphone {
   out: AudioNode;
   /** Why noise suppression is not on though it was asked for, or null. */
   problem: string | null;
+  /** Called with what went wrong after it opened: the microphone was unplugged or stopped,
+   *  or its noise suppression stopped (the voice then goes through as it comes). Set by
+   *  whoever opened it. */
+  onproblem: ((message: string) => void) | null;
   close(): void;
 }
 
@@ -191,16 +203,40 @@ export async function openMicrophone(ctx: AudioContext, want: MicrophoneWish): P
         });
       }
     }
-    if (suppression) out = src.connect(suppression.node);
   }
-  return {
+  let closed = false;
+  if (suppression) {
+    // Through a node of its own, so the microphone can be taken straight to it if the
+    // suppressor stops: a stopped processor passes nothing on.
+    const through = ctx.createGain();
+    src.connect(suppression.node).connect(through);
+    out = through;
+    const name = want.suppressor?.name ?? 'Noise suppression';
+    const stopped = suppression;
+    stopped.onstop = (why) => {
+      if (closed || suppression !== stopped) return;
+      suppression = null;
+      src.disconnect();
+      stopped.close();
+      src.connect(through);
+      mic.onproblem?.(`${name} stopped working (${why}). Your voice goes through without noise suppression until the microphone is opened again.`);
+    };
+  }
+  const mic: Microphone = {
     stream,
     out,
     problem,
+    onproblem: null,
     close() {
+      closed = true;
       stream.getTracks().forEach((t) => t.stop());
       src.disconnect();
       suppression?.close();
     },
   };
+  // Unplugged, or taken away by Windows: the track ends by itself.
+  for (const track of stream.getAudioTracks()) {
+    track.addEventListener('ended', () => !closed && mic.onproblem?.(`${track.label || 'The microphone'} stopped or was disconnected.`));
+  }
+  return mic;
 }

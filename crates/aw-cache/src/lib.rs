@@ -257,6 +257,11 @@ impl Cache {
         Ok(id)
     }
 
+    /// The folder the cache is in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Appends a record to the session begun last and returns where it starts.
     pub fn append(&self, record: &Record) -> Result<Position> {
         let session = self.recording().context("the cache is not recording")?;

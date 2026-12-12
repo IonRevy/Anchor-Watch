@@ -1,8 +1,8 @@
-//! HEVC (H.265) as the Studio's recordings carry it: an Annex B stream's NAL units, its
-//! parameter sets, and what an MP4's `hvcC` box says of them.
+//! HEVC (H.265) as shares, clips and the Studio's recordings carry it: an Annex B
+//! stream's NAL units, its parameter sets, and what an MP4's `hvcC` box says of them.
 //!
-//! The app makes HEVC only through a plugin's encoder, and only for recordings; nothing
-//! here decodes it. As with H.264, every number read from a parameter set is checked
+//! The app makes and shows HEVC only through plugins (an encoder part, a decoder part);
+//! nothing here decodes it. As with H.264, every number read from a parameter set is checked
 //! before it is used.
 
 use anyhow::{Result, bail};

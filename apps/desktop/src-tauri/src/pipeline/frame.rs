@@ -12,7 +12,7 @@
 //! | 6..8   | padding                                                      |
 //! | 8..16  | when it was captured, ms since the Unix epoch (f64; NaN if unknown) |
 //! | 16..24 | when the message was sent, same clock (f64)                  |
-//! | 24..   | H.264 Annex B, or one Opus packet                            |
+//! | 24..   | H.264 or HEVC Annex B, or one Opus packet                    |
 //!
 //! A jump marks where Watch playback starts afresh (a seek, or back to live). On video it
 //! is a keyframe, and older pictures still waiting to be decoded can go. Each audio

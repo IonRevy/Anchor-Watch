@@ -29,6 +29,8 @@ export interface Person {
   muted?: boolean;
   deafened?: boolean;
   live?: boolean;
+  /** They have an intro chosen: it plays when they join a voice channel, in place of the join sound. */
+  intro?: boolean;
   avatar?: string | null;
   /** The hash of their header: the picture behind their card. */
   header?: string | null;
@@ -358,7 +360,9 @@ export type Body =
   | { type: 'files'; text?: string; files: Attached[] }
   | { type: 'memo'; size: number; hash: string; durationMs: number; peaks: number[] }
   | { type: 'llm'; provider: string; text: string }
-  | { type: 'delete'; target: string };
+  | { type: 'delete'; target: string }
+  /** Its author started a call in a chat between two people. */
+  | { type: 'call' };
 
 export interface Message {
   id: string;
@@ -378,7 +382,9 @@ export type Outgoing =
   /** One of this PC's stickers, by name: it goes as its picture file. */
   | { type: 'sticker'; name: string }
   | { type: 'memo'; base64: string; durationMs: number; peaks: number[] }
-  | { type: 'delete'; target: string };
+  | { type: 'delete'; target: string }
+  /** This user started a call in a chat between two people. */
+  | { type: 'call' };
 
 export interface Tally {
   counts: number[];
@@ -398,12 +404,13 @@ export async function onSocial(handler: () => void): Promise<UnlistenFn> {
   return listen('social', () => handler());
 }
 
-export async function onChat(handler: (room: string, message: Message) => void): Promise<UnlistenFn> {
+/** `old`: the message came with a room's history, not as it was written. */
+export async function onChat(handler: (room: string, message: Message, old: boolean) => void): Promise<UnlistenFn> {
   if (!isTauri()) {
     mock.chatHandlers.push(handler);
     return () => {};
   }
-  return listen<{ room: string; message: Message }>('chat', (e) => handler(e.payload.room, e.payload.message));
+  return listen<{ room: string; message: Message; old?: boolean }>('chat', (e) => handler(e.payload.room, e.payload.message, !!e.payload.old));
 }
 
 export async function onChatHistory(handler: (room: string) => void): Promise<UnlistenFn> {
@@ -427,9 +434,9 @@ export async function onChatWaiting(handler: () => void): Promise<UnlistenFn> {
   return listen('chat-waiting', () => handler());
 }
 
-export async function onLlm(handler: (e: { room: string; message: string; thinking?: boolean; done?: boolean; error?: string }) => void): Promise<UnlistenFn> {
+export async function onLlm(handler: (e: { room: string; message: string; thinking?: string; done?: boolean; error?: string }) => void): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
-  return listen<{ room: string; message: string; thinking?: boolean; done?: boolean; error?: string }>('llm', (e) => handler(e.payload));
+  return listen<{ room: string; message: string; thinking?: string; done?: boolean; error?: string }>('llm', (e) => handler(e.payload));
 }
 
 export async function onRtc(handler: (from: string, data: unknown) => void): Promise<UnlistenFn> {
@@ -453,7 +460,7 @@ export interface InviteCode {
 export const inviteCode = (group: string | null) =>
   call<InviteCode>('invite_code', { group }, () => ({ code: 'K7Q4-MZ2P-8XAB', token: 'sample', expiresMs: Date.now() + 86_400_000 }));
 /** Uses an invite: a friend code as typed, or a link. */
-export const redeemInvite = (link: string) => call<string>('redeem_invite', { link }, () => 'You and Ron are friends now.');
+export const redeemInvite = (link: string) => call<string>('redeem_invite', { link }, () => 'You and Kit are friends now.');
 /** How many days an invite link works for (aw-social's INVITE_DAYS). */
 export const INVITE_DAYS = 7;
 /** One of this profile's invite links that still works. */
@@ -475,7 +482,7 @@ export interface InviteView {
   maxUses: number;
   redeemedBy: string[];
 }
-export const listInvites = () => call<InviteView[]>('invites', undefined, () => []);
+export const listInvites = () => call<InviteView[]>('invites', undefined, () => mock.invites());
 /** Takes an invite link back: it stops working at once. Whether there was one. */
 export const revokeInvite = (token: string) => call<boolean>('revoke_invite', { token }, () => true);
 export const askFriend = (id: string) => call<string>('ask_friend', { id }, () => 'Asked them.');
@@ -534,11 +541,11 @@ export interface ClipFolder {
 }
 export const clipFolders = () =>
   call<ClipFolder[]>('clip_folders', undefined, () => [
-    { key: 'g1', name: 'Group 1', folder: 'C:/Users/Chris/Videos/Anchor Clips/Group 1' },
-    { key: 'g2', name: 'Weekend', folder: 'C:/Users/Chris/Videos/Anchor Clips/Weekend' },
-    { key: '', name: 'Direct messages', folder: 'C:/Users/Chris/Videos/Anchor Clips' },
-    { key: 'studio', name: 'Studio', folder: 'C:/Users/Chris/Videos/Anchor Clips/Studio' },
-    { key: 'recordings', name: 'Recordings', folder: 'C:/Users/Chris/Videos/Anchor Clips/Recordings' },
+    { key: 'g1', name: 'Harbor Crew', folder: 'C:/Users/Sam/Videos/Anchor Clips/Harbor Crew' },
+    { key: 'g2', name: 'Weekend', folder: 'C:/Users/Sam/Videos/Anchor Clips/Weekend' },
+    { key: '', name: 'Direct messages', folder: 'C:/Users/Sam/Videos/Anchor Clips' },
+    { key: 'studio', name: 'Studio', folder: 'C:/Users/Sam/Videos/Anchor Clips/Studio' },
+    { key: 'recordings', name: 'Recordings', folder: 'C:/Users/Sam/Videos/Anchor Clips/Recordings' },
   ]);
 export const setGroupOrder = (order: string[]) => call<void>('set_group_order', { order });
 export interface PresenceChange {
@@ -547,6 +554,8 @@ export interface PresenceChange {
   muted?: boolean;
   deafened?: boolean;
   live?: boolean;
+  /** Whether an intro is chosen (said on joining a voice channel). */
+  intro?: boolean;
 }
 export const setPresence = (change: PresenceChange) => call<void>('set_presence', { change }, () => mock.presence(change));
 export const openRoom = (room: string) => call<Message[]>('open_room', { room }, () => mock.messages(room));
@@ -558,7 +567,7 @@ export const sendMessage = (room: string, message: Outgoing, replyTo: string | n
 export const stageChatFile = (name: string, mime: string, bytes: ArrayBuffer) =>
   call<Attached>('stage_chat_file', { name, mime, base64: toBase64(bytes) }, () => ({ name, mime: mime || 'application/octet-stream', size: bytes.byteLength, hash: Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('') }));
 /** The same for a clip in the clip library, by its id. */
-export const stageClip = (id: number) => call<Attached>('stage_clip', { id });
+export const stageClip = (id: number) => call<Attached>('stage_clip', { id }, () => ({ name: 'Photo finish.mp4', mime: 'video/mp4', size: 24_000_000, hash: 'c'.repeat(64) }));
 /** The same for a file dropped on the window, by its path. */
 export const stageChatPath = (path: string) => call<Attached>('stage_chat_path', { path });
 /** A file taken in for a message is not sent after all. */
@@ -575,7 +584,7 @@ export const rtcSend = (to: string, data: unknown) => call<void>('rtc_send', { t
 export const streamNoPath = (to: string) => call<void>('stream_no_path', { to });
 
 export async function fileBytes(hash: string): Promise<ArrayBuffer> {
-  if (!isTauri()) throw new Error('No files in the preview.');
+  if (!isTauri()) return mock.bytes(hash);
   return invoke<ArrayBuffer>('file_bytes', { hash });
 }
 
@@ -617,12 +626,39 @@ export const setLlmModel = (provider: 'claude' | 'gpt', model: string) => call<v
  * there by the back end. Where it went, or null if the user cancelled.
  */
 export const saveFileAs = (room: string, file: Attached) =>
-  call<string | null>('save_file_as', { room, hash: file.hash, size: file.size, name: file.name }, () => `C:\\Users\\you\\Downloads\\${file.name}`);
+  call<string | null>('save_file_as', { room, hash: file.hash, size: file.size, name: file.name }, () => mock.save(file));
+
+/** Pauses a download under way: what was asked for still comes, no more is asked for. */
+export const pauseFile = (hash: string) => call<void>('pause_file', { hash }, () => undefined);
+/** Gives a download under way up: what came of the file is thrown away. Its fetch ends with `CANCELED`. */
+export const cancelFile = (hash: string) => call<void>('cancel_file', { hash }, () => undefined);
+/** What a download the user gave up fails with: nothing to tell them. */
+export const CANCELED = 'Download canceled.';
+/** Stops someone's download of a file from this PC. */
+export const stopSending = (peer: string, hash: string) => call<void>('stop_sending', { peer, hash }, () => undefined);
+/** Takes a paused download up again. */
+export const resumeFile = (hash: string) => call<void>('resume_file', { hash }, () => undefined);
+
+/** How far someone's download of a file from this PC is, as their app says with each piece it asks for. */
+export interface Sending {
+  hash: string;
+  peer: string;
+  have: number;
+  size: number;
+  state: 'going' | 'paused' | 'done' | 'stopped';
+}
+export function onFileSending(handler: (s: Sending) => void): Promise<() => void> {
+  if (!isTauri()) return Promise.resolve(mock.sending(handler));
+  return listen<Sending>('file-sending', (e) => handler(e.payload));
+}
 
 /** How far a file being fetched is: `received` of `size` bytes. Both 0: it failed, or was given up. */
-export function onFileProgress(handler: (hash: string, received: number, size: number) => void): Promise<() => void> {
-  if (!isTauri()) return Promise.resolve(() => {});
-  return listen<{ hash: string; received: number; size: number }>('file-progress', (e) => handler(e.payload.hash, e.payload.received, e.payload.size));
+export function onFileProgress(handler: (hash: string, received: number, size: number, paused: boolean) => void): Promise<() => void> {
+  if (!isTauri()) {
+    mock.progressHandlers.push(handler);
+    return Promise.resolve(() => void mock.progressHandlers.splice(mock.progressHandlers.indexOf(handler), 1));
+  }
+  return listen<{ hash: string; received: number; size: number; paused: boolean }>('file-progress', (e) => handler(e.payload.hash, e.payload.received, e.payload.size, e.payload.paused));
 }
 
 /** The biggest file this user sends in a chat, in bytes; what others send is not limited by it. */
@@ -687,16 +723,18 @@ export function toBase64(bytes: ArrayBuffer | Uint8Array): string {
 const mock = (() => {
   const me = 'aaaaaaaaaaaaaaaa';
   const people: Person[] = [
-    { id: me, name: 'Chris', state: 'online', me: true },
-    { id: 'eeeeeeeeeeeeeeee', name: 'Eric', state: 'online', friend: true, voice: 'g1/v1' },
-    { id: 'rrrrrrrrrrrrrrrr', name: 'Ron', state: 'online', friend: true, voice: 'g1/v1' },
-    { id: 'tttttttttttttttt', name: 'Toby', state: 'offline', friend: true },
-    { id: 'nnnnnnnnnnnnnnnn', name: 'Nate', state: 'online', friend: true, voice: 'g1/v1', muted: true },
+    { id: me, name: 'Sam', state: 'online', me: true },
+    { id: 'eeeeeeeeeeeeeeee', name: 'Ana', state: 'online', friend: true, voice: 'g1/v1' },
+    { id: 'rrrrrrrrrrrrrrrr', name: 'Ben', state: 'online', friend: true, voice: 'g1/v1' },
+    { id: 'tttttttttttttttt', name: 'Leo', state: 'offline', friend: true },
+    { id: 'nnnnnnnnnnnnnnnn', name: 'Mira', state: 'online', friend: true, voice: 'g1/v1', muted: true },
+    { id: 'zzzzzzzzzzzzzzzz', name: 'Nia', state: 'away' },
+    { id: 'jjjjjjjjjjjjjjjj', name: 'Jo', state: 'online', friend: true },
   ];
   const groups: GroupView[] = [
     {
       id: 'g1',
-      name: 'Group 1',
+      name: 'Harbor Crew',
      
       unread: 0,
       channels: [
@@ -706,17 +744,21 @@ const mock = (() => {
         { id: 'v1', name: 'General', kind: 'voice', room: 'g1/v1', unread: 0, size: 0, saved: null },
         { id: 'v2', name: 'Spoilers', kind: 'voice', room: 'g1/v2', unread: 0, size: 0, saved: null },
       ],
-      members: people,
+      members: people.filter((p) => p.name !== 'Jo'),
     },
     { id: 'g2', name: 'Weekend', unread: 3, channels: [{ id: 't1', name: 'General', kind: 'text', room: 'g2/t1', unread: 3, size: 0, saved: null }, { id: 'v1', name: 'General', kind: 'voice', room: 'g2/v1', unread: 0, size: 0, saved: null }], members: people.slice(0, 3) },
-    { id: 'g3', name: 'Work', unread: 0, channels: [{ id: 't1', name: 'General', kind: 'text', room: 'g3/t1', unread: 0, size: 0, saved: null }, { id: 'v1', name: 'General', kind: 'voice', room: 'g3/v1', unread: 0, size: 0, saved: null }], members: people.slice(0, 2) },
+    { id: 'g3', name: 'Book Club', unread: 0, channels: [{ id: 't1', name: 'General', kind: 'text', room: 'g3/t1', unread: 0, size: 0, saved: null }, { id: 'v1', name: 'General', kind: 'voice', room: 'g3/v1', unread: 0, size: 0, saved: null }], members: people.slice(0, 2) },
   ];
   const state: SocialState = {
-    me: { id: me, name: 'Chris', status: 'online', voice: null, muted: false, deafened: false, live: false, avatar: null, header: null, tunnel: null },
+    me: { id: me, name: 'Sam', status: 'online', voice: null, muted: false, deafened: false, live: false, avatar: null, header: null, tunnel: null },
     groups,
-    friends: people.filter((p) => !p.me).map((p) => ({ ...p, safety: 'anchor harbor lantern otter maple comet', room: `dm/${me}-${p.id}` })),
-    dms: [{ room: `dm/${me}-eeeeeeeeeeeeeeee`, peer: 'eeeeeeeeeeeeeeee', name: 'Eric', unread: 1, size: 2048, saved: null, lastMs: Date.now() - 60000 }],
-    requests: [],
+    friends: people.filter((p) => !p.me && p.friend).map((p) => ({ ...p, safety: 'anchor harbor lantern otter maple comet', room: `dm/${me}-${p.id}` })),
+    dms: [
+      { room: `dm/${me}-eeeeeeeeeeeeeeee`, peer: 'eeeeeeeeeeeeeeee', name: 'Ana', unread: 1, size: 2048, saved: null, lastMs: Date.now() - 60000 },
+      { room: `dm/${me}-rrrrrrrrrrrrrrrr`, peer: 'rrrrrrrrrrrrrrrr', name: 'Ben', unread: 0, size: 96_000, saved: { untilMs: Date.now() + 30 * 86_400_000 }, lastMs: Date.now() - 5_400_000 },
+      { room: `dm/${me}-tttttttttttttttt`, peer: 'tttttttttttttttt', name: 'Leo', unread: 0, size: 512, saved: null, lastMs: Date.now() - 86_400_000 },
+    ],
+    requests: [{ id: 'zzzzzzzzzzzzzzzz', name: 'Nia', outgoing: false }],
     blocked: [],
   };
   const now = Date.now();
@@ -726,18 +768,219 @@ const mock = (() => {
       [
         { id: 'm1', room: 'g1/t1', author: 'eeeeeeeeeeeeeeee', ts: now - 3600_000, body: { type: 'text', text: 'Anyone up for a game tonight?' } },
         { id: 'm2', room: 'g1/t1', author: 'rrrrrrrrrrrrrrrr', ts: now - 3500_000, body: { type: 'poll', title: 'What time?', options: ['8 pm', '9 pm', '10 pm'] } },
-        { id: 'm3', room: 'g1/t1', author: me, ts: now - 3400_000, body: { type: 'text', text: '/claude what are some good co-op games for four people?' } },
-        { id: 'm4', room: 'g1/t1', author: me, ts: now - 3390_000, replyTo: 'm3', body: { type: 'llm', provider: 'Claude', text: 'A few that play well with four: Deep Rock Galactic, Valheim, Lethal Company and It Takes Two (for pairs).' } },
-        { id: 'm5', room: 'g1/t1', author: 'eeeeeeeeeeeeeeee', ts: now - 3000_000, body: { type: 'files', text: 'The map, and the notes that go with it.', files: [{ name: 'map.png', size: 482113, mime: 'image/png', hash: 'f'.repeat(64) }, { name: 'notes.txt', size: 2048, mime: 'text/plain', hash: 'd'.repeat(64) }] } },
+        { id: 'm3', room: 'g1/t1', author: me, ts: now - 3400_000, body: { type: 'text', text: '/claude what should we pack for a day hike?' } },
+        { id: 'm4', room: 'g1/t1', author: me, ts: now - 3390_000, replyTo: 'm3', body: { type: 'llm', provider: 'Claude', text: 'Water, a snack, a rain jacket, sunscreen and a paper map as a backup.' } },
+        { id: 'm5', room: 'g1/t1', author: 'eeeeeeeeeeeeeeee', ts: now - 3000_000, body: { type: 'files', text: 'The trail map, and the notes that go with it.', files: [{ name: 'trail-map.png', size: 482113, mime: 'image/png', hash: 'f'.repeat(64) }, { name: 'notes.txt', size: 2048, mime: 'text/plain', hash: 'd'.repeat(64) }] } },
         { id: 'm6', room: 'g1/t1', author: 'nnnnnnnnnnnnnnnn', ts: now - 2000_000, body: { type: 'memo', size: 40000, hash: 'e'.repeat(64), durationMs: 7400, peaks: Array.from({ length: 48 }, (_, i) => 40 + Math.round(120 * Math.abs(Math.sin(i / 3)))) } },
+        { id: 'm7', room: 'g1/t1', author: 'rrrrrrrrrrrrrrrr', ts: now - 1500_000, body: { type: 'files', text: 'From last night.', files: [{ name: 'Photo finish.mp4', size: 24_300_000, mime: 'video/mp4', hash: 'c'.repeat(64), thumb: { hash: 'b'.repeat(64), size: 30_000, width: 1920, height: 1080, durationMs: 30_000 } }] } },
+        { id: 'm8', room: 'g1/t1', author: 'eeeeeeeeeeeeeeee', ts: now - 900_000, body: { type: 'text', text: '@Sam can you bring the camping stove on Saturday?' } },
+        { id: 'm9', room: 'g1/t1', author: me, ts: now - 840_000, replyTo: 'm8', body: { type: 'text', text: 'Already packed.' } },
+        { id: 'm10', room: 'g1/t1', author: 'rrrrrrrrrrrrrrrr', ts: now - 300_000, body: { type: 'files', text: 'Every photo from the last trip.', files: [{ name: 'trip-photos.zip', size: 118_000_000, mime: 'application/zip', hash: '9'.repeat(64) }] } },
+        { id: 'm11', room: 'g1/t1', author: me, ts: now - 120_000, body: { type: 'files', text: 'The cabin walkthrough, full quality.', files: [{ name: 'cabin-walkthrough.zip', size: 96_000_000, mime: 'application/zip', hash: '8'.repeat(64) }] } },
+      ],
+    ],
+    [
+      'g1/t2',
+      [
+        { id: 'p1', room: 'g1/t2', author: 'rrrrrrrrrrrrrrrr', ts: now - 86_400_000, body: { type: 'text', text: 'Saturday: meet at the trailhead at 9.' } },
+        { id: 'p2', room: 'g1/t2', author: 'nnnnnnnnnnnnnnnn', ts: now - 80_000_000, body: { type: 'text', text: 'I can drive two people.' } },
+      ],
+    ],
+    [
+      `dm/${me}-eeeeeeeeeeeeeeee`,
+      [
+        { id: 'd1', room: `dm/${me}-eeeeeeeeeeeeeeee`, author: me, ts: now - 7200_000, body: { type: 'text', text: 'Did the pictures come through?' } },
+        { id: 'd2', room: `dm/${me}-eeeeeeeeeeeeeeee`, author: 'eeeeeeeeeeeeeeee', ts: now - 7100_000, body: { type: 'files', text: 'All of them. This one is my favorite.', files: [{ name: 'lake.png', size: 913_000, mime: 'image/png', hash: 'a'.repeat(64) }] } },
+        { id: 'd3', room: `dm/${me}-eeeeeeeeeeeeeeee`, author: me, ts: now - 7000_000, body: { type: 'text', text: 'That one goes on the wall.' } },
+        { id: 'd4', room: `dm/${me}-eeeeeeeeeeeeeeee`, author: 'eeeeeeeeeeeeeeee', ts: now - 60_000, body: { type: 'call' } },
+      ],
+    ],
+    [
+      `dm/${me}-tttttttttttttttt`,
+      [
+        { id: 'l1', room: `dm/${me}-tttttttttttttttt`, author: 'tttttttttttttttt', ts: now - 90_000_000, body: { type: 'text', text: 'Back on Monday. Leave me a note if anything changes.' } },
+        { id: 'l2', room: `dm/${me}-tttttttttttttttt`, author: me, ts: now - 86_400_000, body: { type: 'text', text: 'We moved the hike to Saturday at 9.' } },
       ],
     ],
   ]);
-  const chatHandlers: ((room: string, m: Message) => void)[] = [];
+  /** A painted stand-in for a picture a sample message carries, by the file's hash. */
+  async function paint(hash: string): Promise<ArrayBuffer> {
+    const kind = hash[0];
+    const [w, h] = kind === 'f' ? [960, 640] : [1280, 720];
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const g = canvas.getContext('2d')!;
+    const sky = g.createLinearGradient(0, 0, 0, h);
+    const hills = (colors: string[], tops: number[]) =>
+      colors.forEach((c, i) => {
+        g.fillStyle = c;
+        g.beginPath();
+        g.moveTo(0, h);
+        for (let x = 0; x <= w; x += 8) g.lineTo(x, h * tops[i] + Math.sin(x / (90 + i * 60) + i * 2) * h * 0.06 + Math.sin(x / (37 + i * 11)) * h * 0.015);
+        g.lineTo(w, h);
+        g.fill();
+      });
+    if (kind === 'f') {
+      // A trail map: paper, contour lines, a lake, a dashed trail and its marks.
+      g.fillStyle = '#efe6cf';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#c9b88f';
+      g.lineWidth = 1.5;
+      for (let r = 40; r < 420; r += 34) {
+        g.beginPath();
+        g.ellipse(620, 250, r * 1.3, r * 0.8, 0.4, 0, Math.PI * 2);
+        g.stroke();
+      }
+      g.fillStyle = '#9cc7d8';
+      g.beginPath();
+      g.ellipse(250, 420, 150, 80, -0.3, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#b5523b';
+      g.lineWidth = 5;
+      g.setLineDash([16, 10]);
+      g.beginPath();
+      g.moveTo(90, 580);
+      g.bezierCurveTo(260, 560, 380, 300, 520, 330);
+      g.bezierCurveTo(660, 360, 640, 200, 800, 130);
+      g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = '#b5523b';
+      for (const [x, y] of [[90, 580], [520, 330], [800, 130]]) {
+        g.beginPath();
+        g.arc(x, y, 11, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.fillStyle = '#5b4a36';
+      g.font = '600 26px Segoe UI, sans-serif';
+      g.fillText('Trailhead', 112, 596);
+      g.fillText('Lookout', 822, 138);
+      g.fillText('Mirror Lake', 180, 428);
+    } else if (kind === 'a') {
+      // A lake at dusk.
+      sky.addColorStop(0, '#2b2a55');
+      sky.addColorStop(0.55, '#d9778a');
+      sky.addColorStop(1, '#f4c58c');
+      g.fillStyle = sky;
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#ffe9c2';
+      g.beginPath();
+      g.arc(w * 0.62, h * 0.5, 54, 0, Math.PI * 2);
+      g.fill();
+      hills(['#6b4a78', '#46335c', '#2a2140'], [0.5, 0.56, 0.62]);
+      const water = g.createLinearGradient(0, h * 0.66, 0, h);
+      water.addColorStop(0, '#c98a8f');
+      water.addColorStop(1, '#2c2548');
+      g.fillStyle = water;
+      g.fillRect(0, h * 0.68, w, h);
+      g.fillStyle = 'rgba(255, 233, 194, 0.5)';
+      for (let i = 0; i < 9; i++) g.fillRect(w * 0.62 - 60 + i * 5, h * 0.7 + i * 22, 120 - i * 10, 5);
+    } else {
+      // A racing game's finish: road, hills, two cars.
+      sky.addColorStop(0, '#1f3b73');
+      sky.addColorStop(1, '#8fd0e8');
+      g.fillStyle = sky;
+      g.fillRect(0, 0, w, h);
+      hills(['#3f7f5a', '#2f6247'], [0.48, 0.56]);
+      g.fillStyle = '#34363f';
+      g.beginPath();
+      g.moveTo(w * 0.44, h * 0.58);
+      g.lineTo(w * 0.56, h * 0.58);
+      g.lineTo(w * 1.05, h);
+      g.lineTo(-w * 0.05, h);
+      g.fill();
+      g.fillStyle = '#f2f2f2';
+      for (let i = 0; i < 6; i++) g.fillRect(w * 0.5 - 4 - i * 2, h * (0.6 + i * i * 0.011), 8 + i * 4, 10 + i * 9);
+      const car = (x: number, y: number, s: number, c: string) => {
+        g.fillStyle = c;
+        g.beginPath();
+        g.roundRect(x, y, 180 * s, 60 * s, 16 * s);
+        g.fill();
+        g.beginPath();
+        g.roundRect(x + 36 * s, y - 34 * s, 100 * s, 44 * s, 14 * s);
+        g.fill();
+        g.fillStyle = '#15161a';
+        g.beginPath();
+        g.arc(x + 40 * s, y + 62 * s, 20 * s, 0, Math.PI * 2);
+        g.arc(x + 140 * s, y + 62 * s, 20 * s, 0, Math.PI * 2);
+        g.fill();
+      };
+      car(w * 0.24, h * 0.72, 1.3, '#e0566f');
+      car(w * 0.6, h * 0.66, 1, '#f0c24b');
+    }
+    const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
+    return blob!.arrayBuffer();
+  }
+  /** A few seconds of a quiet tone, as a WAV file: what a sample voice memo plays. */
+  function tone(seconds: number): ArrayBuffer {
+    const rate = 8000;
+    const n = Math.round(seconds * rate);
+    const out = new DataView(new ArrayBuffer(44 + n));
+    const text = (at: number, t: string) => [...t].forEach((c, i) => out.setUint8(at + i, c.charCodeAt(0)));
+    text(0, 'RIFF');
+    out.setUint32(4, 36 + n, true);
+    text(8, 'WAVEfmt ');
+    out.setUint32(16, 16, true);
+    out.setUint16(20, 1, true);
+    out.setUint16(22, 1, true);
+    out.setUint32(24, rate, true);
+    out.setUint32(28, rate, true);
+    out.setUint16(32, 1, true);
+    out.setUint16(34, 8, true);
+    text(36, 'data');
+    out.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) out.setUint8(44 + i, 128 + Math.round(6 * Math.sin(i / 6)));
+    return out.buffer;
+  }
+  const progressHandlers: ((hash: string, received: number, size: number, paused: boolean) => void)[] = [];
+  const chatHandlers: ((room: string, m: Message, old: boolean) => void)[] = [];
   const waitingHandlers: (() => void)[] = [];
   return {
     chatHandlers,
     waitingHandlers,
+    progressHandlers,
+    /** Two members download the sample file this user sent, once, at a few megabytes a second. */
+    sending(handler: (s: Sending) => void): () => void {
+      const hash = '8'.repeat(64);
+      const size = 96_000_000;
+      const rows = [
+        { peer: 'eeeeeeeeeeeeeeee', have: 0.31 * size, rate: 2_300_000 },
+        { peer: 'rrrrrrrrrrrrrrrr', have: 0.12 * size, rate: 1_400_000 },
+      ];
+      const timer = setInterval(() => {
+        for (const r of rows) {
+          if (r.have >= size) continue;
+          r.have = Math.min(size, r.have + r.rate / 4);
+          handler({ hash, peer: r.peer, have: Math.round(r.have), size, state: r.have >= size ? 'done' : 'going' });
+        }
+        if (rows.every((r) => r.have >= size)) clearInterval(timer);
+      }, 250);
+      return () => clearInterval(timer);
+    },
+    /** A sample file's bytes: pictures are painted, a memo is a tone; other files are not there. */
+    bytes(hash: string): Promise<ArrayBuffer> {
+      if ('fab'.includes(hash[0])) return paint(hash);
+      if (hash[0] === 'e') return Promise.resolve(tone(7.4));
+      return Promise.reject(new Error('No files in the preview.'));
+    },
+    /** Saving a sample file: it comes at a few megabytes a second, as a real one is shown to. */
+    async save(file: Attached): Promise<string> {
+      const rate = 3_400_000;
+      for (let got = 0; got < file.size; got += rate / 4) {
+        progressHandlers.forEach((h) => h(file.hash, got, file.size, false));
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return `C:\\Users\\you\\Downloads\\${file.name}`;
+    },
+    /** The invites that still work: a friend code, a friend link and a link into a group. */
+    invites(): InviteView[] {
+      const t = Date.now();
+      return [
+        { token: 'sample-code', group: null, groupName: null, createdMs: t - 3_600_000, expiresMs: t + 82_800_000, code: 'K7Q4-MZ2P-8XAB', codeLive: true, uses: 0, maxUses: 1, redeemedBy: [] },
+        { token: 'sample-link', group: null, groupName: null, createdMs: t - 2 * 86_400_000, expiresMs: t + 5 * 86_400_000, code: null, uses: 2, maxUses: 0, redeemedBy: ['Ana', 'Ben'] },
+        { token: 'sample-group', group: 'g1', groupName: groups[0].name, createdMs: t - 86_400_000, expiresMs: t + 6 * 86_400_000, code: null, uses: 1, maxUses: 0, redeemedBy: ['Mira'] },
+      ];
+    },
     /** In the preview, what is written to a friend who is offline waits. */
     waiting(room: string): Waiting {
       const friend = state.friends.find((f) => f.room === room);
@@ -750,7 +993,7 @@ const mock = (() => {
       const body: Body = m.type === 'text' ? { type: 'text', text: m.text } : m.type === 'poll' ? { type: 'poll', title: m.title, options: m.options } : m.type === 'vote' ? { type: 'vote', poll: m.poll, choice: m.choice } : m.type === 'files' ? { type: 'files', text: m.text, files: m.files.map((f) => ({ ...f, size: 0, thumb: f.thumb ? { ...f.thumb, size: 0 } : null })) } : { type: 'text', text: '(a file)' };
       const msg: Message = { id: Math.random().toString(16).slice(2, 18), room, author: me, ts: Date.now(), body, replyTo: replyTo ?? undefined };
       rooms.set(room, [...(rooms.get(room) ?? []), msg]);
-      setTimeout(() => (chatHandlers.forEach((h) => h(room, msg)), waitingHandlers.forEach((h) => h())), 0);
+      setTimeout(() => (chatHandlers.forEach((h) => h(room, msg, false)), waitingHandlers.forEach((h) => h())), 0);
       return msg;
     },
     tally: (poll: string): Tally => (poll === 'm2' ? { counts: [1, 2, 0], voters: [[me], ['eeeeeeeeeeeeeeee', 'rrrrrrrrrrrrrrrr'], []], mine: 0 } : { counts: [], voters: [], mine: null }),
@@ -769,12 +1012,12 @@ const mock = (() => {
           line('e1', 30 * day, 'create', `You made the group \u201c${g?.name ?? 'Group'}\u201d.`),
           line('e2', 30 * day - 1000, 'channel', 'You added the text channel \u201cGeneral\u201d.'),
           line('e3', 30 * day - 2000, 'channel', 'You added the voice channel \u201cGeneral\u201d.'),
-          line('e4', 29 * day, 'add', 'You added Ron.'),
-          line('e5', 21 * day, 'add', 'Ron added Mia.'),
-          line('e6', 9 * day, 'add', 'Mia added Sam.'),
-          line('e7', 3 * day, 'remove', 'Ron removed Sam. A new group key was set.'),
-          line('e8', 3 * day - 60_000, 'rename', 'Sam renamed the group to \u201cSam was here\u201d.', false),
-          line('e9', 2 * 3_600_000, 'leave', 'Mia left.'),
+          line('e4', 29 * day, 'add', 'You added Ben.'),
+          line('e5', 21 * day, 'add', 'Ben added Zoe.'),
+          line('e6', 9 * day, 'add', 'Zoe added Kit.'),
+          line('e7', 3 * day, 'remove', 'Ben removed Kit. A new group key was set.'),
+          line('e8', 3 * day - 60_000, 'rename', 'Kit renamed the group to \u201cKit was here\u201d.', false),
+          line('e9', 2 * 3_600_000, 'leave', 'Zoe left.'),
           line('e10', 2 * 3_600_000 - 5000, 'key', 'You set a new group key.'),
         ],
         key: '4f9a02c7d1e8',

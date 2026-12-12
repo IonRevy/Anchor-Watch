@@ -117,7 +117,6 @@ impl Controllers {
     pub fn start(program: &Path, folder: &Path, adapter: &str, settings: &BTreeMap<String, f32>, log: impl Fn(&str) + Send + 'static) -> Result<Controllers> {
         let mut command = Command::new(program);
         command.current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;

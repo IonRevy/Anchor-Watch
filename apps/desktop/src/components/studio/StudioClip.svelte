@@ -30,14 +30,24 @@
       if (canvasSize.width > 0 && canvasSize.height > 0) ratio = canvasSize.width / canvasSize.height;
       if (closed || !canvas) return;
       const d = (decoder = new StreamDecoder(canvas));
+      // What the player cannot show (an HEVC recording) is said once: the clip can still
+      // be cut by its times and its sound.
+      let told = false;
+      let taken = 0;
       const v = await studioClipOpen((message) => {
         for (const m of unbatch(message)) d.push(m);
+        if (told || taken++ % 30) return;
+        const problem = d.stats().error;
+        if (problem) {
+          told = true;
+          app.fail(problem);
+        }
       });
       if (closed) return void studioClipClose();
       if (v.startMs === null || v.endMs === null) throw new Error('Nothing is recorded yet. Try again in a moment.');
       view = v;
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
       close();
     }
   });

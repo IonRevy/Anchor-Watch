@@ -138,7 +138,6 @@ impl Helper {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -280,7 +279,6 @@ impl Helper {
     }
 
     /// A handle of this process's, copied into the helper's.
-    #[cfg(windows)]
     fn lend(&self, handle: u64) -> Result<u64> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
@@ -303,10 +301,6 @@ impl Helper {
         Ok(theirs.0 as usize as u64)
     }
 
-    #[cfg(not(windows))]
-    fn lend(&self, _handle: u64) -> Result<u64> {
-        bail!("lending pictures to a helper is built for Windows only so far")
-    }
 }
 
 /// Told to finish, then ended if it does not.

@@ -15,10 +15,12 @@
   import { SERVICE_NAME, amount, services, type ServiceId } from '../../lib/streamServices.svelte';
   import { studio } from '../../lib/studioState.svelte';
   import { CANVAS_FPS, CANVAS_SIZES, MAX_CUSTOM, MAX_LIVE, SERVER_HINT, TRANSITION_MS, newCustomTarget, pickTransitionCover, saveStudioSettings, serviceKeys, serviceOf, setServiceKey, studioSettings, transitionCover, type CoverFile, type Encode, type StudioConfig, type Target, type Transition } from '../../lib/studioSettings';
+  import ColorField from '../ColorField.svelte';
   import Icon from '../Icon.svelte';
   import Level from '../Level.svelte';
   import Fader from '../studio/Fader.svelte';
   import Segmented from '../Segmented.svelte';
+  import Select from '../Select.svelte';
   import Switch from '../Switch.svelte';
   import EncodeFields from './EncodeFields.svelte';
   import GpuPreference from '../GpuPreference.svelte';
@@ -70,7 +72,7 @@
       coverProblem = '';
       setTransition({ cover: picked.path });
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -102,7 +104,7 @@
     const saved = $state.snapshot(config) as StudioConfig;
     // The Studio, if it is open, goes by the same settings.
     if (studio.config) studio.config = saved;
-    void saveStudioSettings(saved).catch((e) => app.say(String(e)));
+    void saveStudioSettings(saved).catch((e) => app.fail(String(e)));
   }
 
   onDestroy(() => {
@@ -123,7 +125,7 @@
   const setTarget = (id: string, part: Partial<Target>) => change((c) => ({ ...c, targets: c.targets.map((t) => (t.id === id ? { ...t, ...part } : t)) }));
 
   function switchTarget(t: Target, on: boolean) {
-    if (on && config && config.targets.filter((x) => x.on).length >= MAX_LIVE) return app.say(`The Studio sends to ${MAX_LIVE} places at once at most.`);
+    if (on && config && config.targets.filter((x) => x.on).length >= MAX_LIVE) return app.fail(`The Studio sends to ${MAX_LIVE} places at once at most.`);
     setTarget(t.id, { on });
   }
 
@@ -155,7 +157,7 @@
   }
 
   async function signOut(s: ServiceId) {
-    await services.signOut(s).catch((e) => app.say(String(e)));
+    await services.signOut(s).catch((e) => app.fail(String(e)));
     app.say(`Signed out of ${SERVICE_NAME[s]}.`);
   }
 
@@ -202,7 +204,7 @@
             <p class="acct">Finish signing in to {name} in your browser.</p>
           {/if}
           <div class="rowbtns">
-            <button class="btn" onclick={() => services.openPage(service).catch((e) => app.say(String(e)))}>Open the page again</button>
+            <button class="btn" onclick={() => services.openPage(service).catch((e) => app.fail(String(e)))}>Open the page again</button>
             <button class="btn" onclick={() => services.cancel(service)}>Cancel</button>
           </div>
         {:else if account?.who}
@@ -265,33 +267,41 @@
     <div class="rowbtns"><button class="btn" onclick={() => services.resetTotals().then(() => app.say('The counts start over.'))}>Reset the counts</button></div>
   {:else if section === 'canvas'}
     <label class="lbl" for="res">Resolution</label>
-    <select
+    <Select
       id="res"
-      class="field"
       value={`${config.canvas.width}x${config.canvas.height}`}
-      onchange={(e) => {
-        const [width, height] = text(e).split('x').map(Number);
+      options={CANVAS_SIZES.map(([w, h]) => ({ value: `${w}x${h}`, label: `${w} × ${h}${h === 1080 ? ' (1080p)' : h === 720 ? ' (720p)' : h === 1440 ? ' (1440p)' : h === 2160 ? ' (4K)' : ''}` }))}
+      onchange={(v) => {
+        const [width, height] = v.split('x').map(Number);
         change((c) => ({ ...c, canvas: { ...c.canvas, width, height } }));
       }}
-    >
-      {#each CANVAS_SIZES as [w, h] (w)}<option value={`${w}x${h}`}>{w} × {h}{h === 1080 ? ' (1080p)' : h === 720 ? ' (720p)' : h === 1440 ? ' (1440p)' : h === 2160 ? ' (4K)' : ''}</option>{/each}
-    </select>
+    />
     <label class="lbl" for="scale">Downscale filtering</label>
-    <select id="scale" class="field" value={config.canvas.scale} onchange={(e) => change((c) => ({ ...c, canvas: { ...c.canvas, scale: text(e) as StudioConfig['canvas']['scale'] } }))}>
-      <option value="fastest">Bilinear (fastest)</option>
-      <option value="balanced">Trilinear (balanced)</option>
-      <option value="sharpest">Anisotropic (sharpest)</option>
-    </select>
+    <Select
+      id="scale"
+      value={config.canvas.scale}
+      options={[
+        { value: 'fastest', label: 'Bilinear (fastest)' },
+        { value: 'balanced', label: 'Trilinear (balanced)' },
+        { value: 'sharpest', label: 'Anisotropic (sharpest)' },
+      ]}
+      onchange={(v) => change((c) => ({ ...c, canvas: { ...c.canvas, scale: v as StudioConfig['canvas']['scale'] } }))}
+    />
     <span class="lbl">Frame rate</span>
     <Segmented label="Frame rate" options={CANVAS_FPS.map((f) => ({ id: String(f), label: `${f}` }))} value={String(config.canvas.fps)} onchange={(id) => change((c) => ({ ...c, canvas: { ...c.canvas, fps: Number(id) } }))} />
     <div class="toggle"><Switch checked={config.previewScenes} label="Preview scene before transition" onchange={(on) => change((c) => ({ ...c, previewScenes: on }))} /><span>Preview scene before transition</span></div>
     <label class="lbl" for="transition">Scene transition</label>
-    <select id="transition" class="field" value={config.transition.kind} onchange={(e) => setTransition({ kind: text(e) as Transition['kind'] })}>
-      <option value="instant">Instant: the new scene is there at once</option>
-      <option value="fade">Fade: the old scene fades into the new one</option>
-      <option value="color">Color fade: out to a color, then in from it</option>
-      <option value="cover">Cover: an image or a video hides the change</option>
-    </select>
+    <Select
+      id="transition"
+      value={config.transition.kind}
+      options={[
+        { value: 'instant', label: 'Instant: the new scene is there at once' },
+        { value: 'fade', label: 'Fade: the old scene fades into the new one' },
+        { value: 'color', label: 'Color fade: out to a color, then in from it' },
+        { value: 'cover', label: 'Cover: an image or a video hides the change' },
+      ]}
+      onchange={(v) => setTransition({ kind: v as Transition['kind'] })}
+    />
     {#if config.transition.kind === 'cover'}
       <div class="cover">
         <button class="btn" onclick={chooseCover}>{config.transition.cover ? 'Choose another file' : 'Choose an image or a video'}</button>
@@ -303,7 +313,7 @@
     {/if}
     {#if config.transition.kind === 'color'}
       <label class="lbl" for="tcolor">Color</label>
-      <input id="tcolor" type="color" value={config.transition.color} oninput={(e) => setTransition({ color: e.currentTarget.value })} />
+      <ColorField id="tcolor" value={config.transition.color} oninput={(color) => setTransition({ color })} />
     {/if}
     {#if config.transition.kind === 'fade' || config.transition.kind === 'color' || (config.transition.kind === 'cover' && cover?.kind !== 'video')}
       <label class="lbl" for="tms">Transition length</label>
@@ -343,9 +353,7 @@
       <TrackPicker chosen={config.recordTracks} stream={config.streamTrack} names={inTrack} label="The tracks a recording keeps" onchange={(c) => change((x) => ({ ...x, recordTracks: c }))} />
       <p class="muted">Select audio tracks that will be recorded</p>
       <label class="lbl" for="keep">Cached recording length</label>
-      <select id="keep" class="field" value={config.record.cacheMinutes} onchange={(e) => change((c) => ({ ...c, record: { ...c.record, cacheMinutes: Number(text(e)) } }))}>
-        {#each [1, 2, 5, 10, 15, 30] as m (m)}<option value={m}>{m} minute{m > 1 ? 's' : ''}</option>{/each}
-      </select>
+      <Select id="keep" value={config.record.cacheMinutes} options={[1, 2, 5, 10, 15, 30].map((m) => ({ value: m, label: `${m} minute${m > 1 ? 's' : ''}` }))} onchange={(v) => change((c) => ({ ...c, record: { ...c.record, cacheMinutes: v } }))} />
       <p class="muted">Determines how large the clip buffer should be</p>
       <EncodeFields recording value={config.record.encode} onchange={(v) => setEncode('record', v)} {encoders} />
       <p class="muted">Studio output is encoded once: Recordings use the specified recording settings but will default to follow the active stream output.</p>
@@ -360,14 +368,14 @@
   .services {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .svc {
     position: relative;
     display: flex;
     align-items: center;
-    min-height: 36px;
-    padding: 6px 14px 8px;
+    min-height: var(--ctl-h);
+    padding: var(--btn-gap) var(--pad-2) var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
     background: var(--c-surface);
@@ -391,20 +399,20 @@
     background: var(--c-foam);
   }
   .svc.add {
-    padding: 6px 9px;
+    padding: var(--btn-gap) var(--step);
   }
   .counts {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    margin: 8px 0;
+    gap: var(--gap-sm);
+    margin: var(--gap) 0;
     padding: 0;
     list-style: none;
   }
   .counts li {
     display: flex;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--step);
     color: var(--c-subtle);
   }
   .counts strong {
@@ -420,7 +428,7 @@
     align-self: center;
   }
   .acct.small {
-    margin-top: 6px;
+    margin-top: var(--btn-gap);
     color: var(--c-subtle);
     font-size: var(--fs-sm);
   }
@@ -429,11 +437,11 @@
   }
   /* The code to type on the service's page: spaced out, easy to read across a room. */
   .code {
-    margin-left: 6px;
-    padding: 2px 8px;
+    margin-left: var(--btn-gap);
+    padding: var(--gap-xs) var(--gap);
     border-radius: var(--r-sm);
     background: var(--c-overlay);
-    font-family: var(--font-mono, monospace);
+    font-family: var(--font-mono);
     font-size: var(--fs-lg);
     letter-spacing: 0.12em;
     user-select: all;
@@ -450,7 +458,7 @@
   .unit {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     max-width: 160px;
   }
   .unit:focus-within {
@@ -476,7 +484,7 @@
   .cover {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
   }
   .cover .file {
     min-width: 0;
@@ -490,30 +498,30 @@
     max-width: 360px;
   }
   h3 {
-    margin: 12px 0 0;
-    font-size: var(--fs-md, 15px);
-    font-weight: 500;
+    margin: var(--step) 0 0;
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-bold);
     color: var(--c-text);
   }
   .sources {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   /* Hide, name, volume, the six tracks. */
   .source {
     display: grid;
     grid-template-columns: auto minmax(80px, 1fr) minmax(140px, 1.4fr) auto;
     align-items: center;
-    gap: 12px;
-    padding: 6px 10px;
+    gap: var(--step);
+    padding: var(--btn-gap) var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
     background: var(--c-surface);
   }
   .eye {
     display: flex;
-    padding: 4px;
+    padding: var(--gap-sm);
     border: none;
     background: none;
     color: var(--c-subtle);

@@ -123,7 +123,7 @@
     cursor: grab;
   }
   .slot:focus-visible {
-    outline: 2px solid var(--c-foam);
+    outline: var(--border-w-2) solid var(--c-foam);
     outline-offset: 2px;
   }
   /* A greyed-out button is not a control to the drag: the widget's cursor, not its own. */
@@ -133,9 +133,5 @@
   .slot.dragging {
     opacity: 0.75;
     cursor: grabbing;
-  }
-  /* In a panel the widgets lie on it: no shadow as over the chat. */
-  .slot :global(.widget) {
-    box-shadow: none;
   }
 </style>

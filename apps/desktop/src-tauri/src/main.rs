@@ -6,89 +6,60 @@
 // Release builds are a windowed app with no console. Debug builds keep the console for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(windows)]
 mod clips;
-#[cfg(windows)]
 mod crash;
-#[cfg(windows)]
+mod awake;
+mod thumbbar;
+mod notice;
+mod update;
+mod cleanup;
 mod debuglog;
-#[cfg(windows)]
 mod dht;
-#[cfg(windows)]
 mod dropped;
-#[cfg(windows)]
 mod external;
-#[cfg(windows)]
 mod automation;
 mod folders;
 mod clipboard;
 mod game;
 mod gamepages;
-#[cfg(windows)]
 mod games;
-#[cfg(windows)]
 mod host;
-#[cfg(windows)]
 mod llm;
-#[cfg(windows)]
 mod pictures;
 mod pipeline;
-#[cfg(windows)]
 mod playback;
-#[cfg(windows)]
 mod plugins;
-#[cfg(windows)]
 mod popout;
 mod presets;
-#[cfg(windows)]
 mod program;
 mod reset;
 mod settings;
-#[cfg(windows)]
 mod scene;
-#[cfg(windows)]
+mod scenes_kept;
+mod screenpick;
 mod secrets;
-#[cfg(windows)]
 mod services;
-#[cfg(windows)]
 mod shareaudio;
-#[cfg(windows)]
 mod social;
-#[cfg(windows)]
 mod camera_controls;
-#[cfg(windows)]
 mod sounds;
-#[cfg(windows)]
 mod stickers;
-#[cfg(windows)]
 mod studio;
-#[cfg(windows)]
 mod studio_audio;
 mod themes;
-#[cfg(windows)]
 mod clip_convert;
-#[cfg(windows)]
 mod direct;
-#[cfg(windows)]
 mod gpu_preference;
-#[cfg(windows)]
 mod hevc;
-#[cfg(windows)]
 mod plugin_exchange;
-#[cfg(windows)]
 mod tracks;
-#[cfg(windows)]
 mod transition;
-#[cfg(windows)]
 mod overlay;
-#[cfg(windows)]
 mod tunnel;
-#[cfg(windows)]
 mod webwidgets;
-#[cfg(windows)]
 mod watch;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod fuzz_tests;
 
 use tauri::Manager;
@@ -101,12 +72,11 @@ fn ui_ready() {
     println!("UI ready");
     // A page that starts (or starts again) is in no call: the mute it may have left on
     // the stream's microphone tracks goes with it.
-    #[cfg(windows)]
     pipeline::audio::set_mic_muted(false, false);
 }
 
 /// Links the app may open in the browser (the About tab's).
-const LINKS: &[&str] = &["https://lucide.dev/"];
+const LINKS: &[&str] = &["https://lucide.dev/", update::RELEASES];
 
 /// A development switch from the environment (`AW_...`), if it is to be honoured: in a
 /// debug build only. A release build ignores them, so no launcher or other program can
@@ -140,9 +110,13 @@ fn open_link(url: String) -> Result<(), String> {
 
 fn main() {
     // A failed start says why (message box and crash.log) instead of vanishing.
-    #[cfg(windows)]
     {
         crash::install();
+        // One copy at a time, unless debug mode is on: before the log or anything else of
+        // the open copy's is touched.
+        if social::second_copy_refused() {
+            return;
+        }
         // Debug mode: what the app says goes to a file from here on.
         debuglog::start();
         if !crash::check_webview2() {
@@ -151,38 +125,33 @@ fn main() {
         folders::place_webview();
     }
     // A reset asked for by the last run: before anything of ours is open.
-    #[cfg(windows)]
     reset::run_pending();
     // Settings open before any command runs: the host's state starts from them.
     let builder = tauri::Builder::default();
     // A plugin's game pages, for the frame a game is shown in (`gamepages.rs`).
-    #[cfg(windows)]
     let builder = builder.register_uri_scheme_protocol("awgame", |_context, request| gamepages::response(&request));
     // A video a chat message carries, played as it comes (`social::clip_response`).
-    #[cfg(windows)]
     let builder = builder.register_asynchronous_uri_scheme_protocol("clip", |context, request, responder| {
         let app = context.app_handle().clone();
         // Fetching a part from another PC takes a moment: never on the web view's thread.
         std::thread::spawn(move || responder.respond(social::clip_response(&app, &request)));
     });
     let builder = builder.setup(|app| {
-        let settings = Settings::open(app.handle());
+        notice::init(app.handle());
+        let settings = Settings::open();
         tracks::init_share_capture(&settings);
         gpu_preference::init();
         hevc::init(&settings);
-        #[cfg(windows)]
         {
             program::init(&settings);
             camera_controls::init(&settings);
             tracks::init(&settings);
             studio_audio::init(&settings);
             plugins::init(&settings);
-            scene::init(app.handle());
+            scene::init();
         }
         // External sources first: channels made of them start receiving at once.
-        #[cfg(windows)]
         external::start(&settings);
-        #[cfg(windows)]
         {
             // This profile's keys: the node's ID is theirs, so friends know it is us.
             let dir = social::profile_dir(app.handle())?;
@@ -209,26 +178,27 @@ fn main() {
         }
         app.manage(settings);
         // Clip files the library has no record of (after a reset, say) are taken in.
-        #[cfg(windows)]
         {
             let app = app.handle().clone();
             std::thread::spawn(move || clips::adopt_strays(&app));
         }
         // After the host state and settings: the sound board gives the node its bites.
-        #[cfg(windows)]
         sounds::start(app.handle());
         Ok(())
     });
-    #[cfg(windows)]
     let builder = builder
         .manage(watch::WatchState::default())
         .manage(shareaudio::ShareAudioState::default())
         // Files dropped on any window may be opened by the page's commands. Tauri
         // reports a drop on the window or on its web view, depending on the version
         // and platform, so both are listened to; a file heard of twice is kept once.
-        .on_window_event(|_, event| {
+        .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 dropped::remember(paths);
+            }
+            // A player that filled the screen went with its window.
+            if let tauri::WindowEvent::Destroyed = event {
+                awake::window_closed(window.label());
             }
         })
         .on_webview_event(|_, event| {
@@ -239,6 +209,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             ui_ready,
             open_link,
+            update::check_update,
             plugins::plugins_list,
             plugins::check_plugins,
             plugins::set_plugin_on,
@@ -254,7 +225,6 @@ fn main() {
             plugins::open_chat_link,
             plugins::plugin_module,
             plugins::remove_refused,
-            #[cfg(windows)]
             plugins::pick_dev_plugin,
             plugins::add_dev_plugin,
             plugins::reload_dev_plugin,
@@ -269,6 +239,7 @@ fn main() {
             gamepages::game_file_write,
             gamepages::game_file_read,
             gamepages::game_file_remove,
+            gamepages::game_file_show,
             gamepages::game_file_dropped,
             host::list_monitors,
             host::list_presets,
@@ -321,6 +292,7 @@ fn main() {
             clip_convert::clip_stream_close,
             clip_convert::clip_thumbnail,
             direct::place_direct_view,
+            direct::direct_view_size,
             hevc::share_hevc,
             hevc::set_share_hevc,
             hevc::hevc_notice,
@@ -336,6 +308,9 @@ fn main() {
             studio_audio::update_studio_audio,
             studio_audio::move_studio_audio,
             studio_audio::remove_studio_audio,
+            scenes_kept::keep_scenes,
+            scenes_kept::kept_scenes,
+            scenes_kept::keep_unreadable_scenes,
             scene::set_program_scene,
             scene::set_next_scene,
             scene::next_scene_snapshot,
@@ -373,6 +348,7 @@ fn main() {
             external::list_external,
             external::add_external,
             external::remove_external,
+            external::add_external_key,
             host::go_live,
             host::end_live,
             host::live_status,
@@ -389,6 +365,7 @@ fn main() {
             watch::focus_channel,
             watch::retarget_channel,
             watch::watched,
+            screenpick::pick_screen_color,
             popout::open_pop,
             popout::close_pop,
             popout::pop_clip,
@@ -422,8 +399,13 @@ fn main() {
             social::stage_chat_file,
             social::stage_chat_path,
             social::unstage_chat_file,
+            social::clip_problem,
             social::poll_tally,
             social::fetch_file,
+            social::pause_file,
+            social::cancel_file,
+            social::stop_sending,
+            social::resume_file,
             social::stage_clip,
             social::file_bytes,
             social::set_saved,
@@ -455,6 +437,10 @@ fn main() {
             debuglog::set_debug_mode,
             debuglog::debug_log_kept,
             debuglog::show_debug_log,
+            cleanup::clean_up,
+            awake::keep_display_awake,
+            thumbbar::set_thumb_buttons,
+            thumbbar::taskbar_light,
             themes::themes,
             themes::system_fonts,
             themes::save_theme,
@@ -513,14 +499,11 @@ fn main() {
             clips::clip_folders,
             clips::delete_clip,
         ]);
-    #[cfg(not(windows))]
-    let builder = builder.invoke_handler(tauri::generate_handler![ui_ready]);
 
     let app = match builder.build(tauri::generate_context!()) {
         Ok(app) => app,
         Err(e) => {
             eprintln!("Anchor Watch could not start: {e}");
-            #[cfg(windows)]
             crash::fatal(&e.to_string());
             std::process::exit(1);
         }
@@ -528,7 +511,6 @@ fn main() {
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {
             // Stop capture and encoding cleanly before the process goes away.
-            #[cfg(windows)]
             {
                 if let Some(state) = handle.try_state::<host::HostState>() {
                     state.shut_down();
@@ -542,7 +524,6 @@ fn main() {
                 }
                 crash::closed();
             }
-            let _ = handle;
         }
     });
 }

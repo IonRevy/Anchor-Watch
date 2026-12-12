@@ -17,6 +17,7 @@
   import { studio } from '../../lib/studioState.svelte';
   import Icon from '../Icon.svelte';
   import PluginSetting_ from '../PluginSetting.svelte';
+  import Select from '../Select.svelte';
 
   let { list, rows, onchange }: { list: PluginList; rows: Row[]; onchange: (rows: Row[]) => void } = $props();
 
@@ -112,11 +113,13 @@
                 {@const at = all.findIndex((o) => same(o, now))}
                 <div class="param">
                   <label class="lbl" for="{list.key}-{i}-{f.key}">{f.name}</label>
-                  <select id="{list.key}-{i}-{f.key}" class="field ctl" value={at >= 0 ? String(at) : now ? 'gone' : ''} onchange={(e) => set(i, f.key, all[Number(e.currentTarget.value)] ?? null)}>
-                    <option value="">Choose…</option>
-                    {#if now && at < 0}<option value="gone">{now.name ?? 'Something'} (no longer there)</option>{/if}
-                    {#each all as o, n (n)}<option value={String(n)}>{o.name}</option>{/each}
-                  </select>
+                  <Select
+                    id="{list.key}-{i}-{f.key}"
+                    class="ctl"
+                    value={at >= 0 ? String(at) : now ? 'gone' : ''}
+                    options={[{ value: '', label: 'Choose…' }, ...(now && at < 0 ? [{ value: 'gone', label: `${now.name ?? 'Something'} (no longer there)` }] : []), ...all.map((o, n) => ({ value: String(n), label: o.name ?? '' }))]}
+                    onchange={(v) => set(i, f.key, all[Number(v)] ?? null)}
+                  />
                   {#if !all.length}<span class="muted about">{NOTHING[f.pick ?? ''] ?? ''}</span>{:else if f.about}<span class="muted about">{f.about}</span>{/if}
                 </div>
               {:else}
@@ -138,7 +141,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: var(--step);
   }
   h3 {
     margin: 0;
@@ -149,7 +152,7 @@
     background: var(--c-surface);
   }
   .row + .row {
-    margin-top: 6px;
+    margin-top: var(--btn-gap);
   }
   .row.off .summary span {
     color: var(--c-muted);
@@ -157,20 +160,24 @@
   .line {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 6px 4px 4px;
+    gap: var(--btn-gap);
+    padding: var(--gap-sm) var(--btn-gap) var(--gap-sm) var(--gap-sm);
   }
   .summary {
     display: flex;
     flex: 1;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     min-width: 0;
     min-height: 32px;
-    padding: 4px 6px;
+    padding: var(--gap-sm) var(--btn-gap);
+    border: 0;
     border-radius: var(--r-sm);
+    background: none;
     color: var(--c-text);
+    font: inherit;
     text-align: left;
+    cursor: pointer;
   }
   .summary:hover {
     background: var(--c-overlay);
@@ -183,8 +190,8 @@
   .fields {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 8px 12px 14px;
+    gap: var(--step);
+    padding: var(--gap) var(--step) calc(2 * var(--step));
     border-top: var(--border-w) solid var(--border);
   }
   /* The same three columns the app's own settings are laid out in (PluginSetting). */
@@ -192,21 +199,21 @@
     display: grid;
     grid-template-columns: 140px minmax(0, 1fr) 64px;
     align-items: center;
-    gap: 4px 10px;
+    gap: var(--gap-sm) var(--step);
   }
-  .param .ctl,
+  .param :global(.ctl),
   .param .about {
     grid-column: 2 / 4;
   }
   .about {
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .more {
-    margin-top: 8px;
+    margin-top: var(--gap);
   }
   .more .btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
 </style>

@@ -16,6 +16,7 @@
   import Icon from './Icon.svelte';
   import Level from './Level.svelte';
   import Menu, { type MenuItem } from './Menu.svelte';
+  import Select from './Select.svelte';
   import Switch from './Switch.svelte';
   import BiteIcon from './sounds/BiteIcon.svelte';
   import SoundEditor, { type EditorSource } from './sounds/SoundEditor.svelte';
@@ -286,12 +287,7 @@
     {#if adding && board && !board.error}
       <label class="intro" aria-label="Plays for everyone, like any button, each time you join a voice channel">
         <span>Intro when you join a voice channel</span>
-        <select class="field" value={intro?.id ?? ''} onchange={(e) => soundIntro.set((e.currentTarget as HTMLSelectElement).value || null)}>
-          <option value="">None</option>
-          {#each own as bite (bite.id)}
-            <option value={bite.id}>{bite.name}</option>
-          {/each}
-        </select>
+        <Select value={intro?.id ?? ''} options={[{ value: '', label: 'None' }, ...own.map((bite) => ({ value: bite.id, label: bite.name }))]} onchange={(v) => soundIntro.set(v || null)} />
       </label>
     {/if}
 
@@ -385,7 +381,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--step);
   }
   .drophint {
     position: absolute;
@@ -393,7 +389,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 2px dashed var(--c-hl-high);
+    border: var(--border-w-2) dashed var(--c-hl-high);
     border-radius: var(--r-lg);
     background: color-mix(in srgb, var(--c-base) 88%, transparent);
     font-size: var(--fs-lg);
@@ -417,9 +413,9 @@
   .intro {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
-  .intro .field {
+  .intro :global(.field) {
     width: auto;
     min-width: 180px;
     margin-left: auto;
@@ -429,11 +425,11 @@
     position: absolute;
     top: var(--step);
     left: var(--step);
-    padding: 0 6px;
+    padding: 0 var(--btn-gap);
     border-radius: var(--r-sm);
     background: var(--c-iris);
     color: var(--c-base);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 20px;
     pointer-events: none;
   }
@@ -443,23 +439,23 @@
   .friend {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .friend h3 {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    gap: var(--gap);
     margin: 0;
     font-size: var(--fs-sm);
-    font-weight: 500;
+    font-weight: var(--fw-bold);
   }
   .away {
     color: var(--c-muted);
     font-weight: 400;
   }
   .copy {
-    width: 36px;
-    height: 36px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     flex: none;
     display: grid;
     place-items: center;
@@ -470,7 +466,7 @@
     color: var(--c-subtle);
   }
   .nocopy {
-    width: 36px;
+    width: var(--ctl-h);
     flex: none;
   }
   .copy:hover:not(:disabled) {
@@ -487,7 +483,7 @@
     color: var(--c-text);
   }
   hr {
-    margin: 4px 0;
+    margin: var(--gap-sm) 0;
   }
   /* This user's buttons: a grid, each with its pencil at the top right. */
   .grid {
@@ -507,8 +503,8 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
-    padding: 12px 6px 8px;
+    gap: var(--gap-sm);
+    padding: var(--pad-1) var(--btn-gap) var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
     background: var(--c-surface);
@@ -534,7 +530,7 @@
   .dragging .tile {
     border-style: dashed;
     border-color: var(--c-text);
-    opacity: 0.55;
+    opacity: var(--dim);
   }
   .tpic {
     width: 40px;
@@ -581,7 +577,7 @@
   .list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -589,9 +585,9 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
     min-height: 48px;
-    padding: 4px 8px 4px 4px;
+    padding: var(--gap-sm) var(--pad-1) var(--gap-sm) var(--gap-sm);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
   }
@@ -622,7 +618,7 @@
   }
   .off .pic,
   .off .name {
-    opacity: 0.5;
+    opacity: var(--dim);
   }
   .end {
     width: 44px;

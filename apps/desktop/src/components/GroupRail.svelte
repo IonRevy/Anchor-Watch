@@ -67,7 +67,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 0 0 12px;
+    padding: 0 0 var(--step);
     min-height: 0;
   }
   .me {
@@ -97,7 +97,7 @@
     position: relative;
     width: 64px;
     height: 64px;
-    padding: 4px;
+    padding: var(--gap-sm);
     border: none;
     background: none;
     border-radius: calc(var(--r-md) + 4px);
@@ -127,7 +127,7 @@
     background: var(--c-overlay);
     color: var(--c-text);
     border-color: var(--c-iris);
-    outline: 2px solid var(--c-hl-high);
+    outline: var(--border-w-2) solid var(--c-hl-high);
     outline-offset: 2px;
   }
   .group.unread::before {

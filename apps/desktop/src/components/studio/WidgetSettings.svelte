@@ -57,8 +57,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: var(--pad-1) var(--pad-1) 6px var(--pad-2);
+    gap: var(--gap);
+    padding: var(--pad-1) var(--pad-1) var(--btn-gap) var(--pad-2);
     color: var(--c-subtle);
   }
   .settings {
@@ -67,7 +67,7 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
     padding: 0 var(--pad-2) var(--pad-2);
   }
   .settings > p {
@@ -77,7 +77,7 @@
     display: grid;
     grid-template-columns: 120px minmax(0, 1fr) 64px;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   .val {
     text-align: right;
@@ -87,6 +87,6 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
 </style>

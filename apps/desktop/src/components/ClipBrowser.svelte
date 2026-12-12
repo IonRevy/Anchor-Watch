@@ -55,7 +55,7 @@
       [folders, clips] = await Promise.all([clipFolders(), listClips()]);
       if (!tabs.some((t) => t.key === tab)) tab = tabs[0]?.key ?? '';
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     }
   }
 
@@ -73,13 +73,13 @@
       await deleteClip(c.id);
       await load();
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     }
   }
 
   function openFolder() {
     if (tab === OTHER) return;
-    void openClipsFolder(tab).catch((e) => app.say(String(e)));
+    void openClipsFolder(tab).catch((e) => app.fail(String(e)));
   }
 
   const when = (ms: number) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -140,7 +140,7 @@
               <span class="muted small">{when(c.createdAt)} · {formatBytes(c.bytes)}</span>
               <div class="acts">
                 <button class="sq" aria-label="Share in the chat" disabled={!c.exists} onclick={() => share(c)}><Icon name="send" size={18} /></button>
-                <button class="sq" aria-label="Show in Explorer" disabled={!c.exists} onclick={() => void showClip(c.id).catch((e) => app.say(String(e)))}><Icon name="folder" size={18} /></button>
+                <button class="sq" aria-label="Show in Explorer" disabled={!c.exists} onclick={() => void showClip(c.id).catch((e) => app.fail(String(e)))}><Icon name="folder" size={18} /></button>
                 <button class="sq danger" class:confirm={confirming === c.id} aria-label="Delete" onclick={() => remove(c)}><Icon name="trash" size={18} /></button>
               </div>
             </div>
@@ -161,7 +161,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #000a;
+    background: var(--scrim);
   }
   .window {
     width: min(1040px, 94vw);
@@ -177,7 +177,7 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
     padding: var(--pad-2);
     background: var(--c-surface);
     overflow-y: auto;
@@ -186,14 +186,14 @@
     font-size: var(--fs-lg);
   }
   nav .heading {
-    margin: 4px 8px 10px;
+    margin: var(--gap-sm) var(--gap) var(--step);
   }
   nav button {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 36px;
-    padding: 0 10px;
+    gap: var(--gap);
+    min-height: var(--ctl-h);
+    padding: 0 var(--pad-1);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;
@@ -225,13 +225,13 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    padding: 22px 24px;
+    padding: calc(2 * var(--step)) calc(3 * var(--step));
   }
   header {
     display: flex;
     align-items: center;
-    gap: 12px;
-    margin-bottom: 16px;
+    gap: var(--step);
+    margin-bottom: calc(2 * var(--step));
   }
   header .heading {
     flex: 1;
@@ -252,15 +252,15 @@
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 18px;
+    gap: calc(2 * var(--step));
     overflow-y: auto;
     min-height: 0;
-    padding-right: 4px;
+    padding-right: var(--gap-sm);
   }
   .clip {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--gap-sm);
     min-width: 0;
   }
   .thumb {
@@ -289,9 +289,9 @@
     position: absolute;
     right: 6px;
     bottom: 6px;
-    padding: 0 6px;
+    padding: 0 var(--btn-gap);
     border-radius: var(--r-sm);
-    background: #000b;
+    background: var(--scrim);
     color: var(--c-text);
     font-variant-numeric: tabular-nums;
   }
@@ -308,7 +308,7 @@
   }
   .acts {
     display: flex;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .sq {
     width: 32px;
@@ -336,7 +336,7 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--step);
   }
   .player video,
   .nosrc {
@@ -354,7 +354,7 @@
   .playing-bar {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--step);
   }
   .pname {
     flex: 1;

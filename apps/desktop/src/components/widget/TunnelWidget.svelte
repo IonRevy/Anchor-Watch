@@ -94,7 +94,7 @@
     else if (action === 'leave') tunnel.leave();
     else if (action === 'stop') {
       tunnel.stopHosting();
-      await invoke('tunnel_stop_offer').catch((e) => app.say(String(e)));
+      await invoke('tunnel_stop_offer').catch((e) => app.fail(String(e)));
       await app.refresh();
     }
   }

@@ -1,4 +1,4 @@
-//! Decoding for streams that come in from devices: a GoPro or an IP camera, or OBS on
+//! Decoding for streams that come in from devices: a GoPro or an IP camera, or a program on
 //! another PC sending RTMP or SRT, so they can become channels the app streams to
 //! friends. The app encodes them again with its own hardware encoder, so this crate only
 //! turns compressed media into pictures and sound:

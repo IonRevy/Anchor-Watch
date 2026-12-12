@@ -1,4 +1,4 @@
-//! A small MP4 (ISO BMFF) writer for clips: one H.264 track and any number of AAC tracks.
+//! A small MP4 (ISO BMFF) writer for clips: one video track (H.264 or HEVC) and any number of AAC tracks.
 //!
 //! Samples go into `mdat` as they come; `moov` with the sample tables follows at the end.
 //! Every track gets an edit list, which is how a clip starts exactly at its in point

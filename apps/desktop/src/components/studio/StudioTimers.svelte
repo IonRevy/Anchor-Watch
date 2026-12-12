@@ -35,7 +35,7 @@
 
 <style>
   .timer {
-    padding: 2px 8px;
+    padding: var(--gap-xs) var(--gap);
     border-radius: var(--r-sm);
     font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
@@ -44,7 +44,7 @@
   .live {
     background: var(--c-love);
     color: var(--c-base);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
   }
   .rec {
     box-shadow: inset 0 0 0 var(--border-w) var(--c-love);

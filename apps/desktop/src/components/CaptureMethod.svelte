@@ -25,8 +25,8 @@
 
   const about = $derived(
     value.method === 'dxgi'
-      ? 'Desktop Duplication: the screen is copied as it is shown, and nothing is drawn on it. A window is cut out of its screen’s picture.'
-      : `Windows Graphics Capture: Windows hands over the screen or the window itself, and marks it with a yellow border.${!value.outline && hides === false ? ' This version of Windows cannot leave the border out, so it stays; Windows 11 leaves it out.' : ''}`,
+      ? 'Copies the screen as it is shown.'
+      : `Windows marks what is captured with a yellow border.${!value.outline && hides === false ? ' Windows 10 cannot hide it.' : ''}`,
   );
 </script>
 
@@ -48,13 +48,13 @@
   .capture {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .line {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 10px;
+    gap: var(--btn-gap) var(--step);
   }
   .name {
     color: var(--c-subtle);
@@ -62,8 +62,8 @@
   .hide {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-left: 6px;
+    gap: var(--gap);
+    margin-left: var(--btn-gap);
   }
   .muted {
     margin: 0;

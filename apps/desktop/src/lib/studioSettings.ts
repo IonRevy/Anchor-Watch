@@ -340,7 +340,7 @@ export async function stopRecording(): Promise<SavedRecording> {
     await programEnd('record');
     const ms = was ? Date.now() - was.startedMs : 0;
     return was?.mode === 'continuous'
-      ? { path: 'C:\\Users\\Chris\\Videos\\Anchor Clips\\Recordings\\Recording.mp4', fileName: 'Recording.mp4', durationMs: ms, bytes: ms * 1500 }
+      ? { path: 'C:\\Users\\Sam\\Videos\\Anchor Clips\\Recordings\\Recording.mp4', fileName: 'Recording.mp4', durationMs: ms, bytes: ms * 1500 }
       : { path: null, fileName: null, durationMs: 0, bytes: 0 };
   }
   return invoke<SavedRecording>('stop_recording');
@@ -380,7 +380,7 @@ export async function studioClipClose(): Promise<void> {
 export async function studioClipSave(request: { name: string; inMs: number; outMs: number; volumes: number[] }): Promise<SavedRecording> {
   if (!isTauri()) {
     await new Promise((r) => setTimeout(r, 600));
-    return { path: `C:\\Users\\Chris\\Videos\\Anchor Clips\\Studio\\${request.name}.mp4`, fileName: `${request.name}.mp4`, durationMs: request.outMs - request.inMs, bytes: (request.outMs - request.inMs) * 1500 };
+    return { path: `C:\\Users\\Sam\\Videos\\Anchor Clips\\Studio\\${request.name}.mp4`, fileName: `${request.name}.mp4`, durationMs: request.outMs - request.inMs, bytes: (request.outMs - request.inMs) * 1500 };
   }
   return invoke<SavedRecording>('studio_clip_save', { request });
 }

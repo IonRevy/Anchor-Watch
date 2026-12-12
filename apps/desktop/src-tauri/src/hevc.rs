@@ -4,7 +4,8 @@
 //! `video.hevc-encoder`, a decoder part with `video.hevc-decoder`), so whether a share can
 //! be HEVC depends on everyone watching it. Each PC says two things in the status the
 //! others ask it for every two seconds (`aw_proto::node::NodeStatus`):
-//! - `shows_hevc`: a decoder part is on here, so HEVC that arrives is shown;
+//! - `shows_hevc`: a decoder part is on here, so HEVC that arrives is shown (and no
+//!   stream's decoder has just been given up on: `direct::gave_up`);
 //! - `shares_hevc`: this user asked for their shares to be HEVC and has an encoder part
 //!   on; the value is that plugin's id, which is what someone who lacks it asks them for.
 //!
@@ -50,7 +51,9 @@ pub fn set_share_hevc(settings: State<'_, Settings>, on: bool) {
 }
 
 fn shows() -> bool {
-    crate::plugins::encoder_program("video.hevc-decoder").is_some()
+    // Not while a stream's decoder was given up on (it stopped and did not come back):
+    // the one sharing goes back to H.264 for it.
+    crate::plugins::encoder_program("video.hevc-decoder").is_some() && !crate::direct::gave_up()
 }
 
 /// The plugin this PC's shares would be encoded in HEVC with, by its id, if they would be.

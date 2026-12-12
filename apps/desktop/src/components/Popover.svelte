@@ -23,13 +23,13 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0007;
+    background: var(--scrim);
   }
   .veil.panel {
     align-items: flex-start;
     justify-content: flex-start;
     padding: 150px 0 0 120px;
-    background: #0004;
+    background: var(--scrim-light);
   }
   .card {
     max-width: 92vw;
@@ -39,7 +39,7 @@
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
-    box-shadow: 0 20px 50px #000a;
+    box-shadow: var(--shadow);
   }
   .inside {
     flex: 1;
@@ -48,7 +48,7 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--step);
     padding: var(--pad-2);
   }
   /* The bar keeps clear of the corners. */

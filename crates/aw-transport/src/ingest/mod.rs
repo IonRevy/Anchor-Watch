@@ -1,4 +1,4 @@
-//! Streams coming in from devices and other PCs, to become channels: OBS on another PC or
+//! Streams coming in from devices and other PCs, to become channels: a program on another PC or
 //! a GoPro's live stream sending RTMP or SRT here, an IP camera's `http(s)://` link
 //! (MJPEG or MPEG-TS), and a GoPro in webcam mode sending MPEG-TS over UDP.
 //!
@@ -8,7 +8,7 @@
 //! work; decoding is the app's business (`aw-decode`) and only happens while someone needs
 //! the pictures.
 //!
-//! - [`RtmpServer`] takes publishers (OBS, a GoPro's live stream) by stream key.
+//! - [`RtmpServer`] takes publishers (a streaming program, a GoPro's live stream) by stream key.
 //! - [`SrtServer`] takes SRT callers carrying MPEG-TS by stream ID, optionally encrypted.
 //! - [`HttpCamera`] reads an IP camera's link, reconnecting with a growing wait.
 //! - [`UdpTsListener`] takes MPEG-TS datagrams (GoPro webcam mode) by sender.
@@ -43,7 +43,7 @@ pub use self::rtmp::RtmpServer;
 pub use self::srt::SrtServer;
 pub use self::udp::UdpTsListener;
 
-/// The ports devices and OBS expect; a free one is taken when another program has it.
+/// The ports devices and senders expect; a free one is taken when another program has it.
 pub const RTMP_PORT: u16 = 1935;
 pub const SRT_PORT: u16 = 9000;
 /// Where a GoPro in webcam mode sends its MPEG-TS unless told otherwise.
@@ -195,7 +195,7 @@ impl Feed {
     }
 
     /// A sender connected from `from`. Returns its session; [`Feed::is_current`] says
-    /// when a newer sender took over (OBS reconnecting before the old connection died).
+    /// when a newer sender took over (one reconnecting before the old connection died).
     pub fn begin(&self, from: &str) -> u64 {
         let session = self.session.fetch_add(1, Ordering::SeqCst) + 1;
         let mut inner = self.inner.lock().unwrap();
@@ -478,9 +478,17 @@ pub fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// Stream keys (RTMP) or stream IDs (SRT) the server takes, each for one source.
+/// Stream keys (RTMP) or stream IDs (SRT) the server takes, each for one source, and the
+/// sources that ask for no key: a sender whose key is not one of these goes to the first
+/// of those that is not receiving yet.
 #[derive(Clone, Default)]
-pub struct Keys(Arc<Mutex<HashMap<String, KeyEntry>>>);
+pub struct Keys(Arc<Mutex<Known>>);
+
+#[derive(Default)]
+struct Known {
+    by_key: HashMap<String, KeyEntry>,
+    open: Vec<KeyEntry>,
+}
 
 #[derive(Clone)]
 struct KeyEntry {
@@ -494,18 +502,45 @@ impl Keys {
         self.0
             .lock()
             .unwrap()
+            .by_key
             .insert(key.to_string(), KeyEntry { feed, passphrase });
     }
 
     pub fn remove(&self, key: &str) {
-        self.0.lock().unwrap().remove(key);
+        self.0.lock().unwrap().by_key.remove(key);
+    }
+
+    /// A source that asks for no key.
+    pub fn add_open(&self, feed: Arc<Feed>, passphrase: Option<String>) {
+        self.0.lock().unwrap().open.push(KeyEntry { feed, passphrase });
+    }
+
+    pub fn remove_open(&self, feed: &Arc<Feed>) {
+        self.0.lock().unwrap().open.retain(|e| !Arc::ptr_eq(&e.feed, feed));
+    }
+
+    /// The source for a sender with no key of ours: the first that asks for none and is
+    /// not receiving (so two senders get two sources), else the first of them (a sender
+    /// that comes back takes its place again).
+    fn open(&self) -> Option<KeyEntry> {
+        let open = self.0.lock().unwrap().open.clone();
+        open.iter()
+            .find(|e| e.feed.status().state != FeedState::Receiving)
+            .or(open.first())
+            .cloned()
+    }
+
+    /// The source for what a sender presented: by its key, else one that asks for none.
+    fn find(&self, presented: &str) -> Option<KeyEntry> {
+        self.keyed(presented).or_else(|| self.open())
     }
 
     /// The source a presented key or stream ID is for. Senders wrap it in different
     /// ways ("KEY?x=1", "live/KEY", "publish:KEY", "#!::r=KEY,m=publish"): any part of
     /// it that is a whole key counts.
-    fn find(&self, presented: &str) -> Option<KeyEntry> {
-        let keys = self.0.lock().unwrap();
+    fn keyed(&self, presented: &str) -> Option<KeyEntry> {
+        let known = self.0.lock().unwrap();
+        let keys = &known.by_key;
         if let Some(e) = keys.get(presented) {
             return Some(e.clone());
         }

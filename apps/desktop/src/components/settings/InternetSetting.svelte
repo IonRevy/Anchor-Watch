@@ -10,6 +10,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { dhtEnabled, liveStatus, relayStatus, setDhtEnabled, setHelpFriends, setInternet, setRelayCap, type InternetView, type RelayStatus } from '../../lib/backend';
   import { fileLimit, setFileLimit } from '../../lib/social';
+  import Select from '../Select.svelte';
   import Switch from '../Switch.svelte';
 
   const LABEL = 'Let friends reach me from other networks';
@@ -171,9 +172,7 @@
   <label class="lbl" for="file-limit">Largest file you send</label>
   <div class="cap">
     <input id="file-limit" class="field" type="number" min="1" step="any" value={limit.amount} onchange={(e) => limit && changeLimit(Number(e.currentTarget.value), limit.unit)} />
-    <select class="field unit" aria-label="Unit" value={limit.unit} onchange={(e) => limit && changeLimit(limit.amount, e.currentTarget.value)}>
-      {#each UNITS as u (u.id)}<option value={u.id}>{u.id}</option>{/each}
-    </select>
+    <Select class="unit" label="Unit" value={limit.unit} options={UNITS.map((u) => ({ value: u.id, label: u.id }))} onchange={(v) => limit && changeLimit(limit.amount, v)} />
   </div>
   <p class="muted">Files you send in chats can be this large. What friends send you is not limited by it.</p>
 {/if}
@@ -188,12 +187,12 @@
   .cap {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .cap .field {
     width: 80px;
   }
-  .cap .unit {
+  .cap :global(.unit) {
     width: 76px;
   }
   .users {

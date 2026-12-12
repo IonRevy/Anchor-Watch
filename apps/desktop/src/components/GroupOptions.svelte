@@ -104,7 +104,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    background: #000a;
+    background: var(--scrim);
     color: var(--c-text);
     opacity: 0;
     transition: opacity 0.12s;
@@ -116,7 +116,7 @@
   .title {
     align-self: center;
     max-width: 100%;
-    padding: 2px 8px;
+    padding: var(--gap-xs) var(--pad-1);
     border: var(--border-w) solid transparent;
     border-radius: var(--r-sm);
     background: none;

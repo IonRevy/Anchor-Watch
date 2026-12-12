@@ -276,17 +276,12 @@ impl Proto {
 }
 
 /// A tunnel offer as presence carries it to the other members: the group it is for,
-/// the game server's port and protocol, and the server's name as shown. Every field
-/// has a default, so an offer with one missing still reads.
+/// the game server's port and protocol, and the server's name as shown.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TunnelOffer {
-    #[serde(default)]
     pub group: String,
-    #[serde(default)]
     pub port: u16,
-    #[serde(default)]
     pub proto: Proto,
-    #[serde(default)]
     pub name: String,
 }
 
@@ -325,6 +320,10 @@ struct HostPeer {
 }
 
 /// A tunnel this PC joined.
+/// The port of the tunnel this PC left last, and when: joined again within a second, the
+/// same port is waited for (`tunnel_join`).
+static LEFT: Mutex<Option<(u16, std::time::Instant)>> = Mutex::new(None);
+
 struct Joined {
     host: String,
     stop: Arc<AtomicBool>,
@@ -373,7 +372,7 @@ fn offerable(port: u16) -> bool {
 fn system_owned(pid: u32, app: Option<&str>) -> bool {
     pid == 4
         || app.is_some_and(|a| {
-            a.eq_ignore_ascii_case("anchor-watch.exe") || a.eq_ignore_ascii_case("svchost.exe")
+            a.eq_ignore_ascii_case(crate::tracks::OWN_EXE) || a.eq_ignore_ascii_case("svchost.exe")
         })
 }
 
@@ -903,8 +902,9 @@ pub struct JoinedTunnel {
 }
 
 /// Joins `host`'s tunnel: opens the port here (or a free one near it). Frames for the
-/// host go to `out` (the page's data channel to the host).
-#[tauri::command]
+/// host go to `out` (the page's data channel to the host). Off the window's thread: it may
+/// wait a moment for a port just left.
+#[tauri::command(async)]
 pub fn tunnel_join(
     app: AppHandle,
     host: String,
@@ -915,10 +915,9 @@ pub fn tunnel_join(
     let state = app.state::<TunnelState>();
     if let Some(j) = state.joined.lock().unwrap().take() {
         j.stop.store(true, Ordering::Relaxed);
+        *LEFT.lock().unwrap() = Some((j.port, std::time::Instant::now()));
     }
-    // The same port when it is free here, else the next free one.
-    let mut chosen = None;
-    for p in port..port.saturating_add(20) {
+    let bind = |p: u16| {
         let tcp = if proto.tcp() {
             TcpListener::bind((Ipv4Addr::LOCALHOST, p)).ok()
         } else {
@@ -929,10 +928,26 @@ pub fn tunnel_join(
         } else {
             None
         };
-        if proto.tcp() == tcp.is_some() && proto.udp() == udp.is_some() {
-            chosen = Some((p, tcp, udp));
-            break;
+        (proto.tcp() == tcp.is_some() && proto.udp() == udp.is_some()).then_some((p, tcp, udp))
+    };
+    let ports = port..port.saturating_add(20);
+    let mut chosen = None;
+    // A tunnel left a moment ago still holds its port until its threads notice (a quarter
+    // of a second at most). Joined again at once, that port is waited for, so the game
+    // finds the tunnel where it was and not one port further on.
+    let left = LEFT.lock().unwrap().take().filter(|(p, at)| ports.contains(p) && at.elapsed() < Duration::from_secs(1));
+    if let Some((p, _)) = left {
+        let until = std::time::Instant::now() + Duration::from_millis(600);
+        while chosen.is_none() && std::time::Instant::now() < until {
+            chosen = bind(p);
+            if chosen.is_none() {
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
+    }
+    // The same port when it is free here, else the next free one.
+    if chosen.is_none() {
+        chosen = ports.clone().find_map(bind);
     }
     let (local, tcp, udp) = chosen.ok_or("No free port near that one here.")?;
     let stop = Arc::new(AtomicBool::new(false));
@@ -1070,6 +1085,7 @@ fn join_frame(state: &TunnelState, f: &[u8]) -> Result<(), String> {
 pub fn tunnel_leave(state: State<'_, TunnelState>) {
     if let Some(j) = state.joined.lock().unwrap().take() {
         j.stop.store(true, Ordering::Relaxed);
+        *LEFT.lock().unwrap() = Some((j.port, std::time::Instant::now()));
         for (_, s) in j.tcp.lock().unwrap().drain() {
             s.close();
         }
@@ -1189,27 +1205,26 @@ mod tests {
         assert!(
             system_owned(4, None)
                 && system_owned(1234, Some("SVCHOST.EXE"))
-                && system_owned(1234, Some("anchor-watch.exe"))
+                && system_owned(1234, Some("anchor watch.exe"))
         );
         assert!(!system_owned(1234, Some("javaw.exe")) && !system_owned(1234, None));
     }
 
-    /// An offer from a member reads with fields missing, loses odd characters in its
-    /// name, and is dropped when it names no port or no real group.
+    /// An offer from a member loses odd characters in its name, and is dropped when
+    /// it names no port or no real group.
     #[test]
     fn an_offer_from_a_member_is_read_carefully() {
         let gid = aw_social::identity::random_id();
         let offer: TunnelOffer = serde_json::from_value(
-            json!({ "group": gid, "port": 25565, "name": "Mine\u{202E}craft" }),
+            json!({ "group": gid, "port": 25565, "proto": "tcp", "name": "Mine\u{202E}craft" }),
         )
         .unwrap();
         assert_eq!(offer.proto, Proto::Tcp);
         let offer = offer.cleaned().unwrap();
         assert_eq!(offer.name, "Minecraft");
-        let none: TunnelOffer = serde_json::from_value(json!({ "group": gid })).unwrap();
+        let none = TunnelOffer { group: gid, ..TunnelOffer::default() };
         assert!(none.cleaned().is_none());
-        let odd: TunnelOffer =
-            serde_json::from_value(json!({ "group": "not a group", "port": 1 })).unwrap();
+        let odd = TunnelOffer { group: "not a group".into(), port: 1, ..TunnelOffer::default() };
         assert!(odd.cleaned().is_none());
     }
 }

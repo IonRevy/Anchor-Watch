@@ -56,12 +56,12 @@
   .code {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   .digits {
     flex: 1;
-    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-    font-size: var(--fs-xl, 22px);
+    font-family: var(--font-mono);
+    font-size: var(--fs-lg);
     letter-spacing: 0.08em;
     text-align: center;
     user-select: text;

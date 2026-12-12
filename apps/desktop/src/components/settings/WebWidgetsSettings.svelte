@@ -63,7 +63,7 @@
   .web {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--step);
   }
   .one {
     display: flex;
@@ -87,7 +87,7 @@
   .unit {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--gap-sm);
     width: 104px;
     flex: none;
   }
@@ -105,7 +105,7 @@
   }
   .bin {
     display: flex;
-    padding: 4px;
+    padding: var(--gap-sm);
     border: 0;
     background: none;
     color: var(--c-subtle);

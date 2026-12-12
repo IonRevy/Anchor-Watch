@@ -41,7 +41,6 @@ pub struct Clocks {
 }
 
 impl Clocks {
-    #[cfg(windows)]
     pub fn now() -> Self {
         #[link(name = "kernel32")]
         unsafe extern "system" {
@@ -65,15 +64,6 @@ impl Clocks {
         }
     }
 
-    #[cfg(not(windows))]
-    pub fn now() -> Self {
-        static START: OnceLock<std::time::Instant> = OnceLock::new();
-        let since = START.get_or_init(std::time::Instant::now).elapsed();
-        Self {
-            total: since,
-            awake: since,
-        }
-    }
 }
 
 /// Spots events between one look at the clocks and the address and the next.

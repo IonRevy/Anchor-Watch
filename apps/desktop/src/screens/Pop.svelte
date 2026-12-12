@@ -12,16 +12,26 @@
    * taller one still has full screen in that corner and the volume at the right edge.
    */
   import { onDestroy, onMount } from 'svelte';
-  import { isTauri } from '@tauri-apps/api/core';
+  import { invoke, isTauri } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import Icon from '../components/Icon.svelte';
   import ResizeEdges from '../components/ResizeEdges.svelte';
   import VolumeSlider from '../components/VolumeSlider.svelte';
   import { StreamAudio } from '../lib/audio';
   import { volumeIcon } from '../lib/icons';
+  import { keepAwake } from '../lib/awake';
   import { StreamDecoder, unbatch, type DecoderStats } from '../lib/decoder';
   import { channelThumbnail, closePop, groupMembers, onStreamVolume, popClip, popHello, retargetChannel, sendStreamVolume, setPopFullscreen, setPopShape, watched, type WatchedView } from '../lib/group';
 
   let { sub }: { sub: number } = $props();
+
+  // While the player is the screen, the display stays on.
+  const awake = Symbol('pop');
+  $effect(() => {
+    if (!full) return;
+    keepAwake(awake, true);
+    return () => keepAwake(awake, false);
+  });
 
   /** No pictures come in the browser preview: the thumbnail stands in. */
   const PREVIEW = !isTauri();
@@ -51,8 +61,40 @@
   /** The shape the window was last given. */
   let shape = 0;
 
+  /**
+   * The stream comes in HEVC, which the page's player does not decode: the app decodes it
+   * and draws it in a surface of its own laid over this window (the back end's `direct`).
+   * This page says where; nothing of the page shows over the surface, so it makes way
+   * for the buttons while the pointer is on the window.
+   */
+  let direct = $state<{ width: number; height: number } | null>(null);
+  let hovered = $state(false);
+  let offDirect: (() => void) | null = null;
+  let placing = 0;
+  let placedAs = '';
+  /** Room left on the picture for the buttons, while they show. */
+  const BAND = 44;
+
+  function directView(size: { width: number; height: number } | null) {
+    direct = size && size.width > 0 && size.height > 0 ? size : null;
+    // Said again, whatever was said before: the surface may be new.
+    placedAs = '';
+    if (direct) fit(direct.width, direct.height);
+  }
+
+  function placeDirect() {
+    placing = requestAnimationFrame(placeDirect);
+    const shown = !!direct && !gone && !error && document.visibilityState === 'visible';
+    const band = hovered ? BAND : 0;
+    const [x, y, w, h] = shown ? [0, band, innerWidth, innerHeight - 2 * band] : [0, 0, 0, 0];
+    const as = shown && w > 8 && h > 8 ? `${x},${y},${w},${h}` : 'hidden';
+    if (as === placedAs) return;
+    placedAs = as;
+    void invoke('place_direct_view', { sub, x, y, width: w, height: h, shown: as !== 'hidden' }).catch(() => {});
+  }
+
   let title = $derived(channelName ? `${streamerName} · ${channelName}` : streamerName);
-  let picture = $derived((stats?.decoded ?? 0) > 0);
+  let picture = $derived((stats?.decoded ?? 0) > 0 || !!direct);
   let shown = $derived(picture || (PREVIEW && !!thumb));
   let silent = $derived(soundOff || volume === 0);
 
@@ -65,6 +107,8 @@
     for (const t of timers) clearInterval(t);
     if (sayTimer) clearTimeout(sayTimer);
     stopVolume?.();
+    offDirect?.();
+    cancelAnimationFrame(placing);
     decoder?.close();
     audio?.close();
     if (thumb) URL.revokeObjectURL(thumb);
@@ -95,6 +139,15 @@
         soundOff = v.muted;
         applyAudio();
       });
+      if (!PREVIEW) {
+        const off = await listen<{ sub: number; on: boolean; width: number; height: number }>('direct-view', (e) => e.payload.sub === sub && directView(e.payload.on ? e.payload : null));
+        if (closed) off();
+        else offDirect = off;
+        // It may have been HEVC before this window opened.
+        const size = await invoke<[number, number] | null>('direct_view_size', { sub }).catch(() => null);
+        if (size) directView({ width: size[0], height: size[1] });
+        placing = requestAnimationFrame(placeDirect);
+      }
       await retargetChannel(sub, (message) => {
         for (const m of unbatch(message)) {
           d.push(m);
@@ -107,7 +160,8 @@
         setInterval(() => {
           stats = d.stats();
           if (audio) audioState = audio.state;
-          if (canvas && (stats?.decoded ?? 0) > 0) fit(canvas.width, canvas.height);
+          if (direct) fit(direct.width, direct.height);
+          else if (canvas && (stats?.decoded ?? 0) > 0) fit(canvas.width, canvas.height);
         }, 500),
         setInterval(() => void checkStillWatched(), 2000),
       ];
@@ -221,7 +275,7 @@
 
 <ResizeEdges />
 
-<main class="pop" class:waiting={!shown} class:full>
+<main class="pop" class:waiting={!shown} class:full onpointerenter={() => (hovered = true)} onpointerleave={() => (hovered = false)}>
   <canvas bind:this={canvas} class:shown={picture}></canvas>
   {#if thumb && !picture}
     <img class="poster" class:dim={!PREVIEW} src={thumb} alt="" draggable="false" />
@@ -263,7 +317,7 @@
        their corners share the window's corners' centres. */
     border-radius: var(--r-lg);
     background: #000;
-    color: var(--c-text, #e8eaed);
+    color: var(--c-text);
     overflow: hidden;
     user-select: none;
   }
@@ -310,22 +364,22 @@
     inset: 0;
     display: grid;
     place-items: center;
-    padding: 16px 48px;
-    color: #c3c9cf;
-    font-size: 14px;
+    padding: calc(2 * var(--step)) 48px;
+    color: var(--c-subtle);
+    font-size: var(--fs-sm);
   }
   .error {
-    color: #f28b8b;
+    color: var(--c-love);
   }
   .said {
     left: 50%;
     bottom: 10px;
     max-width: calc(100% - 110px);
     transform: translateX(-50%);
-    padding: 3px 10px;
+    padding: var(--gap-sm) var(--step);
     border-radius: var(--r-sm);
-    background: #000c;
-    font-size: 12px;
+    background: var(--scrim);
+    font-size: var(--fs-xs);
   }
 
   /* The buttons show while the pointer is on the window. */
@@ -347,20 +401,20 @@
   .btn {
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     padding: 0;
     border: none;
     border-radius: var(--r-sm);
-    background: #000a;
+    background: var(--scrim);
     color: inherit;
     cursor: pointer;
   }
   .btn:hover:not(:disabled) {
-    background: var(--c-hl-high, #444);
+    background: var(--c-hl-high);
   }
   .btn:disabled {
-    opacity: 0.5;
+    opacity: var(--dim);
     cursor: default;
   }
   .btn svg {
@@ -390,8 +444,8 @@
     top: 18px;
     left: 18px;
     width: auto;
-    padding: 0 10px;
-    font-size: 12px;
+    padding: 0 var(--step);
+    font-size: var(--fs-xs);
   }
 
   /* Small: the mute button alone, bottom right. */
@@ -410,7 +464,7 @@
   /* Tall enough for the slider: it stands on the mute button. */
   @media (min-height: 220px) {
     .vol {
-      background: #000a;
+      background: var(--scrim);
     }
     .vol .btn {
       background: none;

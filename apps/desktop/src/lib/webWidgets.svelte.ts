@@ -117,6 +117,8 @@ export interface ViewPlace {
   y: number;
   width: number;
   height: number;
+  /** How round the view's bottom corners are (the widget box's own). */
+  round: number;
 }
 
 /** Shows a widget's page at `place` in the window (opening it the first time). */

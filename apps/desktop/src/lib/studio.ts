@@ -11,7 +11,7 @@ export type SourceRef =
   /** A window by its app and title; `app` names the channel. */
   | { kind: 'window'; exe: string; title: string; app: string }
   | { kind: 'camera'; id: string; name: string }
-  /** A GoPro, an IP camera, or OBS or another PC sending RTMP or SRT here. */
+  /** A GoPro, an IP camera, or a streaming program on another PC sending RTMP or SRT here. */
   | { kind: 'external'; id: string; name: string }
   /** A plugin's widget part (`<plugin>/<part>`) as a picture: a layer of the Studio's scene only. */
   | { kind: 'widget'; part: string; name: string }
@@ -93,7 +93,7 @@ export interface ExternalView {
   id: string;
   name: string;
   kind: ExternalKind;
-  /** What to point the device or OBS at, or the camera's link. */
+  /** What to point the device or the sending program at, or the camera's link. */
   address: string;
   /** RTMP's stream key or SRT's stream ID. */
   key: string | null;
@@ -266,13 +266,13 @@ export async function listStudioMonitors(): Promise<MonitorInfo[]> {
   return listMonitors();
 }
 
-/** Webcams and virtual cameras Windows knows (GoPro Webcam, OBS Virtual Camera). */
+/** Webcams and virtual cameras Windows knows (GoPro Webcam, a virtual camera). */
 export async function listCameras(): Promise<CameraInfo[]> {
   if (!isTauri()) {
     await new Promise((r) => setTimeout(r, 300));
     return [
-      { id: 'mock-cam-1', name: 'HD Webcam C920' },
-      { id: 'mock-cam-2', name: 'OBS Virtual Camera' },
+      { id: 'mock-cam-1', name: 'USB Webcam' },
+      { id: 'mock-cam-2', name: 'Virtual Camera' },
     ];
   }
   return invoke<CameraInfo[]>('list_cameras');
@@ -345,7 +345,7 @@ export async function addExternal(request: ExternalRequest): Promise<ExternalVie
   if (!isTauri()) {
     await new Promise((r) => setTimeout(r, 250));
     const id = `ext-${mockExternal.length + 1}-${Date.now() % 1000}`;
-    const key = Math.random().toString(36).slice(2, 12);
+    const key = null;
     const added: ExternalView =
       request.kind === 'http'
         ? { id, name: request.name, kind: 'http', address: request.url, key: null, state: 'waiting', error: null, video: null, hasAudio: false }
@@ -360,6 +360,17 @@ export async function addExternal(request: ExternalRequest): Promise<ExternalVie
   return invoke<ExternalView>('add_external', { request });
 }
 
+/** Gives an RTMP or SRT source a stream key; until then anything that reaches the server can send to it. */
+export async function addExternalKey(id: string): Promise<ExternalView> {
+  if (!isTauri()) {
+    const e = mockExternal.find((x) => x.id === id);
+    if (!e) throw new Error('There is no such source.');
+    e.key = Math.random().toString(36).slice(2, 12);
+    return { ...e };
+  }
+  return invoke<ExternalView>('add_external_key', { id });
+}
+
 export async function removeExternal(id: string): Promise<void> {
   if (!isTauri()) {
     mockExternal = mockExternal.filter((e) => e.id !== id);
@@ -369,7 +380,7 @@ export async function removeExternal(id: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------
-// Browser preview stand-ins: two monitors and a window, an RTMP source from OBS.
+// Browser preview stand-ins: two monitors and a window, an RTMP source from another PC.
 
 interface MockChannel {
   id: number;
@@ -381,7 +392,7 @@ const mock: { channels: MockChannel[]; preview: number | null } = {
   channels: [
     { id: 1, source: { kind: 'display', device: '\\\\.\\DISPLAY1' }, available: true },
     { id: 2, source: { kind: 'display', device: '\\\\.\\DISPLAY2' }, available: true },
-    { id: 3, source: { kind: 'window', exe: 'FortniteClient-Win64-Shipping.exe', title: 'Fortnite', app: 'Fortnite' }, available: true },
+    { id: 3, source: { kind: 'window', exe: 'SkyRacers.exe', title: 'Sky Racers', app: 'Sky Racers' }, available: true },
   ],
   preview: null,
 };
@@ -389,7 +400,7 @@ const mock: { channels: MockChannel[]; preview: number | null } = {
 let mockExternal: ExternalView[] = [
   {
     id: 'ext-1',
-    name: 'OBS on the laptop',
+    name: 'Encoder on the laptop',
     kind: 'rtmp',
     address: 'rtmp://192.168.1.20:1935/live',
     key: 'k7f3q9m2xw',

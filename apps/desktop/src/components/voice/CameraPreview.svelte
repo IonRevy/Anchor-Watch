@@ -108,7 +108,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0008;
+    background: var(--scrim);
   }
   /* A panel: the picture and the buttons sit two steps in. */
   .box {
@@ -121,13 +121,13 @@
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
-    box-shadow: 0 20px 50px #000a;
+    box-shadow: var(--shadow);
   }
   header {
     display: flex;
     align-items: baseline;
-    gap: 12px;
-    padding: 0 3px;
+    gap: var(--step);
+    padding: 0 var(--gap-sm);
   }
   .title {
     flex: none;
@@ -155,7 +155,7 @@
     display: grid;
     place-items: center;
     margin: 0;
-    padding: 16px 32px;
+    padding: calc(2 * var(--step)) 32px;
     color: var(--c-subtle);
     text-align: center;
   }
@@ -164,7 +164,7 @@
   }
   .hint {
     margin: 0;
-    padding: 0 3px;
+    padding: 0 var(--gap-sm);
     font-size: var(--fs-sm);
   }
   footer {
@@ -175,6 +175,6 @@
   footer .btn {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
 </style>

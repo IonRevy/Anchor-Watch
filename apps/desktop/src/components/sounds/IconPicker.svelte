@@ -52,7 +52,7 @@
   .picker {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap);
     min-width: 0;
   }
   /* Four rows of 36px with 4px between, and the rest scrolls. */
@@ -60,7 +60,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
     grid-auto-rows: 36px;
-    gap: 4px;
+    gap: var(--gap-sm);
     height: calc(4 * 36px + 3 * 4px + 2 * var(--step));
     padding: var(--pad-1);
     overflow-y: auto;
@@ -76,7 +76,7 @@
   .none {
     display: block;
     margin: 0;
-    padding: 12px;
+    padding: var(--step);
     color: var(--c-subtle);
   }
   button {

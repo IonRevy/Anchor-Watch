@@ -61,7 +61,7 @@ use crate::route::{Forward, Rendezvous, RendezvousHost, RendezvousStatus, Route}
 use crate::rtc;
 use crate::signal::{self, SignalError, SignalReply, SignalRequest, SignalServer, epoch_ms};
 use crate::viewer::{
-    ChannelTarget, Joined, Reroute, WatchConfig, WatchEvent, WatchSession, WatchStats,
+    ChannelTarget, EndReason, Joined, Reroute, WatchConfig, WatchEvent, WatchSession, WatchStats,
 };
 use aw_turn::embedded;
 use aw_turn::server::PeerPolicy;
@@ -106,6 +106,25 @@ const FIRST_TRIES: [Duration; 4] = [
 
 /// How long a burst of rejoins goes on before a dedicated stream is asked for.
 const DEDICATED_AFTER: Duration = Duration::from_secs(4);
+
+/// What a member's round trip counts as while it has not been measured: far away.
+const UNKNOWN_RTT_MS: f64 = 1000.0;
+
+/// How long a node that passes a channel on may be without it before its own viewers are
+/// told to find another way. Shorter, and a blip scatters them; longer, and they look at
+/// a still picture while others could serve them.
+const SEND_ON_AFTER: Duration = Duration::from_secs(2);
+
+/// Moving to a nearer node while watching (see [`Reorder`]): another node has to be at
+/// least this much nearer to the capture than the one the channel comes from now. A move
+/// is a short break in the picture, so a few milliseconds are not worth one, and two
+/// nodes about as near as each other never trade places.
+pub const REORDER_GAIN_MS: f64 = 25.0;
+/// ...and has to have been that much nearer for this long, on every look in between.
+const REORDER_HOLD: Duration = Duration::from_secs(20);
+/// No such move for this long after the watch began, moved, or lost its way and found it
+/// again: what is measured needs the time to settle, and so does the picture.
+const REORDER_REST: Duration = Duration::from_secs(60);
 
 /// The owner's event handler, shared by every try of a first watch.
 type SharedSink = Arc<Mutex<Box<dyn FnMut(WatchEvent) + Send>>>;
@@ -220,7 +239,8 @@ pub enum NodeEvent {
     /// The group's members, or what they offer, changed.
     Members,
     /// A member played one of its sound bites.
-    Sound { from: String, id: String, age: u8 },
+    /// `intro`: as its intro, on joining a voice channel.
+    Sound { from: String, id: String, age: u8, intro: bool },
 }
 
 /// A member of the group as the node sees it.
@@ -411,6 +431,11 @@ struct RelayEntry {
     state: StreamState,
     /// Capture to arrival here, recent frames.
     latency: VecDeque<f64>,
+    /// Our own way to it dropped and is being made again: since when. Nobody is told we
+    /// have room for them meanwhile.
+    down: Option<Instant>,
+    /// Our viewers were told to find another way, this time it is down.
+    sent_on: bool,
 }
 
 impl RelayEntry {
@@ -550,6 +575,9 @@ struct Shared {
     on_event: OnEvent,
     ended: AtomicBool,
     next_key: AtomicU32,
+    /// What is being watched here, by its key: looked at after every round of polls, to
+    /// move a watch to a nearer node when one has been nearer for a while.
+    watches: Mutex<HashMap<u32, Reorder>>,
     stun_servers: Vec<String>,
     /// Wakes the poller early (someone just joined).
     poll_now: (Mutex<bool>, Condvar),
@@ -892,7 +920,8 @@ impl Shared {
                     parent: r.parent.clone(),
                     latency_ms: r.latency_ms(),
                     children,
-                    free: slots.saturating_sub(children),
+                    // None while our own way to it is down: nobody should join here now.
+                    free: if r.down.is_some() { 0 } else { slots.saturating_sub(children) },
                 }
             })
             .collect();
@@ -1082,6 +1111,7 @@ impl Node {
             on_event: Arc::new(on_event),
             ended: AtomicBool::new(false),
             next_key: AtomicU32::new(RELAY_KEY_BASE),
+            watches: Mutex::new(HashMap::new()),
             stun_servers: config.stun_servers.clone(),
             poll_now: (Mutex::new(false), Condvar::new()),
             stop: AtomicBool::new(false),
@@ -1600,7 +1630,7 @@ impl Node {
 
     /// Plays one of our bites for every member online that gave us its token (without
     /// it the bite is not ours to play there), in the background.
-    pub fn play_sound(&self, id: &str, age: u8) {
+    pub fn play_sound(&self, id: &str, age: u8, intro: bool) {
         let targets: Vec<(Route, JoinCode, String)> = {
             let members = self.shared.members.lock().unwrap();
             members
@@ -1622,6 +1652,7 @@ impl Node {
                 token,
                 id: id.to_string(),
                 age,
+                intro,
             };
             let _ = thread::Builder::new().name("sound".into()).spawn(move || {
                 let r: Result<serde_json::Value, _> =
@@ -1684,6 +1715,8 @@ impl Node {
                         video: None,
                     },
                     latency: VecDeque::new(),
+                    down: None,
+                    sent_on: false,
                 },
             );
             let reroute: Reroute = {
@@ -1731,6 +1764,17 @@ impl Node {
                     }
                     // Our viewers' keyframe requests go straight upstream.
                     shared.rtc.set_keyframe_flag(key, session.keyframe_flag());
+                    shared.watches.lock().unwrap().insert(
+                        key,
+                        Reorder {
+                            request: request.clone(),
+                            parent: parent.clone(),
+                            from: first.parent.clone(),
+                            rested_since: Instant::now(),
+                            nearer_since: None,
+                            go: Box::new(session.mover()),
+                        },
+                    );
                     return Ok(ChannelWatch {
                         session,
                         key,
@@ -1757,15 +1801,17 @@ impl Node {
         Err(last_error)
     }
 
+    /// What this node's status says of HEVC from now on: whether HEVC that arrives is
+    /// shown here, and what its shares are encoded with when they go out in HEVC.
+    pub fn set_hevc(&self, shows: bool, shares: Option<String>) {
+        *self.shared.hevc.lock().unwrap() = (shows, shares);
+    }
+
     /// Lets members on the internet in, or stops letting them in. Turning it on asks a
     /// STUN server where the internet sees the media socket, registers the code on the
     /// rendezvous server if there is one, and asks the router to forward our ports, in
     /// the background; [`Node::internet`] and [`Node::rendezvous`] say how it went.
     /// Turning it off undoes all three; viewers watching from outside may drop.
-    pub fn set_hevc(&self, shows: bool, shares: Option<String>) {
-        *self.shared.hevc.lock().unwrap() = (shows, shares);
-    }
-
     pub fn set_internet(&self, on: bool) {
         if self.internet_on() == on {
             return;
@@ -2295,6 +2341,7 @@ impl Drop for ChannelWatch {
     fn drop(&mut self) {
         // Nobody should choose us for this channel any more, and whoever gets it from us
         // moves now rather than after seconds of silence. Then `session` leaves upstream.
+        self.shared.watches.lock().unwrap().remove(&self.key);
         self.shared.relays.lock().unwrap().remove(&self.key);
         let moved = serde_json::to_string(&Control::Moved).expect("serializable");
         self.shared.rtc.end_channel(self.key, moved);
@@ -2360,17 +2407,30 @@ fn relay_sink(
                     .broadcast(key, serde_json::to_string(&control).expect("serializable"));
             }
             // Our way upstream dropped and is being made again: tell our own viewers the
-            // channel is between pictures (its state without video), so they wait the
-            // long while a restarting host gets, rather than giving up after seconds of
-            // silence. The real state goes out again once upstream is back.
+            // channel is between pictures (its state without video), so they wait rather
+            // than give up after seconds of silence. That is for a blip. Once it has
+            // gone on for [`SEND_ON_AFTER`] they are told to find another way instead
+            // (each asks around and joins whoever has room), and come back, or not, by
+            // what is nearest once we have it again.
             WatchEvent::Reconnecting { .. } => {
-                let state = shared
-                    .relays
-                    .lock()
-                    .unwrap()
-                    .get(&key)
-                    .map(|r| r.state.clone());
-                if let Some(mut state) = state {
+                let (state, send_on) = {
+                    let mut relays = shared.relays.lock().unwrap();
+                    match relays.get_mut(&key) {
+                        Some(r) => {
+                            let since = *r.down.get_or_insert_with(Instant::now);
+                            let send_on = !r.sent_on && since.elapsed() >= SEND_ON_AFTER;
+                            r.sent_on |= send_on;
+                            // What was measured is of the way that dropped.
+                            r.latency.clear();
+                            (Some(r.state.clone()), send_on)
+                        }
+                        None => (None, false),
+                    }
+                };
+                if send_on {
+                    let moved = serde_json::to_string(&Control::Moved).expect("serializable");
+                    shared.rtc.end_channel(key, moved);
+                } else if let Some(mut state) = state {
                     state.video = None;
                     let control = Control::State { state };
                     shared
@@ -2379,12 +2439,11 @@ fn relay_sink(
                 }
             }
             WatchEvent::Connected => {
-                let state = shared
-                    .relays
-                    .lock()
-                    .unwrap()
-                    .get(&key)
-                    .map(|r| r.state.clone());
+                let state = shared.relays.lock().unwrap().get_mut(&key).map(|r| {
+                    r.down = None;
+                    r.sent_on = false;
+                    r.state.clone()
+                });
                 if let Some(state) = state {
                     let control = Control::State { state };
                     shared
@@ -2392,12 +2451,23 @@ fn relay_sink(
                         .broadcast(key, serde_json::to_string(&control).expect("serializable"));
                 }
             }
-            WatchEvent::Ended(_) => {
-                let ended = serde_json::to_string(&Control::Ended).expect("serializable");
-                shared.rtc.end_channel(key, ended);
+            WatchEvent::Ended(reason) => {
+                let last = serde_json::to_string(&last_word(reason)).expect("serializable");
+                shared.rtc.end_channel(key, last);
             }
         }
         on_event(event);
+    }
+}
+
+/// What our viewers of a channel are told when our own watch of it is over. The one
+/// sharing ended it: it is over for them too. Anything else is our trouble, not the
+/// channel's (we could not reach whoever we had it from, or were refused): they are told
+/// to find another way, and whoever they ask says if it is over after all.
+fn last_word(reason: &EndReason) -> Control {
+    match reason {
+        EndReason::HostEnded => Control::Ended,
+        _ => Control::Moved,
     }
 }
 
@@ -2431,13 +2501,10 @@ pub struct ParentOption {
 /// trip to it. A relay at most [`PREFER_RELAY_MS`] further away still wins, so the
 /// streamer sends fewer copies.
 pub fn choose_parent(options: &[ParentOption]) -> Option<usize> {
-    let score = |o: &ParentOption| {
-        o.latency_ms + o.rtt_ms / 2.0 - if o.is_streamer { 0.0 } else { PREFER_RELAY_MS }
-    };
     options
         .iter()
         .enumerate()
-        .min_by(|a, b| score(a.1).total_cmp(&score(b.1)))
+        .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
         .map(|(i, _)| i)
 }
 
@@ -2460,8 +2527,53 @@ fn pick(
     fallback: bool,
 ) -> Option<Pick> {
     let members = shared.members.lock().unwrap();
+    let mut options = parent_options(&members, &shared.id, request, streamer_full)?;
+    // A relay that dropped us is not asked again at once (the members' word on it may be
+    // seconds old); the streamer always may be.
+    if let Some(avoid) = avoid.filter(|a| *a != request.streamer) {
+        options.retain(|o| o.node != avoid);
+    }
+    // Nobody has room: ask the streamer for a dedicated stream rather than not watch.
+    let (chosen, dedicated) = match choose_parent(&options) {
+        Some(i) => (options[i].node.clone(), request.dedicated),
+        None if fallback => (request.streamer.clone(), true),
+        // Members' word on the streamer's slots may be a poll old (a viewer that just left
+        // gave its slot back): ask anyway; a refusal leads to another try.
+        None if !streamer_full => (request.streamer.clone(), request.dedicated),
+        None => return None,
+    };
+    let m = members.get(&chosen)?;
+    let code: JoinCode = m.card.code.parse().ok()?;
+    let route = m
+        .route
+        .clone()
+        .or_else(|| shared.routes_for(&m.card).into_iter().next())?;
+    Some(Pick {
+        parent: chosen,
+        route,
+        code,
+        target: ChannelTarget {
+            channel: request.channel,
+            streamer: Some(request.streamer.clone()),
+            dedicated,
+            node: Some(shared.id.clone()),
+            // The token that member gave us, so it knows the join is really ours.
+            token: m.token.clone(),
+        },
+    })
+}
+
+/// Who a channel could come from, as the members last said: the streamer, if it has a
+/// slot free (or the stream asked for is a dedicated one), and every member that passes
+/// the channel on, has room, and does not get it by way of us. None if the streamer is
+/// not known or does not have the channel.
+fn parent_options(
+    members: &HashMap<String, Member>,
+    me: &str,
+    request: &WatchRequest,
+    streamer_full: bool,
+) -> Option<Vec<ParentOption>> {
     let streamer = members.get(&request.streamer)?;
-    let me = shared.id.as_str();
     let info = streamer
         .status
         .as_ref()?
@@ -2500,7 +2612,7 @@ fn pick(
             node: request.streamer.clone(),
             is_streamer: true,
             latency_ms: 0.0,
-            rtt_ms: streamer.rtt_ms().unwrap_or(1000.0),
+            rtt_ms: streamer.rtt_ms().unwrap_or(UNKNOWN_RTT_MS),
         });
     }
     if !request.dedicated {
@@ -2522,43 +2634,121 @@ fn pick(
                 node: m.card.id.clone(),
                 is_streamer: false,
                 latency_ms: r.latency_ms,
-                rtt_ms: m.rtt_ms().unwrap_or(1000.0),
+                rtt_ms: m.rtt_ms().unwrap_or(UNKNOWN_RTT_MS),
             });
         }
     }
-    // A relay that dropped us is not asked again at once (the members' word on it may be
-    // seconds old); the streamer always may be.
-    if let Some(avoid) = avoid.filter(|a| *a != request.streamer) {
-        options.retain(|o| o.node != avoid);
+    Some(options)
+}
+
+/// One watch here, as [`reorder`] keeps it: enough to see that another node has become
+/// the nearer one to have the channel from, and to move there.
+///
+/// Who a channel comes from is chosen when the watch begins and whenever its way drops.
+/// Things change after that (a nearer member starts watching and can pass it on, the
+/// streamer's own slot comes free), so each watch is looked at again after every round
+/// of polls. It moves only when another node is at least [`REORDER_GAIN_MS`] nearer,
+/// has been for [`REORDER_HOLD`] without a break, and the watch has been where it is for
+/// [`REORDER_REST`]: a move breaks the picture for a moment, and nobody should hop
+/// between two nodes a millisecond or two apart.
+struct Reorder {
+    request: WatchRequest,
+    /// The node the channel comes from now (the watch's own word on it).
+    parent: Arc<Mutex<String>>,
+    /// That node when last looked at: another one means the watch moved.
+    from: String,
+    /// Since when the watch has been with that node, and up.
+    rested_since: Instant,
+    /// Since when another node has been enough nearer, without a break.
+    nearer_since: Option<Instant>,
+    /// Leaves the node it comes from and joins again, wherever is nearest.
+    go: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Reorder {
+    /// Takes in one look: the node the channel comes from, whether the way to it is up,
+    /// and whether another node is enough nearer. True when it is time to move.
+    fn look(&mut self, parent: &str, up: bool, nearer: bool, now: Instant, hold: Duration) -> bool {
+        if parent != self.from || !up {
+            self.from = parent.to_string();
+            self.rested_since = now;
+            self.nearer_since = None;
+            return false;
+        }
+        if !nearer {
+            self.nearer_since = None;
+            return false;
+        }
+        let since = *self.nearer_since.get_or_insert(now);
+        if now.duration_since(since) < hold || now.duration_since(self.rested_since) < REORDER_REST {
+            return false;
+        }
+        self.rested_since = now;
+        self.nearer_since = None;
+        true
     }
-    // Nobody has room: ask the streamer for a dedicated stream rather than not watch.
-    let (chosen, dedicated) = match choose_parent(&options) {
-        Some(i) => (options[i].node.clone(), request.dedicated),
-        None if fallback => (request.streamer.clone(), true),
-        // Members' word on the streamer's slots may be a poll old (a viewer that just left
-        // gave its slot back): ask anyway; a refusal leads to another try.
-        None if !streamer_full => (request.streamer.clone(), request.dedicated),
-        None => return None,
-    };
-    let m = members.get(&chosen)?;
-    let code: JoinCode = m.card.code.parse().ok()?;
-    let route = m
-        .route
-        .clone()
-        .or_else(|| shared.routes_for(&m.card).into_iter().next())?;
-    Some(Pick {
-        parent: chosen,
-        route,
-        code,
-        target: ChannelTarget {
-            channel: request.channel,
-            streamer: Some(request.streamer.clone()),
-            dedicated,
-            node: Some(shared.id.clone()),
-            // The token that member gave us, so it knows the join is really ours.
-            token: m.token.clone(),
-        },
-    })
+}
+
+/// How far a way to a channel is from its capture: see [`choose_parent`].
+fn distance(o: &ParentOption) -> f64 {
+    o.latency_ms + o.rtt_ms / 2.0 - if o.is_streamer { 0.0 } else { PREFER_RELAY_MS }
+}
+
+/// Whether one of `others` is enough nearer than `current` to be worth moving to. Only
+/// what was measured counts: a member whose round trip is not known, or one that passes
+/// the channel on and has not yet said how late it gets it, is not moved to.
+pub fn worth_moving(current: &ParentOption, others: &[ParentOption]) -> bool {
+    others
+        .iter()
+        .filter(|o| o.node != current.node && o.rtt_ms < UNKNOWN_RTT_MS && (o.is_streamer || o.latency_ms > 0.0))
+        .any(|o| distance(o) + REORDER_GAIN_MS <= distance(current))
+}
+
+/// Looks at every watch here for a nearer node to have it from (see [`Reorder`]), and
+/// moves the ones whose time has come. After each round of polls.
+fn reorder(shared: &Shared) {
+    // Not every node at the same moment: two that would each move behind the other
+    // would both go. Each waits its own while longer, by its ID.
+    let own = Duration::from_millis(shared.id.bytes().map(u64::from).sum::<u64>() % 10_000);
+    let now = Instant::now();
+    let mut go = Vec::new();
+    {
+        // In the order `poll_members` takes them.
+        let members = shared.members.lock().unwrap();
+        let relays = shared.relays.lock().unwrap();
+        let mut watches = shared.watches.lock().unwrap();
+        for (key, w) in watches.iter_mut() {
+            let parent = w.parent.lock().unwrap().clone();
+            let up = relays.get(key).is_some_and(|r| r.down.is_none() && !r.latency.is_empty());
+            let nearer = !w.request.dedicated
+                && members.get(&parent).is_some_and(|m| {
+                    let rtt_ms = m.rtt_ms().unwrap_or(UNKNOWN_RTT_MS);
+                    let current = if parent == w.request.streamer {
+                        Some(ParentOption { node: parent.clone(), is_streamer: true, latency_ms: 0.0, rtt_ms })
+                    } else {
+                        m.status
+                            .as_ref()
+                            .and_then(|s| s.relays.iter().find(|r| r.streamer == w.request.streamer && r.channel == w.request.channel))
+                            .filter(|r| r.latency_ms > 0.0)
+                            .map(|r| ParentOption { node: parent.clone(), is_streamer: false, latency_ms: r.latency_ms, rtt_ms })
+                    };
+                    let others = parent_options(&members, &shared.id, &w.request, false);
+                    // Where we are has to be known too, or there is nothing to compare.
+                    rtt_ms < UNKNOWN_RTT_MS && current.zip(others).is_some_and(|(current, others)| worth_moving(&current, &others))
+                });
+            if w.look(&parent, up, nearer, now, REORDER_HOLD + own) {
+                go.push(*key);
+            }
+        }
+    }
+    // With no lock held: the watch's own thread takes them when it joins again.
+    let watches = shared.watches.lock().unwrap();
+    for key in go {
+        if let Some(w) = watches.get(&key) {
+            eprintln!("watch: a nearer node has {}'s channel {}; moving to it", w.request.streamer, w.request.channel);
+            (w.go)();
+        }
+    }
 }
 
 /// Polls every member every [`POLL_EVERY`] until the node stops, and sooner when woken.
@@ -2568,6 +2758,7 @@ fn poller(shared: &Arc<Shared>) {
     let mut round: u32 = 0;
     while !shared.stop.load(Ordering::Relaxed) {
         poll_members(shared);
+        reorder(shared);
         if round.is_multiple_of(KNOCK_EVERY_ROUNDS) {
             shared.knock_members();
         }
@@ -3104,13 +3295,18 @@ fn handle_from(
                             "This member passes the channel on to as many as it can.",
                         );
                     }
-                    // Never pass a channel back to where it comes from.
-                    let parent = shared
-                        .relays
-                        .lock()
-                        .unwrap()
-                        .get(&key)
-                        .map(|r| r.parent.clone());
+                    // Never pass a channel back to where it comes from, and take nobody
+                    // in while our own way to it is down: there is nothing to pass on.
+                    let (parent, down) = match shared.relays.lock().unwrap().get(&key) {
+                        Some(r) => (Some(r.parent.clone()), r.down.is_some()),
+                        None => (None, false),
+                    };
+                    if down {
+                        return refuse(
+                            RefusalReason::Full,
+                            "This member is getting the channel back itself; get it from another.",
+                        );
+                    }
                     if node.is_some() && node == parent {
                         return refuse(
                             RefusalReason::Full,
@@ -3265,6 +3461,7 @@ fn handle_from(
                         from,
                         id: play.id,
                         age: play.age,
+                        intro: play.intro,
                     });
                     SignalReply::Done
                 }
@@ -3344,6 +3541,7 @@ mod tests {
             on_event: Arc::new(|_| {}),
             ended: AtomicBool::new(false),
             next_key: AtomicU32::new(RELAY_KEY_BASE),
+            watches: Mutex::new(HashMap::new()),
             stun_servers: Vec::new(),
             poll_now: (Mutex::new(false), Condvar::new()),
             stop: AtomicBool::new(false),
@@ -3542,6 +3740,8 @@ mod tests {
                     video: None,
                 },
                 latency: VecDeque::new(),
+                down: None,
+                sent_on: false,
             },
         );
         let status = |channels: Vec<ChannelInfo>| NodeStatus {
@@ -3814,6 +4014,7 @@ mod tests {
                 token: token.clone(),
                 id: "Sam_000".into(),
                 age: 42,
+                intro: false,
             })
         };
         let lan = Some("192.168.1.30".parse().unwrap());
@@ -3845,7 +4046,8 @@ mod tests {
             [NodeEvent::Sound {
                 from: sam.into(),
                 id: "Sam_000".into(),
-                age: 42
+                age: 42,
+                intro: false
             }]
         );
     }
@@ -4020,6 +4222,7 @@ mod tests {
                 token: token.into(),
                 id: "Sam_000".into(),
                 age: 42,
+                intro: false,
             }))
         };
         assert!(matches!(play(sam, &sam_token), SignalReply::Done));
@@ -4107,6 +4310,50 @@ mod tests {
         assert!(!same_token(&sam_token, &sam_token[..16]));
         assert!(!same_token("", &sam_token));
         assert!(same_token("", ""));
+    }
+
+    #[test]
+    fn a_watch_moves_only_to_a_node_that_is_clearly_nearer_and_stays_so() {
+        let way = |node: &str, is_streamer, latency_ms, rtt_ms| ParentOption { node: node.into(), is_streamer, latency_ms, rtt_ms };
+        let current = way("ana", false, 80.0, 20.0);
+        // A millisecond or two nearer is not worth a break in the picture.
+        assert!(!worth_moving(&current, &[way("kai", false, 78.0, 20.0)]));
+        assert!(!worth_moving(&current, &[way("kai", false, 60.0, 20.0)]));
+        assert!(worth_moving(&current, &[way("kai", false, 50.0, 20.0)]));
+        // The streamer's own slot came free.
+        assert!(worth_moving(&current, &[way("chris", true, 0.0, 30.0)]));
+        // Where it is now is not somewhere to move to; nor is a node nothing was measured of.
+        assert!(!worth_moving(&current, &[way("ana", false, 10.0, 20.0)]));
+        assert!(!worth_moving(&current, &[way("kai", false, 0.0, 20.0)]));
+        assert!(!worth_moving(&current, &[way("kai", false, 10.0, UNKNOWN_RTT_MS)]));
+
+        let request = WatchRequest { streamer: "chris".into(), channel: 1, dedicated: false };
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut w = Reorder { request, parent: Arc::new(Mutex::new("ana".into())), from: "ana".into(), rested_since: t0, nearer_since: None, go: Box::new(|| {}) };
+        let hold = REORDER_HOLD;
+        // Nearer from the start: not before the watch has rested.
+        assert!(!w.look("ana", true, true, at(1), hold));
+        assert!(!w.look("ana", true, true, at(30), hold));
+        // A look that says otherwise starts the count again.
+        assert!(!w.look("ana", true, false, at(58), hold));
+        assert!(!w.look("ana", true, true, at(62), hold));
+        assert!(!w.look("ana", true, true, at(80), hold));
+        assert!(w.look("ana", true, true, at(83), hold));
+        // Having moved (or lost its way), it rests again, however near the other one is.
+        assert!(!w.look("kai", true, true, at(85), hold));
+        assert!(!w.look("kai", true, true, at(120), hold));
+        assert!(!w.look("kai", false, true, at(140), hold));
+        assert!(!w.look("kai", true, true, at(141), hold));
+        assert!(!w.look("kai", true, true, at(199), hold));
+        assert!(w.look("kai", true, true, at(201), hold));
+    }
+
+    #[test]
+    fn viewers_behind_a_node_that_lost_the_channel_are_sent_on_not_ended() {
+        assert!(matches!(last_word(&EndReason::HostEnded), Control::Ended));
+        assert!(matches!(last_word(&EndReason::NoPath), Control::Moved));
+        assert!(matches!(last_word(&EndReason::Refused("full".into())), Control::Moved));
     }
 
     #[test]

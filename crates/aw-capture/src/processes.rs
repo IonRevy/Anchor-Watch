@@ -443,13 +443,13 @@ mod tests {
         }
     }
 
-    /// explorer > Discord > Discord (audio); explorer > Teams > WebView2 > WebView2
+    /// explorer > Talk > Talk (audio); explorer > Teams > WebView2 > WebView2
     /// (audio); explorer > Anchor Watch > WebView2.
     fn tree() -> Vec<ProcessInfo> {
         vec![
             process(1, 0, "explorer.exe"),
-            process(10, 1, "Discord.exe"),
-            process(11, 10, "Discord.exe"),
+            process(10, 1, "Talk.exe"),
+            process(11, 10, "Talk.exe"),
             process(20, 1, "ms-teams.exe"),
             process(21, 20, "msedgewebview2.exe"),
             process(22, 21, "msedgewebview2.exe"),
@@ -461,7 +461,7 @@ mod tests {
     #[test]
     fn apps_are_found_from_any_of_their_processes() {
         let procs = tree();
-        assert_eq!(app_root(&procs, 11), 10, "Discord's audio process");
+        assert_eq!(app_root(&procs, 11), 10, "Talk's audio process");
         assert_eq!(app_root(&procs, 22), 20, "Teams hosts its WebView2");
         assert_eq!(app_root(&procs, 31), 30);
         assert_eq!(app_root(&procs, 1), 1);
@@ -485,7 +485,7 @@ mod tests {
     fn a_web_view_is_found_under_its_app() {
         let mut procs = tree();
         assert_eq!(webview_root(&procs, 30), Some(31));
-        assert_eq!(webview_root(&procs, 10), None, "Discord has none");
+        assert_eq!(webview_root(&procs, 10), None, "Talk has none");
         // The web view's own helpers are not it.
         procs.push(process(32, 31, "msedgewebview2.exe"));
         assert_eq!(webview_root(&procs, 30), Some(31));
@@ -502,11 +502,11 @@ mod tests {
         let mut procs = tree();
         procs.push(process(50, 1, "Spotify.exe"));
         procs.push(process(51, 50, "Spotify.exe"));
-        // Discord's audio process, Teams' web view's, Anchor Watch's own, Spotify's.
+        // Talk's audio process, Teams' web view's, Anchor Watch's own, Spotify's.
         let sessions = [11, 22, 31, 51];
         assert_eq!(trees_but(&procs, &sessions, 30, &[]), [10, 21, 50]);
         assert_eq!(trees_but(&procs, &sessions, 30, &["spotify.exe".into()]), [10, 21]);
-        assert_eq!(trees_but(&procs, &sessions, 30, &["Discord".into(), "ms-teams.exe".into()]), [50]);
+        assert_eq!(trees_but(&procs, &sessions, 30, &["Talk".into(), "ms-teams.exe".into()]), [50]);
         // Another copy of Anchor Watch is not heard either.
         procs.push(process(40, 1, "anchor-watch.exe"));
         procs.push(process(41, 40, "anchor-watch.exe"));
@@ -525,8 +525,8 @@ mod tests {
     #[test]
     fn apps_are_found_by_executable() {
         let procs = tree();
-        assert_eq!(find_app(&procs, "discord.exe"), Some(10));
-        assert_eq!(find_app(&procs, "Discord"), Some(10));
+        assert_eq!(find_app(&procs, "talk.exe"), Some(10));
+        assert_eq!(find_app(&procs, "Talk"), Some(10));
         assert_eq!(find_app(&procs, "Spotify.exe"), None);
     }
 

@@ -85,18 +85,18 @@
 
 <style>
   .rendezvous {
-    margin-top: 8px;
+    margin-top: var(--gap);
   }
 
   label {
     display: block;
-    margin-bottom: 4px;
-    font-size: 13px;
+    margin-bottom: var(--gap-sm);
+    font-size: var(--fs-xs);
   }
 
   .row {
     display: flex;
-    gap: 8px;
+    gap: var(--gap);
   }
 
   .row input {
@@ -105,11 +105,11 @@
   }
 
   p {
-    margin: 6px 0 0;
+    margin: var(--btn-gap) 0 0;
   }
 
   .small {
-    font-size: 13px;
+    font-size: var(--fs-xs);
   }
 
   .muted {

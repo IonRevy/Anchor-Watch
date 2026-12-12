@@ -23,13 +23,12 @@ export const BUILT_IN: BuiltIn[] = [
   {
     id: 'studio',
     name: 'Stream Studio',
-    what: 'Scenes, sources and an audio mixer for streaming to Twitch, YouTube or Kick, and for recording. Adds the Studio panel under the member list and the Studio tab here in Settings.',
-    settingsAt: 'Its settings are in Settings › Studio, which is there while it is on.',
+    what: 'Scenes, sources and an audio mixer for streaming and recording.',
   },
   {
     id: 'web-widgets',
     name: 'Web Widgets',
-    what: 'Shows web pages as widgets in the Studio’s panels: the pop-out pages of a streaming service’s dashboard (stream info, quick actions, the activity feed, the ad manager), or any other page with an https address. Make them in its settings.',
+    what: 'Web pages as widgets in the Studio’s panels.',
   },
 ];
 
@@ -189,6 +188,8 @@ export interface InstalledPlugin {
   /** Changes when its files do. */
   fingerprint: string;
   author: string;
+  /** Who signed it, in words ("Signed by Anchor Watch", "Signed with key …", "Not signed"). */
+  signed: string;
   description: string;
   /** Who and what it credits, as its licenses ask: shown under the description, each linking to its repository or site. */
   credits: { name: string; url: string; host: string | null }[];

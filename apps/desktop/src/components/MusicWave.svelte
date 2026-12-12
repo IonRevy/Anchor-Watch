@@ -44,7 +44,7 @@
   /** A bar rises at once and falls this share of the way each time, so it does not flicker. */
   const FALL = 0.3;
   /** The gap between bars, as the styles below have it. */
-  const GAP_PX = 3;
+  const GAP_PX = 4;
 
   let wave = $state<HTMLSpanElement>();
   // svelte-ignore state_referenced_locally
@@ -197,7 +197,7 @@
   }
   button.glyph:focus-visible,
   .slider:focus-visible {
-    outline: 2px solid var(--c-foam);
+    outline: var(--border-w-2) solid var(--c-foam);
     outline-offset: 2px;
   }
   /* Bars and gaps as wide as each other. */
@@ -205,7 +205,7 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: var(--gap-sm);
     height: 20px;
   }
   .wave i {

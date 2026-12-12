@@ -14,7 +14,7 @@
 
   let adding = $state(false);
 
-  onMount(() => void stickers.refresh().catch((e) => app.say(String(e))));
+  onMount(() => void stickers.refresh().catch((e) => app.fail(String(e))));
 
   async function picked(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
@@ -26,7 +26,7 @@
         try {
           await stickers.add(file);
         } catch (err) {
-          app.say(err instanceof Error ? err.message : String(err));
+          app.fail(err instanceof Error ? err.message : String(err));
         }
       }
     } finally {
@@ -38,7 +38,7 @@
     try {
       await stickers.remove(name);
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
     }
   }
 </script>
@@ -68,7 +68,7 @@
     align-items: center;
   }
   .busy {
-    opacity: 0.6;
+    opacity: var(--dim);
   }
   .muted {
     color: var(--c-subtle);
@@ -77,7 +77,7 @@
      list, so a sticker is never made again when another loads, is added or goes. */
   .waterfall {
     column-count: 3;
-    column-gap: 12px;
+    column-gap: var(--step);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -85,7 +85,7 @@
   li {
     position: relative;
     display: block;
-    margin-bottom: 12px;
+    margin-bottom: var(--step);
     border-radius: var(--r-md);
     overflow: hidden;
     /* A sticker stays whole in its column. */
@@ -99,8 +99,8 @@
   }
   /* The one being dragged to another place. */
   li:global([data-dragging]) {
-    opacity: 0.5;
-    outline: 2px solid var(--c-foam);
+    opacity: var(--dim);
+    outline: var(--border-w-2) solid var(--c-foam);
     cursor: grabbing;
   }
   img {

@@ -34,8 +34,13 @@ export interface Theme {
   borderW: number;
 }
 
-export function theme(): Theme {
-  const cs = getComputedStyle(document.documentElement);
+/**
+ * Read where the painting is shown: `from` is the canvas in the page, which has the colors
+ * of the box it is in. With none (a picture for the Studio), the app's own box, which has
+ * the colors a pattern behind the app sets (Settings, System, Theme), or the theme's.
+ */
+export function theme(from?: HTMLElement): Theme {
+  const cs = getComputedStyle(from ?? document.getElementById('app') ?? document.documentElement);
   const px = (name: string, fallback: number) => parseFloat(cs.getPropertyValue(name)) || fallback;
   const color: Record<string, string> = {};
   for (const c of ['base', 'surface', 'overlay', 'muted', 'subtle', 'text', 'love', 'gold', 'rose', 'foam', 'iris', 'hl-low', 'hl-med', 'hl-high']) {
@@ -209,6 +214,18 @@ class Painter {
     });
   }
 
+  private isTall(el: Element) {
+    return el.kind === 'picture' && !!el.tall;
+  }
+
+  private tallSide(el: Element, rest: number) {
+    return Math.max(rest, this.pictureSide(el));
+  }
+
+  private tallWidth(el: Element, side: number) {
+    return el.shape === 'wide' ? Math.round((side * 16) / 9) : side;
+  }
+
   private pictureSide(el: Element) {
     return PICTURE_STEPS[el.size ?? 'normal'] * this.t.step;
   }
@@ -223,9 +240,17 @@ class Painter {
         let w = 0;
         let h = 0;
         for (const k of ks) {
+          if (this.isTall(k)) continue;
           const s = this.size(k, scope, Math.max(0, maxW - pad - gaps));
           w += k.grow ? 0 : s.w;
           h = Math.max(h, s.h);
+        }
+        // A tall picture is a square as tall as the rest of its row (and no smaller than its size).
+        const rest = h;
+        for (const k of ks.filter((k) => this.isTall(k))) {
+          const side = this.tallSide(k, rest);
+          w += this.tallWidth(k, side);
+          h = Math.max(h, side);
         }
         const grows = ks.some((k) => k.grow);
         return { w: grows ? maxW : Math.min(maxW, w + gaps + pad), h: h + pad };
@@ -313,7 +338,10 @@ class Painter {
         const ks = this.shown(el, scope);
         const gap = space(t, el.gap);
         const inner = w - 2 * pad;
-        const sizes = ks.map((k) => this.size(k, scope, inner));
+        const innerH = h - 2 * pad;
+        // A tall picture: a square as tall as the rest of the row.
+        const rest = Math.max(0, ...ks.filter((k) => !this.isTall(k)).map((k) => this.size(k, scope, inner).h));
+        const sizes = ks.map((k) => (this.isTall(k) ? { w: this.tallWidth(k, this.tallSide(k, rest)), h: this.tallSide(k, rest) } : this.size(k, scope, inner)));
         const fixed = ks.reduce((n, k, i) => n + (k.grow ? 0 : sizes[i].w), 0) + gap * Math.max(0, ks.length - 1);
         const weight = ks.reduce((n, k) => n + (k.grow ?? 0), 0);
         const left = Math.max(0, inner - fixed);
@@ -321,9 +349,8 @@ class Painter {
         const used = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, ks.length - 1);
         let cx = x + pad + (weight ? 0 : el.justify === 'end' ? inner - used : el.justify === 'center' ? (inner - used) / 2 : 0);
         const between = !weight && el.justify === 'between' && ks.length > 1 ? (inner - used) / (ks.length - 1) : 0;
-        const innerH = h - 2 * pad;
         ks.forEach((k, i) => {
-          const kh = el.align === 'stretch' ? innerH : this.size(k, scope, widths[i]).h;
+          const kh = el.align === 'stretch' ? innerH : this.isTall(k) ? sizes[i].h : this.size(k, scope, widths[i]).h;
           const cy = y + pad + (el.align === 'end' ? innerH - kh : el.align === 'center' || !el.align ? (innerH - kh) / 2 : 0);
           this.paint(k, scope, cx, cy, widths[i], kh);
           cx += widths[i] + gap + between;

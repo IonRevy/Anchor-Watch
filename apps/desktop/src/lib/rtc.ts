@@ -23,7 +23,7 @@
 // Rust side's frames (src-tauri/src/tunnel.rs) through unchanged.
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { iceServers, type IceServer } from './backend';
+import { iceServers, STUN_SERVERS, type IceServer } from './backend';
 import { MIC_RATE, openMicrophone, suppressorChoice, type Microphone } from './microphone';
 import { onRtc, rtcSend } from './social';
 
@@ -32,7 +32,7 @@ import { onRtc, rtcSend } from './social';
  * Rust's list (friends' relays among them) arrives; refreshIce and the `ice-servers`
  * event replace it, and the event also reaches every connection that is open.
  */
-let ice: RTCIceServer[] = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+let ice: RTCIceServer[] = STUN_SERVERS;
 
 /** Every connection that is open, so a new server list can be applied to it. */
 const links = new Set<Link>();
@@ -436,13 +436,20 @@ export interface VoiceSettings {
   leveling: boolean;
   /** Per person, 0.05 to 5: the gain that evened their voice out last, taken up again in the next call. */
   levels: Record<string, number>;
+  /** Per person, 0 to 5: their voice's gain set by hand, which takes the place of the
+   *  evening out for them. No entry: evened out by itself. */
+  manual: Record<string, number>;
+  /** A microphone that is plugged in becomes the call's at once (`lib/devices.svelte.ts`); off: the user is asked. */
+  autoInput: boolean;
+  /** The same for speakers or headphones. */
+  autoOutput: boolean;
 }
 
 const SETTINGS_KEY = 'aw.voice';
 const STUDIO_LINK_KEY = 'aw.studio.linkMute';
 
 export function loadVoiceSettings(): VoiceSettings {
-  const fallback: VoiceSettings = { input: null, output: null, inputGain: 1, volumes: {}, musicVolumes: {}, musicMuted: {}, noiseSuppression: true, suppressor: null, suppressorValues: {}, echoCancellation: true, duck: false, duckAmount: 0.6, leveling: true, levels: {} };
+  const fallback: VoiceSettings = { autoInput: false, autoOutput: false, input: null, output: null, inputGain: 1, volumes: {}, musicVolumes: {}, musicMuted: {}, noiseSuppression: true, suppressor: null, suppressorValues: {}, echoCancellation: true, duck: false, duckAmount: 0.6, leveling: true, levels: {}, manual: {} };
   try {
     return { ...fallback, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
   } catch {
@@ -728,6 +735,7 @@ class Voice {
     this.mic = mic;
     for (const node of this.micNodes) node.disconnect();
     if (mic.problem) this.onerror(mic.problem);
+    mic.onproblem = (message) => this.mic === mic && this.onerror(message);
     // There is a microphone now, whatever went wrong before: unmuting works again.
     this.noMic = null;
     // The input level goes through a gain node; what is sent comes out of it.
@@ -1074,9 +1082,10 @@ class Voice {
       }
       return;
     }
-    // Only someone who belongs in the room gets a connection (and our microphone). They
-    // go on asking, or we go on offering, so it comes about once we know they belong.
-    if (!this.allow(from, this.room)) return;
+    // Only someone who belongs in the room, and whose own state says they are in it now,
+    // gets a connection (and our microphone): being in the group is not enough to listen.
+    // They go on asking, or we go on offering, so it comes about once we know they are in.
+    if (!this.allow(from, this.room) || !this.wanted.has(from)) return;
     if ('want' in s) {
       // They ask the maker. One made a moment ago is on its way to them: it is left to arrive.
       if (!this.makes(from)) return;
@@ -1292,9 +1301,12 @@ class Voice {
     for (const [stream, input] of r.inputs) {
       const music = stream === r.musicId;
       // A voice is evened out; the app audio someone shares is left as it is.
-      input.leveler?.port.postMessage({ on: this.settings.leveling && !music });
+      const manual = music ? undefined : this.settings.manual[id];
+      input.leveler?.port.postMessage({ on: this.settings.leveling && !music && manual === undefined });
       const volumes = music ? this.settings.musicVolumes : this.settings.volumes;
       let v = this.deafened || (music && this.settings.musicMuted[id]) ? 0 : (volumes[id] ?? 1);
+      // Set by hand, it stands where the evening out would: before their volume.
+      v *= manual ?? 1;
       if (music && this.ducked) v *= 1 - this.settings.duckAmount;
       const gain = input.gain.gain;
       const now = this.ctx?.currentTime ?? 0;
@@ -1353,6 +1365,20 @@ class Voice {
     this.applyVolume(id);
   }
 
+  /** The gain set by hand for `id`'s voice (0 to 5), or null while it is evened out by itself. */
+  manualOf(id: string): number | null {
+    return this.settings.manual[id] ?? null;
+  }
+
+  /** Sets `id`'s voice by hand (0 to 5), or (null) hands it back to the evening out,
+   *  which has gone on listening meanwhile and takes up where it now stands. */
+  setManual(id: string, v: number | null) {
+    if (v === null) delete this.settings.manual[id];
+    else this.settings.manual[id] = Math.min(5, Math.max(0, v));
+    saveVoiceSettings(this.settings);
+    this.applyVolume(id);
+  }
+
   setVolume(id: string, v: number) {
     this.settings.volumes[id] = v;
     saveVoiceSettings(this.settings);
@@ -1372,11 +1398,6 @@ class Voice {
     if (restartMic && this.room) await this.startMic().catch((e) => this.onerror(String(e)));
     // The level is a setting of the microphone that is open, not a reason to open it again.
     else if ('inputGain' in change && this.micGain) this.micGain.gain.value = this.settings.inputGain;
-  }
-
-  /** The microphone's level now (0 to 1), for the settings meter. */
-  inputLevel(): number {
-    return this.localAnalyser ? level(this.localAnalyser) : 0;
   }
 
   private levels() {
@@ -1656,13 +1677,16 @@ class Tunnel {
   /** A signal about a tunnel: to the host (from a guest) or to the guest (from the host). */
   async take(from: string, s: Signal) {
     if (this.guest && from === this.guest.host && s.room === `tunnel:${from}`) {
-      if ('bye' in s) return this.leave();
+      // A goodbye from a connection before the one we have now says nothing of this one.
+      if ('bye' in s) return this.guest.link.isAnother(s) ? undefined : this.leave();
       // The host started over: its tunnel is another one now.
       if (this.guest.link.isAnother(s)) return this.leave();
       return void (await this.guest.link.take(s));
     }
     if (s.room !== `tunnel:${this.me}`) return;
-    if ('bye' in s) return this.dropGuest(from);
+    // A goodbye from the connection they had before (they left and joined again at once,
+    // and the goodbye came in after the new connection's first signal) is not for this one.
+    if ('bye' in s) return this.hosting.get(from)?.link.isAnother(s) ? undefined : this.dropGuest(from);
     if (!('items' in s)) return;
     let h = this.hosting.get(from);
     // They started over (their app started again): so does their place here.

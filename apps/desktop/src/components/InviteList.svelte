@@ -80,13 +80,13 @@
   .invites {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: var(--pad-1) var(--pad-1) var(--pad-1) 14px;
+    gap: var(--step);
+    padding: var(--pad-1) var(--pad-1) var(--pad-1) var(--pad-2);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
   }

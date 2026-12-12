@@ -1,7 +1,7 @@
 // The H.264 encoders the Studio's program can use (host.rs list_encoders): Automatic, one
 // graphics card's hardware encoder, or Windows' software encoder on the processor.
 //
-// In a plain browser (`npm run dev`) the list is this PC's: the NVIDIA encoder and
+// In a plain browser (`npm run dev`) the list is a sample: one card's encoder and
 // software.
 import { invoke, isTauri } from '@tauri-apps/api/core';
 
@@ -46,7 +46,7 @@ export async function listEncoders(): Promise<EncoderOption[]> {
 // Browser mocks
 
 function mockOptions(): EncoderOption[] {
-  const card = 'NVIDIA GeForce RTX 2070';
+  const card = 'Graphics card A';
   const nvidia: EncoderChoice = { kind: 'hardware', adapter: '000000000000bf08', name: 'NVIDIA H.264 Encoder MFT' };
   return [
     { choice: { kind: 'automatic' }, name: 'Automatic', card, vendor: 'nvidia', hardware: true },

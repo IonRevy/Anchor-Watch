@@ -93,7 +93,7 @@ function textItems(box: HTMLInputElement | HTMLTextAreaElement): MenuItem[] {
           .readText()
           .then((text) => text && put(text))
           // Windows may not let the app read the clipboard: said, not swallowed.
-          .catch(() => app.say('Could not read the clipboard. Press Ctrl+V to paste.')),
+          .catch(() => app.fail('Could not read the clipboard. Press Ctrl+V to paste.')),
     });
   }
   if (box.value) items.push({ label: 'Select all', action: () => (box.focus(), box.select()) });

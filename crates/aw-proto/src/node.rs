@@ -65,7 +65,7 @@ pub enum ChannelKind {
     Display,
     Window,
     Camera,
-    /// A stream coming in from a device or another PC (GoPro, IP camera, OBS).
+    /// A stream coming in from a device or another PC (GoPro, IP camera, a streaming program).
     External,
 }
 
@@ -125,8 +125,7 @@ pub struct SoundCard {
     pub gain: f32,
     pub duration_ms: u32,
     /// A check of the file's bytes, from the node whose button it is: a copy a friend
-    /// kept that has another is an older cut, name or look of it. 0: not said.
-    #[serde(default)]
+    /// kept that has another is an older cut, name or look of it.
     pub mark: u32,
 }
 
@@ -140,11 +139,9 @@ pub struct NodeStatus {
     pub relays: Vec<RelayInfo>,
     /// HEVC that arrives here is shown (a decoder for it is on): the ones sharing with
     /// this node send HEVC only while everyone watching says so.
-    #[serde(default)]
     pub shows_hevc: bool,
     /// This node's shares go out in HEVC where everyone watching shows it; the value
     /// names what it encodes with, for someone who lacks it to ask for.
-    #[serde(default)]
     pub shares_hevc: Option<String>,
     pub sounds: Vec<SoundCard>,
     /// Its wall clock when it answered (ms since the Unix epoch), for the clock offset.
@@ -206,6 +203,9 @@ pub struct SoundPlay {
     pub token: String,
     pub id: String,
     pub age: u8,
+    /// Played as the member's intro (it joined a voice channel), not by a press.
+    #[serde(default)]
+    pub intro: bool,
 }
 
 /// Bytes in JSON.

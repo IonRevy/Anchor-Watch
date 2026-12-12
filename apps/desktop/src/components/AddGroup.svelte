@@ -53,7 +53,7 @@
   }
   form {
     display: flex;
-    gap: 8px;
+    gap: var(--gap);
   }
   p {
     margin: 0;

@@ -20,6 +20,8 @@
   import WidgetView from './WidgetView.svelte';
   import { app } from '../../lib/app.svelte';
   import { GAME_APP_WIDGET, gameApps } from '../../lib/gameApps.svelte';
+  import { pluginNeeds } from '../../lib/pluginNeeds.svelte';
+  import PluginNeedWidget from './PluginNeedWidget.svelte';
   import { GAME_WIDGET, gameShare } from '../../lib/gameShare.svelte';
   import { plugins } from '../../lib/plugins.svelte';
   import { shares, type Session } from '../../lib/plugin-share.svelte';
@@ -73,8 +75,12 @@
 
   // Plugins' games in the call: this PC's own first, then the one it is in, then the rest.
   const appSmall = $derived(shares.isSmall(GAME_APP_WIDGET));
+  const needs = $derived(pluginNeeds.all);
+  const needsSmall = $derived(needs.filter((n) => pluginNeeds.isSmall(n)));
+  const needsWide = $derived(needs.filter((n) => !pluginNeeds.isSmall(n)));
+  // A game whose plugin is not here is told by that plugin's notice, not by a box of its own.
   const apps = $derived(
-    Object.values(gameApps.games).sort((a, b) => Number(b.host === app.me?.id) - Number(a.host === app.me?.id) || Number(b.host === gameApps.inside) - Number(a.host === gameApps.inside)),
+    Object.values(gameApps.games).filter((g) => !needs.some((n) => n.plugin === g.part.split('/')[0])).sort((a, b) => Number(b.host === app.me?.id) - Number(a.host === app.me?.id) || Number(b.host === gameApps.inside) - Number(a.host === gameApps.inside)),
   );
 
   const shown = $derived(shares.chat);
@@ -182,22 +188,28 @@
   <div class="slot" role="listitem"><GameAppWidget game={g} /></div>
 {/snippet}
 
+{#snippet needBox(n: (typeof needs)[number])}
+  <div class="slot" role="listitem"><PluginNeedWidget need={n} /></div>
+{/snippet}
+
 {#snippet tunnelBox()}
   <div class="slot" role="listitem"><TunnelWidget /></div>
 {/snippet}
 
-{#if shown.length || games.length || apps.length || tunnelShown}
+{#if shown.length || needs.length || games.length || apps.length || tunnelShown}
   <div class="layer" bind:this={box} style:--widget-room={room ? `${room}px` : undefined}>
-    {#if tabs.length || (gameSmall && games.length) || (appSmall && apps.length) || (tunnelSmall && tunnelShown)}
+    {#if tabs.length || needsSmall.length || (gameSmall && games.length) || (appSmall && apps.length) || (tunnelSmall && tunnelShown)}
       <div class="tabs" role="list" aria-label="Smaller widgets" bind:this={tabsBox}>
+        {#each needsSmall as n (n.key)}{@render needBox(n)}{/each}
         {#if gameSmall}{#each games as g (g.host)}{@render game(g)}{/each}{/if}
         {#if appSmall}{#each apps as g (g.host)}{@render appBox(g)}{/each}{/if}
         {#if tunnelSmall && tunnelShown}{@render tunnelBox()}{/if}
         {#each tabs as s (shares.slotOf(s))}{@render slot(s, tabs.length > 1)}{/each}
       </div>
     {/if}
-    {#if wide.length || (!gameSmall && games.length) || (!appSmall && apps.length) || (!tunnelSmall && tunnelShown)}
+    {#if wide.length || needsWide.length || (!gameSmall && games.length) || (!appSmall && apps.length) || (!tunnelSmall && tunnelShown)}
       <div class="row" role="list" aria-label="Widgets">
+        {#each needsWide as n (n.key)}{@render needBox(n)}{/each}
         {#if !gameSmall}{#each games as g (g.host)}{@render game(g)}{/each}{/if}
         {#if !appSmall}{#each apps as g (g.host)}{@render appBox(g)}{/each}{/if}
         {#if !tunnelSmall && tunnelShown}{@render tunnelBox()}{/if}

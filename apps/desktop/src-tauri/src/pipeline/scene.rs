@@ -669,7 +669,9 @@ fn take_picture(open: &mut Open, compositor: &mut Compositor, key: u64, wanted: 
                 return Ok(Taken::Nothing);
             };
             *taken = number;
-            compositor.upload(key, width, height, &bgra)?;
+            // See-through where the widget painted nothing: its background can be turned
+            // down to none, and what is under it on the canvas shows.
+            compositor.upload_see_through(key, width, height, &bgra)?;
             Ok(Taken::New)
         }
         Open::Blank { declared, given, waiting } => {

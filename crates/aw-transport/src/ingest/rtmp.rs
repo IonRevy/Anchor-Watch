@@ -1,7 +1,7 @@
-//! The RTMP server OBS and devices publish to: `rtmp://<this PC>:1935/live` with the
+//! The RTMP server programs and devices publish to: `rtmp://<this PC>:1935/live` with the
 //! source's stream key (a GoPro takes it as one address, `.../live/<key>`).
 //!
-//! It speaks what publishers need: the handshake (the simple one, which OBS, ffmpeg and
+//! It speaks what publishers need: the handshake (the simple one, which ffmpeg and
 //! librtmp-based devices accept), `connect`, `createStream`, `publish` checked against
 //! the keys, acknowledgements, pings, and media as FLV tags (also inside aggregate
 //! messages). Players are turned away: this server only takes streams in.
@@ -375,7 +375,7 @@ impl Conn {
                 let presented = values.get(1).and_then(Amf::as_str).unwrap_or("");
                 let name = presented.split('?').next().unwrap_or("");
                 let stream = m.stream_id.max(1);
-                let found = keys.find(name).or_else(|| keys.find(&self.app));
+                let found = keys.keyed(name).or_else(|| keys.keyed(&self.app)).or_else(|| keys.open());
                 let Some(entry) = found else {
                     self.status(
                         stream,

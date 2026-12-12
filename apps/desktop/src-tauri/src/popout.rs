@@ -8,6 +8,10 @@
 //! it keeps the picture's shape while it is resized (the way Electron's `setAspectRatio` does it on Windows: the rectangle Windows
 //! proposes while an edge is dragged, `WM_SIZING`, is corrected before it is applied).
 //!
+//! An HEVC stream is drawn by the app in a surface of its own, laid over the page
+//! (`crate::direct`): it moves into the POP window with the stream, and back out before
+//! the window closes.
+//!
 //! Closing one tells the main window (`pop-closed` with the subscription), so it takes
 //! the channel back.
 
@@ -40,6 +44,7 @@ pub async fn open_pop(app: AppHandle, sub: u64, title: String) -> Result<(), Str
         let _ = w.set_focus();
         return Ok(());
     }
+    crate::direct::window_opened(&label);
     let url = WebviewUrl::App(format!("index.html?view=pop&sub={sub}").into());
     let window = WebviewWindowBuilder::new(&app, &label, url)
         .title(format!("POP · {title}"))
@@ -53,10 +58,14 @@ pub async fn open_pop(app: AppHandle, sub: u64, title: String) -> Result<(), Str
         .map_err(|e| format!("could not open the POP window: {e}"))?;
     keep_shape(&window, 16.0 / 9.0);
     let main = app.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::Destroyed = event {
+    window.on_window_event(move |event| match event {
+        // An HEVC stream's surface is in this window: it goes back to the main window
+        // first, or it would close with this one.
+        tauri::WindowEvent::CloseRequested { .. } => crate::direct::leave_window(&main, &pop_label(sub)),
+        tauri::WindowEvent::Destroyed => {
             let _ = main.emit("pop-closed", sub);
         }
+        _ => {}
     });
     Ok(())
 }
@@ -77,6 +86,7 @@ pub fn pop_clip(app: AppHandle, sub: u64) {
 #[tauri::command]
 pub fn close_pop(app: AppHandle, sub: u64) {
     if let Some(w) = app.get_webview_window(&pop_label(sub)) {
+        crate::direct::leave_window(&app, &pop_label(sub));
         let _ = w.close();
     }
 }
@@ -110,15 +120,12 @@ pub fn set_pop_fullscreen(window: WebviewWindow, on: bool) -> Result<(), String>
 
 /// Makes `window` keep `ratio` (width over height) while its edges are dragged.
 fn keep_shape(window: &WebviewWindow, ratio: f64) {
-    #[cfg(windows)]
     {
         let Ok(hwnd) = window.hwnd() else { return };
         let hwnd = hwnd.0 as isize;
         // Window procedures belong to the thread that made the window.
         let _ = window.run_on_main_thread(move || shape::keep(hwnd, ratio));
     }
-    #[cfg(not(windows))]
-    let _ = (window, ratio);
 }
 
 /// What an edge drag may make of a window `ratio` wide for each unit of height: the
@@ -153,7 +160,6 @@ fn shaped(edge: u32, rect: [i32; 4], ratio: f64, min_width: i32) -> [i32; 4] {
     [left, top, right, bottom]
 }
 
-#[cfg(windows)]
 mod shape {
     use std::collections::HashMap;
     use std::sync::Mutex;

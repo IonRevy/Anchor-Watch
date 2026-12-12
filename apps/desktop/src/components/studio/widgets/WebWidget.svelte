@@ -55,12 +55,16 @@
     if (!room || studioWidgets.dragging || room.closest('[inert]')) return null;
     const r = room.getBoundingClientRect();
     if (r.width < 40 || r.height < 40) return null;
-    const spots: [number, number][] = [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 3, r.top + 3], [r.right - 3, r.top + 3], [r.left + 3, r.bottom - 3], [r.right - 3, r.bottom - 3]];
+    // The room's foot is the widget box's foot, whose rounded corners cut the room's own off: those two
+    // spots are looked at far enough in to be inside the curve (0.3 of its radius clears it).
+    const curve = parseFloat(getComputedStyle(room.closest('section') ?? room).borderBottomLeftRadius) || 0;
+    const foot = 3 + Math.ceil(curve * 0.3);
+    const spots: [number, number][] = [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 3, r.top + 3], [r.right - 3, r.top + 3], [r.left + foot, r.bottom - foot], [r.right - foot, r.bottom - foot]];
     if (!spots.every(([x, y]) => clear(x, y))) return null;
     // Cut off by the panel it scrolls in: a view cannot be cut off, so it waits.
     const panel = room.closest('[data-studio-panel]')?.getBoundingClientRect();
     if (panel && (r.top < panel.top - 1 || r.bottom > panel.bottom + 1 || r.left < panel.left - 1 || r.right > panel.right + 1)) return null;
-    return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), round: Math.max(0, curve - 1) };
   }
 
   // Looked at with every picture while the widget is there: panels slide and are dragged

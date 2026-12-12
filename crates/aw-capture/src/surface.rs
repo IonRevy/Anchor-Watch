@@ -33,8 +33,8 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, HTTRANSPARENT, HWND_TOP, RegisterClassW, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetWindowPos, WINDOW_EX_STYLE, WM_NCHITTEST, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent, HTTRANSPARENT, HWND_TOP, IsWindow, RegisterClassW, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetParent, SetWindowPos, WINDOW_EX_STYLE, WM_NCHITTEST, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED,
 };
 use windows::core::{Interface, PCSTR, w};
 
@@ -100,6 +100,31 @@ pub fn place_window(window: isize, x: i32, y: i32, width: i32, height: i32, show
     unsafe {
         let _ = SetWindowPos(HWND(window as *mut _), Some(HWND_TOP), x, y, width.max(0), height.max(0), flags);
     }
+}
+
+/// Whether the window is still there: it goes with its parent, if that is closed with
+/// the window still in it.
+pub fn is_window(window: isize) -> bool {
+    unsafe { IsWindow(Some(HWND(window as *mut _))).as_bool() }
+}
+
+/// Moves the window into another parent (the app's main window, or a POP window while
+/// the stream is in one), hidden until it is placed there. On the thread that owns the
+/// windows. Nothing happens if it is there already.
+pub fn move_window(window: isize, parent: isize) {
+    unsafe {
+        let (window, parent) = (HWND(window as *mut _), HWND(parent as *mut _));
+        if !IsWindow(Some(window)).as_bool() || !IsWindow(Some(parent)).as_bool() || GetParent(window).ok() == Some(parent) {
+            return;
+        }
+        let _ = SetWindowPos(window, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW);
+        let _ = SetParent(window, Some(parent));
+    }
+}
+
+/// The window's parent, if it has one.
+pub fn parent_of(window: isize) -> Option<isize> {
+    unsafe { GetParent(HWND(window as *mut _)).ok().map(|p| p.0 as isize) }
 }
 
 /// Takes the window away. On the thread that made it.

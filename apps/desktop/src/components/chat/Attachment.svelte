@@ -116,8 +116,8 @@
     max-width: 440px;
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: var(--pad-1) 14px var(--pad-1) var(--pad-1);
+    gap: var(--step);
+    padding: var(--pad-1) var(--pad-2) var(--pad-1) var(--pad-1);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
     background: var(--c-surface);
@@ -137,21 +137,21 @@
     font-variant-numeric: tabular-nums;
   }
   .ptitle {
-    margin: 2px 4px 8px;
+    margin: var(--gap-xs) var(--gap-sm) var(--gap);
   }
   .options {
     display: flex;
     flex-direction: column;
     gap: var(--btn-gap);
-    margin-bottom: 6px;
+    margin-bottom: var(--btn-gap);
   }
   .option {
     display: grid;
     grid-template-columns: 22px 1fr auto;
     grid-template-rows: auto 4px;
     align-items: center;
-    gap: 4px 8px;
-    padding: 6px 8px;
+    gap: var(--gap-sm) var(--gap);
+    padding: var(--btn-gap) var(--gap);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-sm);
     background: none;

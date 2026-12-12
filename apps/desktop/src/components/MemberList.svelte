@@ -44,7 +44,7 @@
         action: () =>
           void askFriend(p.id)
             .then((m) => app.say(m))
-            .catch((err) => app.say(String(err))),
+            .catch((err) => app.fail(String(err))),
       });
     menu = { x: e.clientX, y: e.clientY, items };
   }
@@ -76,7 +76,7 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
-    padding: 4px;
+    padding: var(--gap-sm);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
@@ -86,17 +86,17 @@
      behind a picture reaches 4px past it on every side, hence the fours. */
   hr {
     width: auto;
-    margin: 4px;
+    margin: var(--gap-sm);
   }
   .member {
     flex: none;
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: calc(2 * var(--step));
     width: 100%;
-    padding: 4px;
+    padding: var(--gap-sm);
     border: none;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: none;
     text-align: left;
   }

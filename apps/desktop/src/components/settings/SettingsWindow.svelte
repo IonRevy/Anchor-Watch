@@ -3,12 +3,13 @@
    * Every preference in one window: profile (picture, name), voice and video (the call's
    * devices; the tracks that go out with what is shared), the sound board, stickers, the
    * Studio (services and live chat, canvas, audio, output; only while its plugin is on),
-   * LLMs, privacy, the system (theme, hot keys, network, plugins, reset), and who made the
+   * LLMs, privacy, the system (theme, audio, hot keys, network, plugins, reset), and who made the
    * app. A tab with parts lists them under it. A page has no title of its own: its tab
    * says what it is.
    */
   import { onMount } from 'svelte';
   import { invoke, isTauri } from '@tauri-apps/api/core';
+  import { getVersion } from '@tauri-apps/api/app';
   import { app } from '../../lib/app.svelte';
   import { setDisplayName } from '../../lib/backend';
   import { contextMenu } from '../../lib/menu.svelte';
@@ -20,7 +21,9 @@
   import InviteList from '../InviteList.svelte';
   import RendezvousSetting from '../RendezvousSetting.svelte';
   import Secret from '../Secret.svelte';
+  import Select from '../Select.svelte';
   import SoundBoard from '../SoundBoard.svelte';
+  import AudioPage from './AudioPage.svelte';
   import HotkeysPage from './HotkeysPage.svelte';
   import InternetSetting from './InternetSetting.svelte';
   import PluginsPage from './PluginsPage.svelte';
@@ -41,7 +44,7 @@
     { id: 'stickers', label: 'Stickers' },
     { id: 'studio', label: 'Studio', parts: [['studio-connections', 'Connections'], ['studio-canvas', 'Canvas'], ['studio-audio', 'Audio'], ['studio-output', 'Output']] },
     { id: 'llm', label: 'LLM' },
-    { id: 'system', label: 'System', parts: [['theme', 'Theme'], ['hotkeys', 'Hot keys'], ['network', 'Network'], ['plugins', 'Plugins']] },
+    { id: 'system', label: 'System', parts: [['theme', 'Theme'], ['audio', 'Audio'], ['hotkeys', 'Hot keys'], ['network', 'Network'], ['plugins', 'Plugins']] },
     { id: 'privacy', label: 'Privacy' },
     { id: 'about', label: 'About' },
   ];
@@ -63,9 +66,33 @@
     void invoke<boolean>('debug_log_kept').then((kept) => (debugLog = kept));
   }
 
+  /** Cleaning up: what the app keeps and can do without is deleted (`cleanup.rs`). */
+  let cleaning = $state(false);
+
+  function megabytes(bytes: number): string {
+    if (bytes >= 1 << 30) return `${(bytes / (1 << 30)).toFixed(1)} GB`;
+    if (bytes >= 1 << 20) return `${Math.round(bytes / (1 << 20))} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  async function cleanUp() {
+    if (cleaning || !isTauri()) return;
+    cleaning = true;
+    try {
+      const done = await invoke<{ bytes: number; left: string[] }>('clean_up');
+      const left = done.left.length ? ` In use and left: ${done.left.join(', ')}.` : '';
+      app.say((done.bytes ? `Cleaned up ${megabytes(done.bytes)}.` : 'There was nothing to clean up.') + left);
+      debugLog = await invoke<boolean>('debug_log_kept');
+    } catch (e) {
+      app.fail(e instanceof Error ? e.message : String(e));
+    } finally {
+      cleaning = false;
+    }
+  }
+
   function showDebugLog() {
     if (!isTauri()) return;
-    void invoke('show_debug_log').catch((e) => app.say(e instanceof Error ? e.message : String(e)));
+    void invoke('show_debug_log').catch((e) => app.fail(e instanceof Error ? e.message : String(e)));
   }
 
   async function toggleDebug() {
@@ -83,7 +110,7 @@
       if (on) app.say('Restarting in debug mode…');
       else debugBusy = false;
     } catch (e) {
-      app.say(e instanceof Error ? e.message : String(e));
+      app.fail(e instanceof Error ? e.message : String(e));
       debugBusy = false;
     }
   }
@@ -110,7 +137,7 @@
       await (what === 'picture' ? setAvatar(base64) : setHeader(base64));
       await app.refresh();
     } catch (err) {
-      app.say(err instanceof Error ? err.message : String(err));
+      app.fail(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -157,7 +184,7 @@
       else gptKey = '';
       app.say(key ? 'Key saved in Windows Credential Manager.' : 'Key removed.');
     } catch (e) {
-      app.say(String(e));
+      app.fail(String(e));
     }
   }
 
@@ -169,8 +196,32 @@
   function openLink(e: MouseEvent) {
     if (!isTauri()) return;
     e.preventDefault();
-    void invoke('open_link', { url: (e.currentTarget as HTMLAnchorElement).href }).catch((err) => app.say(String(err)));
+    void invoke('open_link', { url: (e.currentTarget as HTMLAnchorElement).href }).catch((err) => app.fail(String(err)));
   }
+
+  // About: the app's version, and looking for a newer one.
+  let version = $state('1.0');
+  // The build's version is written 1.0.0-beta; it is shown the short way: 1.0B, and 1.0 without the beta mark.
+  const short = (v: string) => v.replace(/^(\d+\.\d+)\.0(?=-|$)/, '$1').replace(/-beta.*$/, 'B');
+  if (isTauri()) void getVersion().then((v) => (version = short(v)), () => {});
+  // Where releases are published is not set yet: until it is, there is nothing to ask.
+  /** The newer version the check found, as it is shown; null before a check and when this is the latest. */
+  let newer = $state<string | null>(null);
+  let checking = $state(false);
+  /** Asks the project's GitHub page for its latest release. Only here, only when pressed. */
+  async function checkUpdate() {
+    if (checking) return;
+    checking = true;
+    try {
+      newer = isTauri() ? await invoke<string | null>('check_update') : null;
+      if (!newer) app.say('This is the latest version.');
+    } catch (e) {
+      app.fail(String(e));
+    } finally {
+      checking = false;
+    }
+  }
+  const openReleases = () => void invoke('open_link', { url: 'https://github.com/IonRevy/Anchor-Watch/releases' }).catch((e) => app.fail(String(e)));
 </script>
 
 <!-- Escape closes Settings, unless a menu or a window is open over it: then it closes that. -->
@@ -211,10 +262,15 @@
         <label class="lbl" for="name">Name</label>
         <input id="name" class="field" bind:value={name} maxlength="40" onblur={saveName} onkeydown={(e) => e.key === 'Enter' && saveName()} />
         <label class="lbl" for="status">Status</label>
-        <select id="status" class="field" value={app.me.status} onchange={(e) => void setPresence({ status: (e.currentTarget as HTMLSelectElement).value as 'online' | 'away' }).then(() => app.refresh())}>
-          <option value="online">Online</option>
-          <option value="away">Away</option>
-        </select>
+        <Select
+          id="status"
+          value={app.me.status}
+          options={[
+            { value: 'online', label: 'Online' },
+            { value: 'away', label: 'Away' },
+          ]}
+          onchange={(v) => void setPresence({ status: v as 'online' | 'away' }).then(() => app.refresh())}
+        />
         <div class="uid">
           <span class="lbl">UID</span>
           <Secret value={app.me.id} what="your UID" />
@@ -252,7 +308,7 @@
           </div>
           <input class="field" value={llm.gptModel} aria-label="GPT model" onchange={(e) => void setLlmModel('gpt', (e.currentTarget as HTMLInputElement).value)} />
         {/if}
-        <p class="muted bottom">Use <span class="llm-cmd">/claude</span> or <span class="llm-cmd">/gpt</span> in chat to talk to your bot of choice.</p>
+        <p class="muted bottom">Use <span class="llm-cmd">/claude</span> or <span class="llm-cmd">/gpt</span> in chat to ask. Only that message is sent; reply to an answer to carry on, and that thread is sent.</p>
       {:else if current.startsWith('studio-')}
         {#key current}<StudioPage section={current.slice(7) as 'connections' | 'canvas' | 'audio' | 'output'} />{/key}
       {:else if current === 'sounds'}
@@ -278,17 +334,34 @@
           {#if debugLog}
             <button class="debug" aria-label="Show the debug log in its folder" onclick={showDebugLog}><Icon name="folder" size={28} /></button>
           {/if}
+          <button class="debug" disabled={cleaning} aria-label="Clean up: delete cached files and logs" onclick={cleanUp}><Icon name="brush-cleaning" size={28} /></button>
         </div>
       {:else if current === 'theme'}
         <ThemePage />
+      {:else if current === 'audio'}
+        <AudioPage />
       {:else if current === 'hotkeys'}
         <HotkeysPage />
       {:else if current === 'plugins'}
         <PluginsPage />
       {:else if current === 'about'}
+        <!-- The logo, the name and what it is, then who designed it and whose icons it wears: all of it in the middle of the page. -->
         <div class="aboutbox">
+          <span class="aboutlogo"><Icon name="anchor-watch-logo" size={96} /></span>
+          <h1 class="aboutname">Anchor Watch</h1>
+          <p class="about muted">Privacy first social app.</p>
+          <p class="aboutblank" aria-hidden="true"></p>
           <p class="about">Designed by Christopher Ionescu</p>
           <p class="about">Icons by <a href="https://lucide.dev/" target="_blank" rel="noreferrer" onclick={openLink}>Lucide</a></p>
+        </div>
+        <!-- At the bottom: which version this is, and the words that look for a newer one. -->
+        <div class="aboutfoot">
+          <p class="about muted">App version {version}</p>
+          {#if newer}
+            <p class="about"><button class="words" onclick={openReleases}>Version {newer} is available</button></p>
+          {:else}
+            <p class="about"><button class="words" onclick={checkUpdate}>{checking ? 'Checking…' : 'Check for update'}</button></p>
+          {/if}
         </div>
       {/if}
     </section>
@@ -303,11 +376,12 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #000a;
+    background: var(--scrim);
   }
   .window {
     width: min(920px, 94vw);
-    height: min(680px, 90vh);
+    /* As tall as the window allows; no wider than it needs. */
+    height: 90vh;
     display: flex;
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
@@ -319,17 +393,17 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-xs);
     overflow-y: auto;
     padding: var(--pad-2);
     background: var(--c-surface);
   }
   .title {
     font-size: var(--fs-lg);
-    margin: 4px 8px 12px;
+    margin: var(--gap-sm) var(--gap) var(--step);
   }
   nav button {
-    padding: 8px 12px;
+    padding: var(--pad-1) var(--pad-1);
     border: none;
     border-radius: var(--r-sm);
     background: none;
@@ -349,7 +423,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-xs);
     /* Up a little, so the first part is as near its tab as the parts are to each other. */
     margin: -2px 0 0 13px;
     padding-left: 7px;
@@ -366,7 +440,7 @@
     background: var(--c-hl-med);
   }
   nav button.part {
-    padding: 6px 12px 6px 8px;
+    padding: var(--btn-gap) var(--step) var(--btn-gap) var(--gap);
     font-size: var(--fs-sm);
   }
   .body {
@@ -374,24 +448,24 @@
     flex: 1;
     min-width: 0;
     overflow-y: auto;
-    padding: 22px 30px 30px;
+    padding: calc(2 * var(--step)) calc(3 * var(--step)) calc(3 * var(--step));
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--step);
   }
   .body :global(h2) {
-    margin: 10px 0 2px;
+    margin: var(--step) 0 var(--gap-xs);
     font-size: var(--fs-lg);
     font-weight: 400;
   }
   .body :global(.lbl) {
     color: var(--c-subtle);
-    margin-top: 4px;
+    margin-top: var(--gap-sm);
   }
   .body :global(h3) {
-    margin: 4px 0 0;
+    margin: var(--gap-sm) 0 0;
     font-size: var(--fs-sm);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
   }
   /* The profile's header: a band across the top of the page, behind the picture. It
      shows the header others see behind this person's card, and is clicked to change it. */
@@ -400,7 +474,8 @@
     flex: none;
     display: block;
     height: 120px;
-    margin: -22px -30px 0;
+    /* Out to the page's edges: back over the page's own padding. */
+    margin: calc(-2 * var(--step)) calc(-3 * var(--step)) 0;
     overflow: hidden;
     background: linear-gradient(120deg, var(--c-iris), var(--c-foam));
     cursor: pointer;
@@ -416,7 +491,7 @@
     position: relative;
     display: flex;
     align-items: flex-end;
-    gap: 16px;
+    gap: calc(2 * var(--step));
     /* The picture sits half on the header. The row itself lets clicks through to the
        header under it; the picture takes its own. */
     margin-top: -65px;
@@ -440,7 +515,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    background: #000a;
+    background: var(--scrim);
     color: var(--c-text);
     opacity: 0;
     transition: opacity 0.12s;
@@ -456,7 +531,7 @@
   }
   .pname {
     min-width: 0;
-    padding-bottom: 8px;
+    padding-bottom: var(--gap);
     font-size: var(--fs-lg);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -466,8 +541,8 @@
   .uid {
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin-top: 4px;
+    gap: var(--step);
+    margin-top: var(--gap-sm);
   }
   .uid .lbl {
     margin: 0;
@@ -481,19 +556,19 @@
   .body :global(.toggle) {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--step);
   }
   .body :global(.switches) {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-top: 6px;
+    gap: var(--gap);
+    margin-top: var(--btn-gap);
   }
   .body :global(.rowbtns),
   .llmrow {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .body :global(.grow) {
     flex: 1;
@@ -512,13 +587,28 @@
     text-align: center;
   }
   .about {
-    margin: 0 0 6px;
+    margin: 0 0 var(--btn-gap);
+  }
+  .aboutlogo {
+    display: flex;
+    margin-bottom: var(--step);
+    color: var(--c-iris);
+  }
+  .aboutname {
+    margin: 0 0 var(--btn-gap);
+    font-size: var(--fs-group);
+    font-weight: 400;
+  }
+  /* The empty line between what the app is and who made it. */
+  .aboutblank {
+    height: 1lh;
+    margin: 0;
   }
   /* Privacy: what it says on top, the two ways to start over in the middle of the room
      under it. */
   .about.top {
     text-align: center;
-    margin: 4px 0 12px;
+    margin: var(--gap-sm) 0 var(--step);
   }
   .resets {
     flex: 1;
@@ -534,13 +624,13 @@
     align-self: center;
     flex: none;
     display: flex;
-    gap: 10px;
-    margin-top: 12px;
+    gap: var(--step);
+    margin-top: var(--step);
   }
   .debug {
     display: grid;
     place-items: center;
-    padding: 6px;
+    padding: var(--btn-gap);
     border: none;
     background: none;
     color: var(--c-subtle);
@@ -552,8 +642,25 @@
   .debug.on {
     color: var(--c-love);
   }
-  .about a {
+  .about a,
+  .words {
     color: var(--c-foam);
+  }
+  .aboutfoot {
+    flex: none;
+    text-align: center;
+  }
+  /* Words that are pressed: no box of a button round them. */
+  .words {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    cursor: pointer;
+  }
+  .words:hover,
+  .words:focus-visible {
+    text-decoration: underline;
   }
   .body :global(.ok) {
     color: var(--c-foam);

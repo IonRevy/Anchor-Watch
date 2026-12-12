@@ -14,17 +14,22 @@
 //!
 //! Only a plugin that is installed and on is offered, and only to someone this user
 //! knows (a friend, or a member of a group they are both in). The one asking checks the
-//! file against the hash it was offered (which catches a damaged transfer, not a
-//! dishonest sender: both come from the same person), installs it as a file picked on
-//! the Plugins page is installed, turns it on and runs its check. A plugin that cannot
+//! file against the hash it was offered (which catches a damaged transfer), installs it
+//! as a file picked on the Plugins page is installed, turns it on and runs its check.
+//! Installing is where a dishonest sender is caught: the plugin must be signed by its
+//! author, with the key its id is known by here if it is known (`plugins.rs`), so a
+//! friend can pass a plugin on and cannot change it. A plugin that cannot
 //! work here stays installed and off, and the user is told why.
+//!
+//! One that runs programs of its own (`native_code`), or is signed by a key other than
+//! Anchor Watch's, is not turned on by the fetch: what arrived is read first, and the
+//! user is asked again, knowing it now (and shown who signed it), before any of it runs. A plugin in developer mode is never offered.
 
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
-use aw_proto::node::{base64_decode, base64_encode};
 use aw_social::crypto;
-use aw_social::identity::hex;
+use aw_social::identity::{bytes_of, hex, with_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
@@ -68,7 +73,7 @@ pub fn answer(social: &Social, peer: &str, kind: &str, payload: &Value) -> Resul
     }
     let offset = payload["offset"].as_u64().unwrap_or(0).min(bytes.len() as u64) as usize;
     let end = (offset + PIECE as usize).min(bytes.len());
-    Ok(json!({ "data": base64_encode(&bytes[offset..end]) }))
+    Ok(with_bytes(json!({}), &bytes[offset..end]))
 }
 
 fn ask_offer(social: &Social, from: &str, id: &str) -> Result<Offer> {
@@ -90,9 +95,11 @@ pub async fn plugin_offer(app: AppHandle, from: String, id: String) -> Result<Of
 
 /// Fetches plugin `id` from `from`, installs it, turns it on and runs its check, telling
 /// the page how far the file is (`plugin-progress`). An error says which step failed; a
-/// plugin that was installed but cannot work here stays installed and off.
+/// plugin that was installed but cannot work here stays installed and off. True: it is
+/// on. False: it runs programs of its own, so it is installed and left off for the user
+/// to turn on themselves.
 #[tauri::command]
-pub async fn get_plugin(app: AppHandle, from: String, id: String) -> Result<crate::plugins::PluginList, String> {
+pub async fn get_plugin(app: AppHandle, from: String, id: String) -> Result<bool, String> {
     let social = app.state::<Arc<Social>>().inner().clone();
     let progress = app.clone();
     let wanted = id.clone();
@@ -101,7 +108,7 @@ pub async fn get_plugin(app: AppHandle, from: String, id: String) -> Result<crat
         let mut bytes = Vec::with_capacity(offer.size as usize);
         while (bytes.len() as u64) < offer.size {
             let reply = social.ask(&from, &json!({ "t": "plugin-piece", "id": wanted, "offset": bytes.len() }))?;
-            let piece = reply["data"].as_str().and_then(base64_decode).filter(|p| !p.is_empty()).ok_or_else(|| anyhow!("They stopped sending the plugin."))?;
+            let piece = bytes_of(&reply).filter(|p| !p.is_empty()).ok_or_else(|| anyhow!("They stopped sending the plugin."))?;
             if piece.len() as u64 > PIECE || bytes.len() as u64 + piece.len() as u64 > offer.size {
                 bail!("The plugin arrived damaged.");
             }
@@ -122,6 +129,12 @@ pub async fn get_plugin(app: AppHandle, from: String, id: String) -> Result<crat
     if installed != id {
         return Err(format!("What arrived is another plugin ({installed}). It was installed and left off."));
     }
+    // Left off for the user to decide, knowing what arrived: a plugin that runs programs
+    // of its own, and one signed by a key that is not Anchor Watch's (the app cannot say
+    // whose it is; the user is shown the key).
+    if crate::plugins::runs_programs(&id) || !crate::plugins::own(&id) {
+        return Ok(false);
+    }
     crate::plugins::activate(app.state::<Settings>(), &id).await.map_err(|why| format!("The plugin was installed but could not be turned on: {why}"))?;
-    Ok(crate::plugins::plugins_list())
+    Ok(true)
 }

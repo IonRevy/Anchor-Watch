@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# SHA-256 and signatures (Windows' own, through aw-social's crypto).
+aw-social = { path = "../aw-social" }
 miniz_oxide = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

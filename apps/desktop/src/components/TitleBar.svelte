@@ -31,7 +31,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 12px 0 12px;
+    padding: 0 var(--step) 0 var(--step);
     background: var(--c-surface);
     flex: none;
   }
@@ -48,12 +48,12 @@
     transform: translateX(-50%);
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--btn-gap);
     pointer-events: none;
   }
   .bubbles {
     display: flex;
-    gap: 9px;
+    gap: var(--step);
   }
   .bubble {
     width: 14px;

@@ -63,7 +63,7 @@ pub fn check_playable(sps: &Sps) -> Result<()> {
     if sps.bit_depth > 8 {
         bail!(
             "this video uses {}-bit color, which Windows' H.264 decoder cannot play. \
-             Set the camera or OBS to 8-bit color (NV12).",
+             Set the camera or the sending program to 8-bit color (NV12).",
             sps.bit_depth
         );
     }
@@ -75,7 +75,7 @@ pub fn check_playable(sps: &Sps) -> Result<()> {
         };
         bail!(
             "this video uses {format} color, which Windows' H.264 decoder cannot play. \
-             Set the camera or OBS to 4:2:0 color (NV12)."
+             Set the camera or the sending program to 4:2:0 color (NV12)."
         );
     }
     Ok(())

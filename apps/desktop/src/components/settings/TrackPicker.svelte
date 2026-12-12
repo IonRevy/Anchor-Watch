@@ -54,11 +54,11 @@
   .tracks {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: var(--btn-gap);
   }
   .track {
     min-height: 34px;
-    padding: 0 12px;
+    padding: 0 var(--pad-1);
     border: var(--border-w) dashed var(--border);
     border-radius: var(--r-sm);
     background: none;
@@ -68,11 +68,11 @@
   .small .track {
     min-width: 30px;
     min-height: 30px;
-    padding: 0 4px;
+    padding: 0 var(--gap-sm);
   }
   .small {
     flex-wrap: nowrap;
-    gap: 4px;
+    gap: var(--gap-sm);
   }
   .track:hover {
     background: var(--c-overlay);

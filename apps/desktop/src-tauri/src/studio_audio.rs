@@ -299,7 +299,7 @@ fn tidy_apps(apps: Vec<String>) -> Vec<String> {
     let mut apps: Vec<String> = apps
         .into_iter()
         .map(|a| a.trim().to_ascii_lowercase())
-        .filter(|a| !a.is_empty() && a.len() <= 260 && a != tracks::OWN_EXE)
+        .filter(|a| !a.is_empty() && a.len() <= 260 && !a.eq_ignore_ascii_case(tracks::OWN_EXE))
         .collect();
     apps.sort();
     apps.dedup();
@@ -704,16 +704,16 @@ mod tests {
             muted: false,
             hidden: false,
             tracks: first_track(),
-            effects: vec![effect(1, true, false, &["Spotify.exe"]), effect(2, false, true, &["chrome.exe"]), effect(3, true, false, &["Discord.exe"])],
+            effects: vec![effect(1, true, false, &["Spotify.exe"]), effect(2, false, true, &["chrome.exe"]), effect(3, true, false, &["Talk.exe"])],
             mono: false,
         };
         // The one switched off counts for nothing.
-        assert_eq!(source.left_out(), Some((false, vec!["Spotify.exe".to_string(), "Discord.exe".to_string()])));
+        assert_eq!(source.left_out(), Some((false, vec!["Spotify.exe".to_string(), "Talk.exe".to_string()])));
         let json = serde_json::to_value(&source.effects[1]).unwrap();
         assert_eq!((json["kind"].as_str(), json["sources"].as_bool()), (Some("leaveOut"), Some(true)));
         assert_eq!(serde_json::from_value::<EffectItem>(json).unwrap(), source.effects[1]);
         assert_eq!(
-            tidy_apps(vec!["Spotify.exe".into(), " spotify.EXE ".into(), "Anchor-Watch.exe".into(), "".into(), "chrome.exe".into()]),
+            tidy_apps(vec!["Spotify.exe".into(), " spotify.EXE ".into(), "ANCHOR WATCH.exe".into(), "".into(), "chrome.exe".into()]),
             ["chrome.exe", "spotify.exe"]
         );
     }

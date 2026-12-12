@@ -1,5 +1,5 @@
-//! The SRT listener devices and OBS call: `srt://<this PC>:9000` with the source's key as
-//! the stream ID (OBS: `?streamid=<key>`), encrypted when the source has a passphrase.
+//! The SRT listener devices and senders call: `srt://<this PC>:9000` with the source's key as
+//! the stream ID (`?streamid=<key>`), encrypted when the source has a passphrase.
 //!
 //! One UDP port takes every caller. Each connection is made as libsrt's listener makes
 //! it (induction with a cookie, then the conclusion with the stream ID, latency and key

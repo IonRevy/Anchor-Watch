@@ -110,7 +110,7 @@
   }
   .bar {
     flex: 0 0 var(--bar);
-    border-radius: 3px;
+    border-radius: var(--r-pill);
   }
   /* Fitted bars share out any spare width, so they reach both ends exactly. */
   .fit .bar {

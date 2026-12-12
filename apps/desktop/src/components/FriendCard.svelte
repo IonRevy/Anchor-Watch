@@ -80,7 +80,7 @@
       else if (kind === 'block') await blockPerson(id);
       else if (group) await kickFromGroup(group, id);
     } catch (e) {
-      return app.say(String(e));
+      return app.fail(String(e));
     }
     app.card = null;
     if (app.popup?.kind === 'member') app.popup = null;
@@ -120,7 +120,7 @@
         <button class="btn wide" onclick={call}>Call</button>
         <button class="btn wide" onclick={() => ((naming = !naming), (nick = p.nickname ?? ''))}>Change Nickname</button>
       {:else}
-        <button class="btn wide" onclick={() => void askFriend(id).then((m) => app.say(m)).catch((e) => app.say(String(e)))}>Add Friend</button>
+        <button class="btn wide" onclick={() => void askFriend(id).then((m) => app.fail(m)).catch((e) => app.fail(String(e)))}>Add Friend</button>
       {/if}
       <button class="btn wide" onclick={() => ((flipped = true), (confirm = null))}>More Options</button>
     </div>
@@ -160,7 +160,7 @@
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
-    box-shadow: 0 20px 50px #000a;
+    box-shadow: var(--shadow);
     backface-visibility: hidden;
     transition: transform 0.45s;
   }
@@ -203,13 +203,13 @@
     transform: rotateY(0deg);
   }
   .name {
-    margin-top: 10px;
+    margin-top: var(--step);
     font-size: var(--fs-lg);
   }
   .key {
     color: var(--c-subtle);
     text-align: center;
-    margin-bottom: 8px;
+    margin-bottom: var(--gap);
     user-select: text;
   }
   .wide {

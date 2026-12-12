@@ -185,7 +185,7 @@
     bottom: 16px;
     z-index: 41;
     display: flex;
-    gap: 16px;
+    gap: calc(2 * var(--step));
     align-items: flex-start;
     pointer-events: none;
   }
@@ -202,13 +202,13 @@
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-lg);
     background: var(--c-base);
-    box-shadow: 0 20px 50px #000a;
+    box-shadow: var(--shadow);
   }
   /* The picture is a step from the menu's edge, the buttons two. */
   .me {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: calc(2 * var(--step));
     padding-right: var(--step);
   }
   .who {
@@ -287,7 +287,7 @@
     gap: 1px;
     overflow-y: auto;
     min-height: 0;
-    padding: 4px;
+    padding: var(--gap-sm);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
   }
@@ -297,10 +297,10 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 16px;
-    padding: 4px;
+    gap: calc(2 * var(--step));
+    padding: var(--gap-sm);
     border: none;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: none;
     text-align: left;
   }
@@ -318,7 +318,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--btn-gap);
-    margin: 4px 4px 0;
+    margin: var(--gap-sm) var(--gap-sm) 0;
     padding-bottom: var(--step);
   }
   .add form {
@@ -342,11 +342,11 @@
   .code {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
   }
   .digits {
     flex: 1;
-    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: var(--fs-lg);
     letter-spacing: 0.06em;
     text-align: center;
@@ -361,7 +361,7 @@
     display: flex;
     align-items: center;
     gap: var(--btn-gap);
-    padding: 4px;
+    padding: var(--gap-sm);
   }
   .rname {
     flex: 1;

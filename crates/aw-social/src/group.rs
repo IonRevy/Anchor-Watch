@@ -30,6 +30,15 @@
 //! removal names a new one (the remover makes it; after someone leaves, a remaining
 //! member does), and members hand the key itself to each other in sealed messages,
 //! only ever to someone the log says is in. Someone taken out never gets the new key.
+//!
+//! **The key is not used for anything yet.** It is a secret kept for the group's later
+//! use: nothing is encrypted or checked with it, and who is in the group is decided by
+//! the log alone (a removal or a leave there is what keeps someone out). It is made,
+//! replaced, handed on and stored so that it is there when a use is built, such as
+//! encrypting the chat history members pass on to each other. Its fingerprint is part of
+//! the signed events (`Create`, `Remove`, `Rekey`), so it cannot be taken out of the
+//! format without every existing group having to be made again (decided 2026-12-11:
+//! it stays).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
@@ -236,7 +245,8 @@ impl Event {
     }
 }
 
-/// A group's key: 32 random bytes, named by their hash.
+/// A group's key: 32 random bytes, named by their hash. Not used for anything yet (see
+/// "Keys" at the top of this file): a secret held for the group's later use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupKey {
@@ -670,6 +680,11 @@ impl Group {
     /// Whether `id` was taken out by another member (rather than leaving).
     pub fn was_kicked(&self, id: &str) -> bool {
         self.members.get(id).is_some_and(|m| m.left && m.by != m.id)
+    }
+
+    /// Whether `id` was a member and left by themself.
+    pub fn has_left(&self, id: &str) -> bool {
+        self.members.get(id).is_some_and(|m| m.left && m.by == m.id)
     }
 
     pub fn live_members(&self) -> impl Iterator<Item = &Member> {

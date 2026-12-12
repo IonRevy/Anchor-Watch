@@ -145,13 +145,13 @@
   .board {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--step);
   }
   /* The board's volume: an icon and the slider, as wide as the grid. */
   .volume {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
     color: var(--c-subtle);
   }
   .volume :global(.level) {
@@ -181,8 +181,8 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    padding: 4px 3px;
+    gap: var(--gap-xs);
+    padding: var(--gap-sm) var(--gap-sm);
     border: var(--border-w) solid var(--border);
     border-radius: var(--r-md);
     background: var(--c-surface);
@@ -222,7 +222,7 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 1.3;
   }
   .add {

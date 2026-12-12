@@ -74,6 +74,8 @@ export function gameView(host: string, share: GameShareState, pings: Record<stri
   let status: string;
   if (mine) {
     if (share.held) status = 'Input is paused while this is open.';
+    else if (share.minimized) status = `Input is paused while ${share.name} is minimized.`;
+    else if (share.elevated) status = `${share.name} runs as administrator: keyboard and mouse input cannot reach it. Start it without administrator rights, or run Anchor Watch as administrator.`;
     else if (share.paused) status = `${share.name} is not in front on this PC: input waits until it is.`;
     else if (share.kind === 'controls') status = `Controls only, ${asked.toLowerCase()}: what people press goes to whatever is in front on this PC.`;
     else if (share.kind === 'desktop') status = `${asked}. The people you switch on control this PC.`;
@@ -82,6 +84,8 @@ export function gameView(host: string, share: GameShareState, pings: Record<stri
     const me = app.me?.id ?? '';
     if (!share.on[me]?.length) status = 'Your input is off. The host switches it on.';
     else if (share.held) status = 'The host has paused input.';
+    else if (share.minimized) status = `Input is paused while ${share.name} is minimized.`;
+    else if (share.elevated) status = `${share.name} runs as administrator on the host’s PC: keyboard and mouse input cannot reach it.`;
     else if (share.paused) status = 'The game is not in front on the host’s PC: input waits until it is.';
     else status = `Your input is on: the host asked for ${asked === 'Keyboard and mouse' ? 'the keyboard and mouse' : `a${asked.startsWith('X') ? 'n' : ''} ${asked}`}. Whatever you hold is made into that.`;
   }

@@ -24,7 +24,7 @@
 //! [`MOST_EVENTS`]), then each: its kind (u8: 1 key down, 2 key up, 3 button down, 4 button
 //! up) and its code (u16: a key's scan code, with `0xE0` in the high byte for an extended
 //! key; a button's number as the page counts them). Last, sixteen bytes of the person's
-//! controller: its kind (u8: 0 none, 1 Xbox, 2 PlayStation, 3 another), a byte of nothing,
+//! controller: whether they hold one (u8: 0 or 1), a byte of nothing,
 //! its buttons (u32, bit by bit as `aw_plugin::controller::Report` says), its two triggers
 //! (u8 each) and its sticks (i16 each: left x and y, right x and y). Then ten bytes of where
 //! they point: whether they do (u8), a byte of nothing, how far across and down the picture
@@ -32,9 +32,9 @@
 //! picture is (u32).
 //!
 //! Controllers: with an Xbox or a PlayStation controller asked for, each person switched
-//! on who holds a controller is one on this PC (up to four), made by a plugin's program
+//! on is one on this PC (up to four), made by a plugin's program
 //! (role `game.controller`, `plugins::start_controllers`): the app knows no driver. It is
-//! the kind the host chose, or with pass-through the kind the person holds; or everyone is
+//! the kind the host chose, whatever the person holds; or everyone is
 //! one controller together, for a game that takes only one. Their keyboard and mouse are
 //! then not passed on.
 //!
@@ -64,11 +64,50 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsIconic, IsWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
 };
 
 use crate::studio::SourceRef;
+
+/// Whether a process runs with an administrator's rights: None if Windows would not say.
+fn elevated(process: windows::Win32::Foundation::HANDLE) -> Option<bool> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::System::Threading::OpenProcessToken;
+    unsafe {
+        let mut token = Default::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let mut is = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let read = GetTokenInformation(token, TokenElevation, Some(&mut is as *mut TOKEN_ELEVATION as *mut _), size_of::<TOKEN_ELEVATION>() as u32, &mut len);
+        let _ = CloseHandle(token);
+        read.ok().map(|_| is.TokenIsElevated != 0)
+    }
+}
+
+/// Whether the program that owns `window` has more rights than this one: it runs as
+/// administrator and Anchor Watch does not. A program that will not even say (Windows
+/// refuses the question to a program with fewer rights) counts as one that does.
+fn above_us(window: isize) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        if elevated(GetCurrentProcess()) != Some(false) {
+            return false;
+        }
+        let mut pid = 0u32;
+        if GetWindowThreadProcessId(HWND(window as _), Some(&mut pid)) == 0 || pid == 0 {
+            return false;
+        }
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return true;
+        };
+        let theirs = elevated(process);
+        let _ = CloseHandle(process);
+        theirs != Some(false)
+    }
+}
 
 /// The presses one packet carries, at most.
 pub const MOST_EVENTS: usize = 16;
@@ -152,16 +191,9 @@ struct Packet {
     /// Oldest first; the last is press number `newest`.
     events: Vec<(bool, Held)>,
     /// The person's controller as it is now, if they hold one.
-    pad: Option<PadInput>,
+    pad: Option<Report>,
     /// Where they point now: the channel whose picture it is, and how far across and down it.
     point: Option<(u32, u16, u16)>,
-}
-
-/// A person's controller: what kind it is (1 Xbox, 2 PlayStation, 3 another) and how it stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PadInput {
-    kind: u8,
-    report: Report,
 }
 
 fn parse(bytes: &[u8]) -> Option<Packet> {
@@ -184,17 +216,14 @@ fn parse(bytes: &[u8]) -> Option<Packet> {
     };
     let pad = match bytes[at] {
         0 => None,
-        kind @ 1..=3 => Some(PadInput {
-            kind,
-            report: Report {
-                buttons: u32_at(at + 2)? & 0x3_FFFF,
-                lt: bytes[at + 6],
-                rt: bytes[at + 7],
-                lx: i16_at(at + 8),
-                ly: i16_at(at + 10),
-                rx: i16_at(at + 12),
-                ry: i16_at(at + 14),
-            },
+        1 => Some(Report {
+            buttons: u32_at(at + 2)? & 0x3_FFFF,
+            lt: bytes[at + 6],
+            rt: bytes[at + 7],
+            lx: i16_at(at + 8),
+            ly: i16_at(at + 10),
+            rx: i16_at(at + 12),
+            ry: i16_at(at + 14),
         }),
         _ => return None,
     };
@@ -211,11 +240,18 @@ fn parse(bytes: &[u8]) -> Option<Packet> {
     Some(Packet { run: u32_at(1)?, number: u32_at(5)?, x: i32_at(9)?, y: i32_at(13)?, wheel: i32_at(17)?, side: i32_at(21)?, newest: u32_at(25)?, events, pad, point })
 }
 
-/// A scan code that is a key's: a plain or an extended one.
+/// The extended keys the page sends (`SCAN` in `gameInput.ts`): the keypad's Enter and
+/// divide, the right Control and Alt, Print Screen, the arrows and the six keys above
+/// them, the menu key and the two Windows keys.
+const EXTENDED_KEYS: [u8; 18] = [0x1C, 0x1D, 0x35, 0x37, 0x38, 0x47, 0x48, 0x49, 0x4B, 0x4D, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x5B, 0x5C, 0x5D];
+
+/// A scan code that is a key's: one of those the page sends, and nothing else. A changed
+/// app cannot send the others (the extended power and sleep keys are among them).
 fn key(code: u16) -> Option<u16> {
-    let (high, low) = (code >> 8, code & 0xFF);
-    let plain = high == 0 && (1..=0x7F).contains(&low);
-    let extended = high == 0xE0 && (1..=0x7F).contains(&low);
+    let (high, low) = (code >> 8, (code & 0xFF) as u8);
+    // Escape to F10, the keypad, the key beside the left Shift, F11 and F12.
+    let plain = high == 0 && matches!(low, 0x01..=0x44 | 0x47..=0x53 | 0x56..=0x58);
+    let extended = high == 0xE0 && EXTENDED_KEYS.contains(&low);
     (plain || extended).then_some(code)
 }
 
@@ -237,7 +273,7 @@ struct Person {
     held: HashSet<Held>,
     heard: Option<Instant>,
     /// Their controller as it is now; None while they hold none, or went quiet.
-    pad: Option<PadInput>,
+    pad: Option<Report>,
     /// Where they last pointed.
     point: Option<(u32, u16, u16)>,
 }
@@ -255,7 +291,15 @@ struct Inputs {
 impl Inputs {
     /// A packet from `who`: what to hand to Windows for it, in order. A packet older than
     /// the last heard from them gives nothing.
+    #[cfg(test)]
     fn take(&mut self, who: &str, p: &Packet, now: Instant) -> Vec<Act> {
+        self.take_as(who, p, now, Allow { keys: true, mouse: true, pad: true })
+    }
+
+    /// What `who` sent, as things to hand to Windows. Of keys and buttons only those of an
+    /// input that is on for them count as held: someone with the mouse alone cannot hold a
+    /// key down, which would swallow the same key pressed by someone else.
+    fn take_as(&mut self, who: &str, p: &Packet, now: Instant, allow: Allow) -> Vec<Act> {
         let mut acts = Vec::new();
         if self.people.get(who).is_some_and(|person| person.run != p.run) {
             // They began again: whatever they held before is let go, and they count from nothing.
@@ -299,7 +343,7 @@ impl Inputs {
         person.newest = p.newest;
         let fresh = (unseen.max(0) as usize).min(p.events.len());
         for &(down, held) in &p.events[p.events.len() - fresh..] {
-            if windows_key(held) && !self.desktop {
+            if (windows_key(held) && !self.desktop) || !allow.takes(&Act::Down(held)) {
                 continue;
             }
             if down {
@@ -576,6 +620,18 @@ impl Game {
             .collect()
     }
 
+    /// The app shared is minimized: its window is there and not on any screen.
+    fn minimized(&self) -> bool {
+        self.app.is_some() && self.window.is_some_and(|w| unsafe { IsWindow(Some(HWND(w as _))).as_bool() && IsIconic(HWND(w as _)).as_bool() })
+    }
+
+    /// The app shared runs as administrator and Anchor Watch does not: Windows then lets
+    /// none of the keys and mouse moves made here reach it (a program cannot send input to
+    /// one with more rights than its own). Controllers are not held back that way.
+    fn out_of_reach(&self) -> bool {
+        self.app.is_some() && self.window.is_some_and(|w| above_us(w))
+    }
+
     /// Input is handed on now: the game is in front and the host's overlay is not open.
     fn live(&self) -> bool {
         self.front && !self.held
@@ -593,7 +649,7 @@ impl Game {
         let mut unplaced: Vec<&String> = self.allowed.keys().filter(|id| on(id) && !self.order.contains(id)).collect();
         unplaced.sort();
         players.extend(unplaced);
-        let stands = |id: &String| if live { self.inputs.people.get(id).and_then(|p| p.pad).map(|pad| pad.report).unwrap_or_default() } else { Report::default() };
+        let stands = |id: &String| if live { self.inputs.people.get(id).and_then(|p| p.pad).unwrap_or_default() } else { Report::default() };
         if players.is_empty() {
             return Vec::new();
         }
@@ -945,6 +1001,10 @@ pub struct GameStatus {
     controller: Option<Controller>,
     /// Input waits: the app shared is not in front.
     paused: bool,
+    /// It is not in front because it is minimized.
+    minimized: bool,
+    /// It runs as administrator and the app does not: keys and the mouse cannot reach it.
+    elevated: bool,
     /// How many presses and moves were handed to Windows since the app started.
     injected: u64,
     /// The controllers there are now, by kind.
@@ -960,6 +1020,8 @@ pub fn game_status() -> GameStatus {
         active: game.is_some(),
         controller: game.as_ref().map(|g| g.controller),
         paused: game.as_ref().is_some_and(|g| g.app.is_some() && !g.front),
+        minimized: game.as_ref().is_some_and(Game::minimized),
+        elevated: game.as_ref().is_some_and(Game::out_of_reach),
         injected: INJECTED.load(Ordering::Relaxed),
         pads: game.as_ref().and_then(|g| g.pads.as_ref()).map(Pads::kinds).unwrap_or_default(),
         problem: game.as_ref().and_then(|g| g.pads.as_ref().and_then(|p| p.problem.clone()).or_else(|| g.lost.clone())),
@@ -1013,7 +1075,7 @@ fn take_input(peer: &str, bytes: &[u8]) {
     let now = Instant::now();
     let (front, window) = g.in_front();
     g.front = front;
-    let mut acts = g.inputs.take(peer, &packet, now);
+    let mut acts = g.inputs.take_as(peer, &packet, now, allow);
     if g.controller != Controller::Keyboard {
         // Controllers were asked for: the keyboard and mouse are not passed on.
         g.inputs.release_all();
@@ -1100,11 +1162,11 @@ mod tests {
         assert!(!found.is_empty() && found.iter().all(|(name, r)| name.starts_with(r"\\.\") && r.right > r.left && r.bottom > r.top), "{found:?}");
     }
 
-    /// A packet with a controller in it: its kind, buttons and left stick.
-    fn with_pad(run: u32, number: u32, kind: u8, buttons: u32, lx: i16) -> Packet {
+    /// A packet with a controller in it: its buttons and left stick.
+    fn with_pad(run: u32, number: u32, buttons: u32, lx: i16) -> Packet {
         let mut b = bytes(run, number, (0, 0), (0, 0), 0, &[]);
         let at = b.len() - 26;
-        b[at] = kind;
+        b[at] = 1;
         b[at + 2..at + 6].copy_from_slice(&buttons.to_le_bytes());
         b[at + 7] = 9;
         b[at + 8..at + 10].copy_from_slice(&lx.to_le_bytes());
@@ -1136,10 +1198,10 @@ mod tests {
     fn each_person_switched_on_is_a_controller_of_the_kind_asked_for_in_the_hosts_order() {
         let now = Instant::now();
         let mut g = game(Controller::Xbox);
-        g.inputs.take("a", &with_pad(1, 1, 2, 0b1, 100), now);
-        g.inputs.take("b", &with_pad(1, 1, 1, 0b10, -200), now);
+        g.inputs.take("a", &with_pad(1, 1, 0b1, 100), now);
+        g.inputs.take("b", &with_pad(1, 1, 0b10, -200), now);
         // Someone switched on has a controller before they send anything; someone not switched on has none.
-        g.inputs.take("z", &with_pad(1, 1, 1, 0b1, 0), now);
+        g.inputs.take("z", &with_pad(1, 1, 0b1, 0), now);
         let wanted = g.wanted_pads(true);
         assert_eq!(wanted.len(), 3);
         // Whatever each holds, the controller is the kind asked for.
@@ -1257,12 +1319,12 @@ mod tests {
         assert_eq!(p.point, None);
         assert_eq!(pointing(1, 1, 4, 9, 65535, 0, &[]).point, Some((4, 9, 65535)));
         assert_eq!(p.pad, None);
-        // A controller: its kind, its buttons (only those there are), its trigger and stick.
-        let pad = with_pad(1, 1, 2, 0xFFFF_FFFF, -300).pad.unwrap();
-        assert_eq!((pad.kind, pad.report.buttons, pad.report.rt, pad.report.lx), (2, 0x3_FFFF, 9, -300));
+        // A controller: its buttons (only those there are), its trigger and stick.
+        let pad = with_pad(1, 1, 0xFFFF_FFFF, -300).pad.unwrap();
+        assert_eq!((pad.buttons, pad.rt, pad.lx), (0x3_FFFF, 9, -300));
         let mut odd = whole.clone();
         let at = odd.len() - 26;
-        odd[at] = 4;
+        odd[at] = 2;
         assert_eq!(parse(&odd), None);
         assert_eq!(parse(&bytes(1, 1, (0, 0), (0, 0), 1, &[(1, 0x11); MOST_EVENTS + 1])), None);
     }

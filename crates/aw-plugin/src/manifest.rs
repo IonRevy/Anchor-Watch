@@ -541,8 +541,8 @@ pub const ROLES: [RoleSpec; 14] = [
     // the Studio's stream, recording and preview): in place of the system's encoder for
     // that card, when the part's program takes the card.
     RoleSpec { name: "video.h264-encoder", kind: "encoder", sources: &[] },
-    // HEVC for the Studio's recordings, which the app has no encoder of its own for:
-    // offered as a recording's codec while such a part is on and can work here.
+    // HEVC, which the app has no encoder of its own for: offered as a recording's codec
+    // and for shares while such a part is on and can work here.
     RoleSpec { name: "video.hevc-encoder", kind: "encoder", sources: &[] },
     // HEVC that comes in (a share in a call, a clip in a chat), decoded on a graphics
     // card: the player the app's page has shows none. Without such a part on, a share is
@@ -1347,7 +1347,7 @@ native_code = true
         let parts = m.parts();
         assert_eq!((parts[0].kind, parts[0].id, parts[0].roles[0].name.as_str()), ("encoder", "h264", "video.h264-encoder"));
         assert_eq!(m.parts_on("windows-x64").len(), 1);
-        assert!(m.parts_on("macos-arm64").is_empty());
+        assert!(m.parts_on("windows-arm64").is_empty());
         let refused = |text: String| Manifest::parse(&text).unwrap_err().to_string();
         assert!(refused(text.replace("native_code = true", "native_code = false")).contains("native_code"));
         assert!(refused(text.replace("video.h264-encoder", "game.controller")).contains("is for a controller part"));
@@ -1415,7 +1415,7 @@ native_code = true
         assert_eq!((parts[0].kind, parts[0].id, parts[0].roles[0].name.as_str()), ("controller", "maker", "game.controller"));
         // It is a part only where it has a program.
         assert_eq!(m.parts_on("windows-x64").len(), 1);
-        assert!(m.parts_on("macos-arm64").is_empty());
+        assert!(m.parts_on("windows-arm64").is_empty());
         let refused = |text: String| Manifest::parse(&text).unwrap_err().to_string();
         assert!(refused(text.replace("native_code = true", "native_code = false")).contains("native_code"));
         assert!(refused(text.replace("native/windows-x64/pads.exe", "pads.exe")).contains("native/"));
@@ -1539,9 +1539,9 @@ size = 64
         assert_eq!(m.parts().len(), 2);
         // The helper part is only where it has a program, and so are its dependencies.
         assert_eq!(m.parts_on("windows-x64").len(), 2);
-        assert_eq!(m.parts_on("linux-x64").len(), 1);
+        assert_eq!(m.parts_on("windows-arm64").len(), 1);
         assert_eq!(m.dependencies_on("windows-x64").len(), 2);
-        assert!(m.dependencies_on("macos-arm64").is_empty());
+        assert!(m.dependencies_on("windows-arm64").is_empty());
         assert_eq!(m.effect[1].setting[0].fit(7.0), 1.0);
         assert_eq!(m.effect[0].setting[0].fit(f32::NAN), 75.0);
         assert_eq!(m.effect[0].setting[0].fit(250.0), 100.0);
@@ -1561,7 +1561,7 @@ size = 64
         assert!(
             bad(
                 "[check]\nwindows-x64 = \"native/windows-x64/maxine.exe\"",
-                "[check]\nmacos-arm64 = \"native/macos-arm64/check\""
+                "[check]\nwindows-arm64 = \"native/windows-arm64/check\""
             )
             .contains("no check program")
         );
@@ -1630,7 +1630,7 @@ default = "Sub goal"
         assert_eq!(m.parts()[0].kind, "source");
         // It exists only where it has a program.
         assert_eq!(m.parts_on("windows-x64").len(), 1);
-        assert!(m.parts_on("macos-arm64").is_empty());
+        assert!(m.parts_on("windows-arm64").is_empty());
         let fill = &s.setting[0];
         assert_eq!(fill.default, 0x9ccfd8 as f32);
         assert_eq!(fill.fit(-5.0), 0.0);
