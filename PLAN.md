@@ -2,7 +2,7 @@
 
 Rewritten 2026-12-11. This file holds the decisions, the measurements behind them, the limits, what is not done, the risks and what comes next. How each system works moved to `docs/` on that day, a chapter a system, written from the code.
 
-Other documents: `docs/README.md` lists the technical chapters. `README.md` says how to build, run and use the app, and holds the threat model. `Plugins/PLUGIN-FORMAT.md` is how a plugin is made: its file, its parts and roles, a game's page, and the image file (`.awi`). `DECENTRALIZED.md` is the design of how friends reach each other with no server in the middle. `TESTING.md` is the two-PC test plan. `UI-SIZES.md` is the sizes and spacing of the window. `SCREENSHARE.md` is research on phone screens as sources (nothing in it is built).
+Other documents: `docs/README.md` lists the technical chapters. `README.md` is the short introduction with pictures; `docs/reference.md` says how to build, run and use the app, and holds the threat model. `Plugins/PLUGIN-FORMAT.md` is how a plugin is made: its file, its parts and roles, a game's page, and the image file (`.awi`). `DECENTRALIZED.md` is the design of how friends reach each other with no server in the middle. `TESTING.md` is the two-PC test plan. `UI-SIZES.md` is the sizes and spacing of the window. `SCREENSHARE.md` is research on phone screens as sources (nothing in it is built).
 
 ---
 
@@ -349,7 +349,7 @@ Nothing tests:
 | The DHT is slow, blocked, or its public nodes change | It is one way of several; the switch in Settings → System → Network turns it off, and an invite link is then used in place of a friend code. |
 | A relaying friend's upload is used up | A cap (8 Mbit/s unless changed), shown live, and a switch. |
 | Clock difference of more than five minutes between two PCs | Their messages are refused; the app says so. |
-| No outside audit, no fuzzing campaign | The parsers have tests that feed them garbage; the threat model in `README.md` says what is and is not protected. |
+| No outside audit, no fuzzing campaign | The parsers have tests that feed them garbage; the threat model in `docs/reference.md` says what is and is not protected. |
 | No backward compatibility | Right for alpha. Before the first release to people who are not testers, saved data needs a version and a way forward. |
 | WebView2 changes its audio pipeline | Voice depends on it; the 90 ms figure in section 7 is the one to watch. |
 
@@ -390,6 +390,8 @@ Asked for by Chris and recorded here as he described them. None is designed in d
 - Added 2026-12-11: pictures and sounds are sent once and named after that. Stickers and sound buttons already have IDs; the server stores each one once under its ID, and the chat history holds the ID where the picture or sound was used, not another copy. The same picture sent again costs no more storage or upload.
 
 **File transfers.** Asked for: a manifest and chunks, lost chunks handled, a failed download resumed. Built on 2026-12-11 (he said yes): a file's pieces have hashes of their own (`blob-map`), each piece is checked as it arrives and asked for again alone, pieces come from every member who has the file at once and without waiting in batches, a fetch that stops keeps what arrived and carries on at the next try, a piece travels as bytes in the sealed message (base64 once, not twice), and a call drops it to one piece at a time from each member. Added the same day at his word: pausing a download (Save becomes Pause, then Resume), and for the sender a bar for each person downloading under the file's box (their picture, the bar, figures and time left under it). Also added: Cancel beside Pause (what came is thrown away), and for the sender an X at the end of each person's row that stops that person's download (they are refused the file for 30 seconds, then may start again). Not done: carrying on after the app restarts (the partial file is in the folder emptied at start and close), a true rate cap in a call, bytes with no base64 at all (the routes carry JSON), any change to the UDP path itself. Not measured between two homes.
+
+**A Tor plugin (2026-12-11, his idea after asking whether to swap to Tor, IPFS or libp2p).** Not a swap: an optional plugin, so Tor and its license stay out of the app. It would carry text chat, small files and connection setup over Tor (onion addresses), hiding the user's IP address from friends and from the network, and serve as a slow fallback for router pairs that do not connect directly. Not for voice, video, game share or large files: Tor is TCP only, adds a few hundred milliseconds and carries about 1 MB/s or less. Open: how a plugin gets to carry the app's messages (no part kind does that today, and the app is not to be adapted to a plugin), and how a friend learns the other's onion address. libp2p and IPFS were weighed and not taken: they duplicate the identity, DHT, hole punching and checked-piece transfer the app has, need relay or pinning servers for the hard cases, and public IPFS would announce file hashes.
 
 **The ESP32 controller bridge.** A companion app. A member streams a console's picture through a capture card to the group; members send input through game share's controls-only mode; the companion app gets the input and drives each connected ESP32 as one controller on the console.
 

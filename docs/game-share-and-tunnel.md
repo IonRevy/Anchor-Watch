@@ -858,5 +858,5 @@ Not covered by any test in the repository: `take_input` and the focus check as a
 
 These are listed so a developer does not rely on text that the code does not back.
 
-- README.md says that with controllers asked for only a person "who holds a controller" is a controller on the host's PC and that a player's "keyboard and mouse stay theirs". In the code everyone switched on is a controller from the moment they are switched on, and a player without a controller plays with keyboard and mouse made into a controller (`KeysAsPad`) while the pointer is locked.
-- README.md says a player leaves full screen by holding Esc and that "Everyone plays as one controller" is in the widget. In the code the player is left only from the overlay, and the switch is "Emulate single controller" in the game share window.
+- `reference.md` says that with controllers asked for only a person "who holds a controller" is a controller on the host's PC and that a player's "keyboard and mouse stay theirs". In the code everyone switched on is a controller from the moment they are switched on, and a player without a controller plays with keyboard and mouse made into a controller (`KeysAsPad`) while the pointer is locked.
+- `reference.md` says a player leaves full screen by holding Esc and that "Everyone plays as one controller" is in the widget. In the code the player is left only from the overlay, and the switch is "Emulate single controller" in the game share window.

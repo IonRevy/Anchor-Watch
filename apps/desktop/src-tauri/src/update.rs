@@ -61,6 +61,14 @@ pub async fn check_update() -> Result<Option<String>, String> {
 mod tests {
     use super::*;
 
+    /// Asks GitHub, as the app does. Run: cargo test -p anchor-watch asks_github -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn asks_github_for_the_latest_release() {
+        let (mine, newest) = (parse(env!("CARGO_PKG_VERSION")).unwrap(), newest().unwrap());
+        println!("this build {}, latest release {}, newer: {}", shown(mine), shown(newest), newest > mine);
+    }
+
     #[test]
     fn versions_are_read_and_ordered() {
         assert_eq!(parse("1.0.0-beta"), Some((1, 0, 0, false)));

@@ -6,6 +6,9 @@ members = ["apps/desktop/src-tauri", "crates/*"]
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/IonRevy/Anchor-Watch"
+homepage = "https://ionrevy.github.io/Anchor-Watch/"
 publish = false
 
 [workspace.dependencies]

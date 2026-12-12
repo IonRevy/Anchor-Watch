@@ -656,7 +656,7 @@ More detail: [Data folders and files](app-shell.md#7-data-folders-and-files), [R
 
 **What is protected.** Messages between friends are sealed end to end and signed. Calls and streams are encrypted, also when they pass through a friend's relay. What is not hidden: who talks to whom and when can be seen by someone watching the network, a friend keeps whatever you sent them, and the code has had no outside audit.
 
-More detail: [One attempt, in order](networking.md#94-one-attempt-in-order), [The hole punch](networking.md#96-the-hole-punch), [What triggers a reconnect](networking.md#10-what-triggers-a-reconnect-and-what-never-does), [The address record and the DHT](networking.md#11-the-address-record-and-the-dht), [Presence](networking.md#12-presence), [A friend's relay](networking.md#142-a-friends-relay-help-friends-connect), [Exchange between members](identity-and-groups.md#9-groups-grouprs), [History exchange](chat-and-files.md#8-history-exchange), [Threat model](../README.md#threat-model), [DECENTRALIZED.md](../DECENTRALIZED.md).
+More detail: [One attempt, in order](networking.md#94-one-attempt-in-order), [The hole punch](networking.md#96-the-hole-punch), [What triggers a reconnect](networking.md#10-what-triggers-a-reconnect-and-what-never-does), [The address record and the DHT](networking.md#11-the-address-record-and-the-dht), [Presence](networking.md#12-presence), [A friend's relay](networking.md#142-a-friends-relay-help-friends-connect), [Exchange between members](identity-and-groups.md#9-groups-grouprs), [History exchange](chat-and-files.md#8-history-exchange), [Threat model](reference.md#threat-model), [DECENTRALIZED.md](../DECENTRALIZED.md).
 
 ---
 

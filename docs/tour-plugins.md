@@ -207,7 +207,7 @@ Ripple takes the same theme files as Anchor Watch, so both apps can look alike.
 
 In the Studio, Ripple can be a source too: its sound as an audio source, and the widget as a layer in a scene.
 
-More about the app is in [Ripple's README](../Ripple%20Music%20App/README.md).
+Ripple is a project of its own, with its own README.
 
 ## Themes
 

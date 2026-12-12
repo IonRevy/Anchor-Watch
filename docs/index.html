@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anchor Watch: decentralized, peer-to-peer, private chat, voice and streaming with no servers</title>
+<meta name="description" content="Anchor Watch is a free, open source, decentralized social app for Windows. Private text chat, group chat, voice calls, screen sharing, file sharing and live streaming, peer-to-peer and end-to-end encrypted, with no servers and no account.">
+<meta name="keywords" content="decentralized chat, peer-to-peer chat, p2p messenger, serverless chat, private messaging, end-to-end encrypted, no account, voice chat, screen sharing, file sharing, live streaming, open source, Windows">
+<link rel="canonical" href="https://ionrevy.github.io/Anchor-Watch/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Anchor Watch: private chat, voice and streaming with no servers">
+<meta property="og:description" content="A decentralized, privacy-first social app. Peer-to-peer and end-to-end encrypted, with no servers and no account. Free and open source, for Windows.">
+<meta property="og:url" content="https://ionrevy.github.io/Anchor-Watch/">
+<meta property="og:image" content="https://ionrevy.github.io/Anchor-Watch/screenshots/start-main-window.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23c4a7e7' d='M13 9V7.82C14.16 7.4 15 6.3 15 5c0-1.65-1.35-3-3-3S9 3.35 9 5c0 1.3.84 2.4 2 2.82V9H9c-.55 0-1 .45-1 1s.45 1 1 1h2v8.92c-2.22-.33-4.59-1.68-5.55-3.37l1.14-1.14c.22-.22.19-.57-.05-.75L3.8 12.6a.5.5 0 0 0-.8.4v2c0 3.88 4.92 7 9 7s9-3.12 9-7v-2a.5.5 0 0 0-.8-.4l-2.74 2.05c-.24.18-.27.54-.05.75l1.14 1.14c-.96 1.69-3.33 3.04-5.55 3.37V11h2c.55 0 1-.45 1-1s-.45-1-1-1zm-1-5c.55 0 1 .45 1 1s-.45 1-1 1s-1-.45-1-1s.45-1 1-1'/%3E%3C/svg%3E">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Anchor Watch",
+  "description": "A decentralized, privacy-first social app: private chat, group chat, voice calls, screen sharing, file sharing and live streaming, peer-to-peer and end-to-end encrypted, with no servers and no account.",
+  "applicationCategory": "CommunicationApplication",
+  "operatingSystem": "Windows 10, Windows 11",
+  "softwareVersion": "1.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "url": "https://ionrevy.github.io/Anchor-Watch/",
+  "downloadUrl": "https://github.com/IonRevy/Anchor-Watch/releases",
+  "codeRepository": "https://github.com/IonRevy/Anchor-Watch",
+  "author": { "@type": "Person", "name": "Christopher Ionescu" },
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+<style>
+  :root {
+    color-scheme: dark;
+    --base: #191724;
+    --surface: #1f1d2e;
+    --overlay: #26233a;
+    --muted: #6e6a86;
+    --subtle: #908caa;
+    --text: #e0def4;
+    --love: #eb6f92;
+    --foam: #9ccfd8;
+    --iris: #c4a7e7;
+    --line: #403d52;
+    --step: 9px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--base);
+    color: var(--text);
+    font: 16px / 1.6 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  }
+  a { color: var(--foam); text-decoration: none; }
+  a:hover, a:focus-visible { text-decoration: underline; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 calc(3 * var(--step)); }
+  header.top {
+    display: flex;
+    align-items: center;
+    gap: calc(2 * var(--step));
+    padding: calc(2 * var(--step)) 0;
+  }
+  header.top .name { display: flex; align-items: center; gap: var(--step); font-size: 20px; color: var(--text); }
+  header.top svg { width: 28px; height: 28px; color: var(--iris); }
+  header.top nav { margin-left: auto; display: flex; flex-wrap: wrap; gap: calc(2 * var(--step)); font-size: 14px; }
+  .hero { padding: calc(5 * var(--step)) 0 calc(3 * var(--step)); text-align: center; }
+  h1 { margin: 0; font-size: clamp(34px, 6vw, 56px); line-height: 1.1; font-weight: 600; }
+  .hero p.lead { max-width: 760px; margin: calc(2 * var(--step)) auto 0; font-size: 19px; color: var(--subtle); }
+  .hero p.lead b { color: var(--text); font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--step); margin: calc(3 * var(--step)) 0 var(--step); }
+  .btn {
+    display: inline-block;
+    padding: var(--step) calc(3 * var(--step));
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--overlay);
+    color: var(--text);
+  }
+  .btn:hover, .btn:focus-visible { background: var(--line); text-decoration: none; }
+  .btn.main { background: var(--iris); border-color: var(--iris); color: var(--base); font-weight: 600; }
+  .btn.main:hover, .btn.main:focus-visible { background: #d4bdf0; }
+  .small { font-size: 14px; color: var(--muted); }
+  .shot {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--line);
+    border-radius: 15px;
+    background: var(--surface);
+  }
+  .hero .shot { margin-top: calc(4 * var(--step)); box-shadow: 0 18px 60px rgb(0 0 0 / 0.45); }
+  section { padding: calc(5 * var(--step)) 0; border-top: 1px solid var(--line); }
+  h2 { margin: 0 0 calc(2 * var(--step)); font-size: 30px; font-weight: 600; }
+  h3 { margin: 0 0 var(--step); font-size: 21px; font-weight: 600; }
+  .why { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--step); }
+  .card {
+    padding: calc(2 * var(--step));
+    border: 1px solid var(--line);
+    border-radius: 15px;
+    background: var(--surface);
+  }
+  .card h3 { font-size: 18px; color: var(--iris); }
+  .card p { margin: 0; color: var(--subtle); }
+  .feature { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: calc(4 * var(--step)); align-items: center; padding: calc(3 * var(--step)) 0; }
+  .feature:nth-of-type(even) { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+  .feature:nth-of-type(even) .words { order: 2; }
+  .feature p { margin: 0 0 var(--step); color: var(--subtle); }
+  .honest { max-width: 760px; }
+  .honest li { margin-bottom: var(--step); color: var(--subtle); }
+  .honest li b { color: var(--text); font-weight: 600; }
+  footer { padding: calc(4 * var(--step)) 0 calc(6 * var(--step)); border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  footer p { margin: 0 0 var(--step); }
+  @media (max-width: 760px) {
+    .feature, .feature:nth-of-type(even) { grid-template-columns: 1fr; gap: calc(2 * var(--step)); }
+    .feature:nth-of-type(even) .words { order: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="name" href="./">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13 9V7.82C14.16 7.4 15 6.3 15 5c0-1.65-1.35-3-3-3S9 3.35 9 5c0 1.3.84 2.4 2 2.82V9H9c-.55 0-1 .45-1 1s.45 1 1 1h2v8.92c-2.22-.33-4.59-1.68-5.55-3.37l1.14-1.14c.22-.22.19-.57-.05-.75L3.8 12.6a.5.5 0 0 0-.8.4v2c0 3.88 4.92 7 9 7s9-3.12 9-7v-2a.5.5 0 0 0-.8-.4l-2.74 2.05c-.24.18-.27.54-.05.75l1.14 1.14c-.96 1.69-3.33 3.04-5.55 3.37V11h2c.55 0 1-.45 1-1s-.45-1-1-1zm-1-5c.55 0 1 .45 1 1s-.45 1-1 1s-1-.45-1-1s.45-1 1-1"/></svg>
+      Anchor Watch
+    </a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#honest">What to know</a>
+      <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour.md">Tour</a>
+      <a href="https://github.com/IonRevy/Anchor-Watch">Source</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <h1>Talk to your friends.<br>No servers in between.</h1>
+      <p class="lead">Anchor Watch is a <b>decentralized, privacy-first social app</b>: private chat, group chat, voice calls, screen sharing, file sharing and live streaming. It is <b>peer-to-peer</b> and <b>end-to-end encrypted</b>, with <b>no servers and no account</b>. Free and open source, for Windows.</p>
+      <div class="actions">
+        <a class="btn main" href="https://github.com/IonRevy/Anchor-Watch/releases">Download for Windows</a>
+        <a class="btn" href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour.md">Take the tour</a>
+        <a class="btn" href="https://github.com/IonRevy/Anchor-Watch">Source on GitHub</a>
+      </div>
+      <p class="small">Version 1.0 · Windows 10 and 11 · one program, no installer · MIT license</p>
+      <img class="shot" src="screenshots/start-main-window.png" width="1400" height="900" alt="The Anchor Watch window: groups on the left, channels, the chat, and who is here">
+    </div>
+
+    <section id="why">
+      <h2>Why it is different</h2>
+      <div class="why">
+        <div class="card"><h3>No account</h3><p>No sign-up, no email, no phone number. You are a key your PC makes on first start, and a friend code you hand to the people you want to talk to.</p></div>
+        <div class="card"><h3>No server holds your data</h3><p>Messages, friends and files are stored only on the PCs of the people in the conversation, and travel straight between them.</p></div>
+        <div class="card"><h3>Sealed end to end</h3><p>Everything between friends is encrypted and signed, so only the people it is for can read it.</p></div>
+        <div class="card"><h3>Nothing is pushed at you</h3><p>Files, plugins and apps are only ever fetched by the person who wants them.</p></div>
+        <div class="card"><h3>Delete everything</h3><p>What the app keeps is in two folders on your PC. One button removes it.</p></div>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>What is in it</h2>
+
+      <div class="feature">
+        <div class="words">
+          <h3>Friends and groups</h3>
+          <p>Add a friend with a twelve-character code or a link. Make groups with text and voice channels. Nobody owns a group: every member holds a copy of it.</p>
+        </div>
+        <img class="shot" loading="lazy" src="screenshots/friends-profile-panel.png" width="1400" height="900" alt="Your panel: friends, a waiting friend request, and the code and link buttons">
+      </div>
+
+      <div class="feature">
+        <div class="words">
+          <h3>Chat and files</h3>
+          <p>Text, pictures, polls, stickers and voice messages, in groups and in private.</p>
+          <p>Files of any kind come in checked pieces from every member who has them. A download can be paused, resumed or canceled, and carries on where it stopped.</p>
+        </div>
+        <img class="shot" loading="lazy" src="screenshots/chat-file-progress.png" width="1400" height="900" alt="A file downloading with Pause and Cancel, and a row for each person downloading your file">
+      </div>
+
+      <div class="feature">
+        <div class="words">
+          <h3>Voice, screens and clips</h3>
+          <p>Voice channels even out everyone's loudness by themselves, with a sound board and your own join sound.</p>
+          <p>Share a screen, a window or a camera, watch your friends', and clip the last moments straight into the chat.</p>
+        </div>
+        <img class="shot" loading="lazy" src="screenshots/share-watching.png" width="1400" height="900" alt="Watching a friend's shared screen in a voice call">
+      </div>
+
+      <div class="feature">
+        <div class="words">
+          <h3>Playing together</h3>
+          <p>Share a game so friends can play it with you from their PCs, with their own controllers.</p>
+          <p>Or let them into a game server on your PC through a tunnel, with no port forwarding.</p>
+        </div>
+        <img class="shot" loading="lazy" src="screenshots/gameshare-picker.png" width="1400" height="900" alt="Choosing a game to share, with its quality and controls">
+      </div>
+
+      <div class="feature">
+        <div class="words">
+          <h3>A streaming studio</h3>
+          <p>Scenes, sources, effects, an audio mixer, recording and a clip buffer, built in.</p>
+          <p>Go live to Twitch, YouTube, Kick or your own server over WHIP, RTMP or SRT.</p>
+        </div>
+        <img class="shot" loading="lazy" src="screenshots/studio-overview.png" width="1400" height="900" alt="The Studio with scenes, sources and live chat">
+      </div>
+
+      <div class="feature">
+        <div class="words">
+          <h3>Plugins, themes and patterns</h3>
+          <p>Plugins add games to play in a call, widgets, encoders, a music player and more.</p>
+          <p>Theme every color, font and corner, with a pattern or gradient behind the app. Write your own with the <a href="https://ionrevy.github.io/AW-Pattern-Tool/">pattern tool</a>.</p>
+        </div>
+        <img class="shot" loading="lazy" src="screenshots/pattern-fluted-glass.png" width="1400" height="900" alt="The app with a theme and a fluted glass pattern behind it">
+      </div>
+    </section>
+
+    <section id="honest">
+      <h2>What to know before you try it</h2>
+      <ul class="honest">
+        <li><b>Both of you have to be online.</b> With no server, a message reaches a friend when your two PCs can reach each other. Messages wait until then.</li>
+        <li><b>There is no backup but your own.</b> Your identity and your chats are on your PC only.</li>
+        <li><b>Windows only, for now.</b> Other systems are planned.</li>
+        <li><b>It is new.</b> It works, and parts of it have only been tried between a few PCs. Some pairs of home routers still connect a stream one way only.</li>
+      </ul>
+      <p><a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour.md#15-drawbacks">The drawbacks, in full</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/reference.md#threat-model">The threat model</a> · <a href="https://github.com/IonRevy/Anchor-Watch#status">What still needs work, and what is planned</a></p>
+    </section>
+  </main>
+
+  <footer>
+    <p>Designed and built by Christopher Ionescu. Icons by <a href="https://lucide.dev/">Lucide</a>.</p>
+    <p><a href="https://github.com/IonRevy/Anchor-Watch">Source</a> · <a href="https://github.com/IonRevy/Anchor-Watch/releases">Releases</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour-plugins.md">Plugins tour</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/README.md">How it works inside</a></p>
+    <p>This page loads nothing from anywhere else: no trackers, no fonts, no scripts.</p>
+  </footer>
+</div>
+</body>
+</html>
