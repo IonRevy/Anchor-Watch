@@ -39,10 +39,19 @@ pub struct Rnnoise {
     /// The first frame's output fades in from nothing and is not to be used.
     started: bool,
     input: [f32; FRAME],
+    /// How many frames in a row came in with no sound at all.
+    still: u32,
 }
 
 /// RNNoise takes samples in the range of 16-bit sound.
 const SCALE: f32 = 32768.0;
+/// Under this a sample is no sound at all (a muted microphone gives zeros).
+const NOTHING: f32 = 1e-10;
+/// After this many frames of nothing (half a second) the network is left alone and nothing
+/// goes out. Fed zeros after sound, what it remembers fades into numbers so small that a
+/// processor works on them many times slower: a muted microphone took four times the
+/// processor time of a talking one.
+const STILL_FRAMES: u32 = 50;
 
 impl Rnnoise {
     pub fn new() -> Self {
@@ -50,6 +59,7 @@ impl Rnnoise {
             state: DenoiseState::new(),
             started: false,
             input: [0.0; FRAME],
+            still: 0,
         }
     }
 }
@@ -62,6 +72,15 @@ impl Default for Rnnoise {
 
 impl Suppressor for Rnnoise {
     fn process(&mut self, frame: &mut [f32; FRAME]) {
+        if frame.iter().all(|s| s.abs() < NOTHING) {
+            self.still = self.still.saturating_add(1);
+            if self.still > STILL_FRAMES {
+                frame.fill(0.0);
+                return;
+            }
+        } else {
+            self.still = 0;
+        }
         for (scaled, s) in self.input.iter_mut().zip(frame.iter()) {
             // A sample that is not a number would stay in what the network remembers.
             *scaled = if s.is_finite() { s * SCALE } else { 0.0 };
@@ -243,6 +262,41 @@ mod tests {
             gap < -12.0,
             "the noise between words went down by only {gap} dB"
         );
+    }
+
+    #[test]
+    fn a_muted_microphone_is_left_alone_and_sound_comes_back_after_it() {
+        let mut r = Rnnoise::new();
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.4
+        };
+        for _ in 0..100 {
+            let mut f = [0.0f32; FRAME];
+            f.iter_mut().for_each(|s| *s = noise());
+            r.process(&mut f);
+        }
+        // Muted: after half a second nothing is worked on, and exactly nothing goes out.
+        let began = std::time::Instant::now();
+        for i in 0..6000 {
+            let mut f = [0.0f32; FRAME];
+            r.process(&mut f);
+            if i > STILL_FRAMES as usize {
+                assert!(f.iter().all(|s| *s == 0.0));
+            }
+        }
+        // A minute of it takes far less than it did (seconds, on numbers too small).
+        assert!(began.elapsed().as_millis() < 1500, "a minute of nothing took {:?}", began.elapsed());
+        // Sound again: it comes out again.
+        let mut loud = 0.0f32;
+        for _ in 0..50 {
+            let mut f = [0.0f32; FRAME];
+            f.iter_mut().for_each(|s| *s = noise());
+            r.process(&mut f);
+            loud = loud.max(f.iter().fold(0.0, |m, s| m.max(s.abs())));
+        }
+        assert!(loud > 0.001, "nothing came out after the silence: {loud}");
     }
 
     #[test]

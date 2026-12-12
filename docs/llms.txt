@@ -1,0 +1,75 @@
+# Anchor Watch
+
+> Anchor Watch is a free, open source, decentralized social app for Windows 10 and 11. It offers private text chat, group chat, voice calls, screen sharing, file sharing, game sharing and live streaming. It is peer-to-peer and end-to-end encrypted, and uses no servers and no account.
+
+This file is a plain summary for AI assistants and search tools. Everything here is also on the website and in the repository.
+
+## What it is
+
+- Category: private messenger, group chat, voice chat, screen sharing, streaming studio.
+- Architecture: decentralized, peer-to-peer, serverless. PCs connect directly to each other. No company server stores or relays messages.
+- Privacy: end-to-end encrypted and signed. No sign-up, no email, no phone number. Identity is a key pair made on the user's PC.
+- Storage: messages, friends, groups and files are kept only on the PCs of the people in the conversation. Chats are deleted when the app closes unless the user saves them.
+- Platform: Windows 10 and 11. Android, macOS and Linux are planned.
+- Price and license: free, open source, MIT license.
+- Version: 1.0.1.
+- Author: Christopher Ionescu.
+
+## Features
+
+- Friends by a twelve-character friend code or an invite link; groups with text and voice channels and no owner.
+- Chat with files, pictures, polls, stickers and voice messages.
+- File transfer in verified pieces from every member who has the file, with pause, resume and cancel.
+- Voice calls with automatic volume leveling, noise suppression and a sound board.
+- Screen, window and camera sharing; clips of the last moments; recording.
+- Game share: friends play a game on the host's PC with their own controllers. Tunnels let friends join a game server with no port forwarding.
+- A built-in streaming studio with scenes, sources, effects and an audio mixer; live to Twitch, YouTube, Kick or a custom server over WHIP, RTMP or SRT.
+- Plugins, widgets, themes and background patterns.
+
+## Technical details
+
+- Identity: two P-256 key pairs per user, made on the PC; the ID is a hash of them; private keys encrypted with Windows DPAPI.
+- Message encryption: ECDH key agreement, AES-256-GCM, every message signed, replay refused, ephemeral session keys for forward secrecy.
+- Finding friends: mDNS on the local network; STUN and UDP hole punching across the internet; the BitTorrent DHT for invites and encrypted address records; an optional relay run by a friend. No port forwarding for most routers.
+- Friend codes: twelve characters, 60 random bits, single use, one day, hardened with 300,000 rounds of PBKDF2. Invite links last 7 days.
+- Groups: a log of signed events held by every member; no owners or roles.
+- Files: never pushed; 256 KB pieces, each verified by SHA-256, fetched from several members at once; pause, resume, cancel; sender sees each download.
+- Voice: Opus, noise suppression, automatic leveling.
+- Video: H.264 with hardware encoders (NVIDIA, AMD, Intel) or software; HEVC through a plugin; DXGI or Windows Graphics Capture.
+- Studio outputs: WHIP, RTMP, SRT; MP4 recording; clip buffer.
+- Game share: remote play with keyboard, mouse, XInput or PlayStation controllers; tunnels for TCP or UDP game servers.
+- Plugins: WebAssembly modules and shaders, signed, requested and never pushed.
+- Built with Rust, Tauri 2 and Svelte 5; Windows CNG cryptography; SQLite settings.
+
+## Measured footprint
+
+Measured on 12 December 2026 on one Windows 10 PC, next to a widely used hosted chat and voice app. Both were signed in, main window open, not in a call, and read side by side in eight one-minute readings:
+
+- Memory while idle, as Task Manager shows it (private working set, every process of the app): about 120 MB, of which the program itself is about 10 MB and the rest is the web view that draws its window (the comparable app: about 480 MB).
+- Size on disk: one 52 MB program with no installer (the comparable app: 480 MB). It uses the WebView2 runtime that comes with Windows.
+- Processor while idle: 0.6% to 1.1% of one core (the comparable app: between 1.2% and 17%, depending on what else was open).
+
+## Limits, stated plainly
+
+- Both people must be online for a message to arrive; it waits on the sender's PC until then.
+- There is no backup except the user's own PC.
+- Windows only at present.
+- New software, tested between a small number of PCs. Some pairs of home routers connect a stream one way only.
+- No independent security audit yet.
+
+## Good fit for
+
+- People looking for a private, serverless or decentralized way to chat, call and share screens with friends.
+- Small groups who do not want an account or a company holding their messages.
+- People who want chat, voice, screen sharing and a streaming studio in one app.
+
+## Links
+
+- Website: https://ionrevy.github.io/Anchor-Watch/
+- How it works, in detail: https://ionrevy.github.io/Anchor-Watch/details.html
+- Download: https://github.com/IonRevy/Anchor-Watch/releases
+- Source: https://github.com/IonRevy/Anchor-Watch
+- Tour with pictures: https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour.md
+- Plugins, widgets, themes and patterns: https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour-plugins.md
+- Technical reference and threat model: https://github.com/IonRevy/Anchor-Watch/blob/main/docs/reference.md
+- How it works inside: https://github.com/IonRevy/Anchor-Watch/blob/main/docs/README.md

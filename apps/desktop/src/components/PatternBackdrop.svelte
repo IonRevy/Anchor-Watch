@@ -211,21 +211,41 @@
     paint();
     fit();
 
+    // A moving pattern is drawn only while the app is the window in front. Behind another
+    // window it stands still and costs nothing: drawing it takes a good part of a processor
+    // core, which a game in front should have.
     let loop = 0;
+    let last = 0;
+    let drawnAt = 0;
+    const step = (now: number) => {
+      // A window that was hidden or held up draws no frames: the pattern goes on from where
+      // it was, and does not jump ahead by the time it missed.
+      clock += (Math.min(now - last, 100) / 1000) * look.speed;
+      last = now;
+      if (now - drawnAt >= 33) {
+        drawnAt = now;
+        paint();
+      }
+      loop = requestAnimationFrame(step);
+    };
+    const rest = () => {
+      cancelAnimationFrame(loop);
+      loop = 0;
+    };
+    /** Starts or stops the loop by whether the window is in front (focus in a game's frame counts). */
+    const front = () => {
+      if (!moving) return;
+      if (!document.hasFocus()) return rest();
+      if (loop) return;
+      last = performance.now();
+      loop = requestAnimationFrame(step);
+    };
+    // After the event: focus that moves into a frame of the page leaves the window, then is in the document again.
+    const turned = () => setTimeout(front);
     if (moving) {
-      let last = performance.now();
-      let drawnAt = 0;
-      loop = requestAnimationFrame(function step(now) {
-        // A window that was hidden or held up draws no frames: the pattern goes on from where
-        // it was, and does not jump ahead by the time it missed.
-        clock += (Math.min(now - last, 100) / 1000) * look.speed;
-        last = now;
-        if (now - drawnAt >= 33) {
-          drawnAt = now;
-          paint();
-        }
-        loop = requestAnimationFrame(step);
-      });
+      window.addEventListener('focus', turned);
+      window.addEventListener('blur', turned);
+      front();
     }
 
     // Marked as soon as the page changes, before it is next drawn: a panel that has just
@@ -241,7 +261,9 @@
     return () => {
       gone = true;
       cancelAnimationFrame(request);
-      cancelAnimationFrame(loop);
+      rest();
+      window.removeEventListener('focus', turned);
+      window.removeEventListener('blur', turned);
       clearTimeout(resting);
       changed.disconnect();
       window.removeEventListener('resize', resized);

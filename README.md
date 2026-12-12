@@ -2,11 +2,11 @@
 
 **A decentralized, privacy-first social app: peer-to-peer, end-to-end encrypted, with no servers and no account.**
 
-Anchor Watch is a place to talk with your friends: private text chat, group chat, voice calls, screen sharing, file sharing and live streaming, in groups you make yourselves. It is serverless: there is no company server in the middle and nothing to sign up for. Your messages, your friends list and your files live on your own PC, and they travel straight from your PC to your friends' PCs, encrypted end to end so that only they can read them. It is free and open source, for Windows.
+Anchor Watch is a place to hang out with your friends. Chat in private or in groups, hop in a voice call, share your screen, send files and go live, all in groups you make yourselves. It is serverless: there is no company server in the middle and nothing to sign up for. Your messages, your friends list and your files live on your own PC, and they travel straight from your PC to your friends' PCs, encrypted end to end so that only they can read them. It is free and open source, for Windows.
 
 ![The main window: groups on the left, channels, the chat, and who is here](docs/screenshots/start-main-window.png)
 
-**Version 1.0, for Windows 10 and 11.** Get the program (`Anchor.Watch.exe`) from the [releases page](https://github.com/IonRevy/Anchor-Watch/releases) and run it; there is no installer and no account to make.
+**Version 1.0.1, for Windows 10 and 11.** Grab the program (`Anchor.Watch.exe`) from the [releases page](https://github.com/IonRevy/Anchor-Watch/releases) and run it. That is all: no installer, no account.
 
 | Read | What it is |
 | --- | --- |
@@ -16,20 +16,21 @@ Anchor Watch is a place to talk with your friends: private text chat, group chat
 | **[Technical reference](docs/reference.md)** | Building the app, how each part is used in detail, and the threat model. |
 | **[How it works inside](docs/README.md)** | The technical chapters, one per system. |
 
-## Why it is different
+## What makes it different
 
-- **No account.** There is no sign-up, no email, no phone number. You are a key that your PC makes on first start, and a friend code you hand to people you want to talk to.
-- **No server holds your data.** Nothing is stored anywhere but on the PCs of the people in the conversation.
-- **Nothing is sent to you unasked.** Files, plugins and apps are only ever fetched by the person who wants them.
-- **You can delete everything.** One button removes what the app keeps on your PC.
+- **No sign-up.** No email, no phone number, no password. Open the app and you are in. Behind the scenes you are a key pair that your PC makes on first start, and you share a short friend code with the people you want to talk to.
+- **Your stuff stays yours.** Your messages, friends and files live on your PC and your friends' PCs, and nowhere else. Connections are peer-to-peer, so no server stores or passes them along.
+- **Private by design.** Everything between friends is end-to-end encrypted and signed, so only the people you sent it to can read it.
+- **You are in control.** Nobody can push a file, a plugin or an app onto your PC. You get something only when you ask for it.
+- **Leave no trace.** Chats disappear when you close the app unless you choose to keep one, and one button wipes everything the app keeps on your PC.
 
-The price of having no server is real, and the tour says so plainly: a message reaches a friend when both of you are online, and there is no backup but your own.
+Having no server has a price, and we would rather tell you up front: a message reaches a friend when both of you are online, and your PC is the only copy of your chats.
 
-## What is in it
+## Everything you need to hang out
 
 ### Friends and groups
 
-No sign-up: you are a key your PC makes on first start. You add a friend with a twelve-character code or a link, and make groups with text and voice channels. Nobody owns a group; every member holds a copy of it.
+Add a friend with a twelve-character code or a link, and you are talking in seconds. Make a group for your crew with text and voice channels. Nobody owns it: there are no owners or roles, and every member's PC holds a signed copy of the group.
 
 ![Your panel: friends, a waiting request, and the code and link buttons](docs/screenshots/friends-profile-panel.png)
 
@@ -37,7 +38,7 @@ More: [adding friends](docs/tour.md#2-adding-friends), [groups](docs/tour.md#3-g
 
 ### Chat and files
 
-Text, pictures, polls, stickers and voice messages, in groups and in private. Files of any kind come in checked pieces from every member who has them; a download can be paused, resumed or canceled, and carries on where it stopped if the connection drops. Under a file you sent you see who is downloading it, how far and how fast.
+Send messages, pictures, polls, stickers and voice messages, in a group or one to one. Share files of any kind: they come in 256 KB pieces from every member who has the file, each piece checked against its SHA-256 fingerprint, so downloads are quick and safe. Pause one, resume it or cancel it, and if the connection drops it picks up where it stopped. Under a file you sent you can see who is downloading it, how far along they are and how fast.
 
 ![A download with Pause and Cancel, and under your own file a row for each person downloading it](docs/screenshots/chat-file-progress.png)
 
@@ -45,7 +46,7 @@ More: [chat and files](docs/tour.md#4-chat-and-files), [stickers and the sound b
 
 ### Voice, screens and clips
 
-Voice channels even out everyone's loudness by themselves, and have a sound board and your own join sound. Share a screen, a window or a camera with the people in the call, watch theirs, and clip the last moments of what you watched or shared straight into the chat.
+Jump into a voice channel and talk. The app keeps everyone at a comfortable volume by itself, cleans up background noise, and has a sound board and your own join sound for the fun parts. Share your screen, a window or your camera (H.264, or HEVC where both sides support it), watch your friends', and clip the moment that just happened straight into the chat.
 
 | A voice call | Watching a share |
 | --- | --- |
@@ -55,7 +56,7 @@ More: [voice calls](docs/tour.md#5-voice-calls), [sharing and watching](docs/tou
 
 ### Playing together
 
-Share a game so friends can play it with you from their PCs, with their own controllers. Or let them into a game server on your PC through a tunnel, with no port forwarding.
+Share a game and your friends can play it with you from their own PCs, with their own controllers or keyboard and mouse. Running a game server? Let your friends in through a tunnel: it carries the server's TCP or UDP port between your PCs, so there are no router settings to touch.
 
 | Game share | A tunnel |
 | --- | --- |
@@ -65,7 +66,7 @@ More: [game share](docs/tour.md#10-game-share), [the tunnel](docs/tour.md#9-the-
 
 ### The Studio
 
-A streaming studio built in: scenes, sources, effects, an audio mixer, recording and a clip buffer, and live to Twitch, YouTube, Kick or your own server over WHIP, RTMP or SRT.
+Ready to stream? A full studio is built in: scenes, sources, effects, an audio mixer, recording and a clip buffer. Go live to Twitch, YouTube, Kick or your own server over WHIP, RTMP or SRT, to several places at once.
 
 ![The Studio with scenes, sources and live chat](docs/screenshots/studio-overview.png)
 
@@ -73,7 +74,7 @@ More: [the Studio](docs/tour.md#11-the-studio), [going live in detail](docs/refe
 
 ### Plugins, themes and patterns
 
-Plugins add games to play in a call, widgets, encoders, a music player and more; a plugin someone uses and you lack is offered to you, never pushed. Every color, font and corner can be themed, with a pattern or gradient behind the app.
+Add plugins for games to play in a call, widgets, encoders, a music player and more. If a friend uses a plugin you do not have, the app offers it to you; it is never pushed, and installed plugins must be signed. Make the app look the way you like: change every color, font and corner, and put a pattern or gradient behind it, or write your own.
 
 | A game in a call | A theme with a pattern |
 | --- | --- |
@@ -83,7 +84,7 @@ More: [plugins](docs/tour-plugins.md#plugins), [widgets](docs/tour-plugins.md#wi
 
 ### Your data
 
-Everything the app keeps is in two folders on your PC, sealed for your Windows account. Chats are deleted when the app closes unless you choose to save one, and one button removes everything.
+Everything the app keeps is in two folders on your PC, and the files with your keys, friends, groups and messages are sealed for your Windows account (DPAPI). Chats are deleted when the app closes unless you choose to save one, and one button removes everything.
 
 ![Settings, Privacy: blocked people, clean-up, and the two ways to start over](docs/screenshots/settings-privacy.png)
 
@@ -91,7 +92,7 @@ More: [how your data is stored and deleted](docs/tour.md#13-how-your-data-is-sto
 
 ## Status
 
-Version 1.0. **Check for update** in Settings, About tells you when a newer one is out. The app is in active development: it works, and parts of it have only been tried between a few PCs.
+Version 1.0.1. **Check for update** in Settings, About tells you when a newer one is out. The app is in active development: it works, and parts of it have only been tried between a few PCs.
 
 <details>
 <summary><b>Still needs work</b></summary>

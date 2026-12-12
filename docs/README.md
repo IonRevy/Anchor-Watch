@@ -22,6 +22,7 @@ Other documents, at the root of the repository:
 |---|---|
 | `README.md` | What the app is, in short, with pictures. |
 | `docs/index.html` | The project's website (GitHub Pages serves the `docs` folder): one page with the pictures and the download. `docs/.nojekyll` tells GitHub to serve the folder as it is. |
+| `docs/details.html`, `docs/llms.txt`, `docs/sitemap.xml` | The website's technical page, a plain summary for AI assistants, and the list of pages for search engines. Keep their facts in step with the reference. |
 | `docs/reference.md` | How to build and run it, how each part is used in detail, the threat model. |
 | `PLAN.md` | The decisions, the measurements behind them, the limits, what is not done, the risks, and what comes next. |
 | `DECENTRALIZED.md` | The design of reaching friends with no server in the middle, and what of it is built, step by step. `networking.md` is the code's side, with every constant. |

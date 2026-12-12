@@ -22,7 +22,7 @@
   "description": "A decentralized, privacy-first social app: private chat, group chat, voice calls, screen sharing, file sharing and live streaming, peer-to-peer and end-to-end encrypted, with no servers and no account.",
   "applicationCategory": "CommunicationApplication",
   "operatingSystem": "Windows 10, Windows 11",
-  "softwareVersion": "1.0",
+  "softwareVersion": "1.0.1",
   "license": "https://opensource.org/licenses/MIT",
   "url": "https://ionrevy.github.io/Anchor-Watch/",
   "downloadUrl": "https://github.com/IonRevy/Anchor-Watch/releases",
@@ -31,6 +31,71 @@
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
 }
 </script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Is there a private chat app with no servers?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes, that is what Anchor Watch is. Your PC talks straight to your friends' PCs. No company server stores or passes along your messages."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Do I need an account, an email or a phone number?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No. The app makes your identity on your own PC the first time it starts. You add friends by sharing a short code."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Is it end-to-end encrypted?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. Messages, calls, files and screen shares between friends are encrypted so that only the people in the conversation can read them."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I use it for group voice chat and screen sharing?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. Groups have text and voice channels, and anyone in a call can share a screen, a window or a camera."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Is it free and open source?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. It is free, and the source is on GitHub under the MIT license."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Does it work on Mac, Linux or phones?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Not yet. It runs on Windows 10 and 11 today, and other systems are planned."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What happens if my friend is offline?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Your message waits on your PC and is sent as soon as you are both online."
+      }
+    }
+  ]
+}
+</script>
+<link rel="alternate" type="text/plain" href="llms.txt" title="Summary for AI assistants">
 <style>
   :root {
     color-scheme: dark;
@@ -111,6 +176,39 @@
   .honest { max-width: 760px; }
   .honest li { margin-bottom: var(--step); color: var(--subtle); }
   .honest li b { color: var(--text); font-weight: 600; }
+  p.intro { max-width: 760px; margin: 0 0 calc(2 * var(--step)); color: var(--subtle); }
+  .paths { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--step); margin-bottom: calc(3 * var(--step)); }
+  .paths figure { margin: 0; }
+  .paths svg { display: block; width: 100%; height: auto; font-family: inherit; }
+  .paths figcaption { margin-top: var(--step); text-align: center; font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  table.compare { width: 100%; min-width: 560px; border-collapse: collapse; margin-bottom: var(--step); }
+  table.compare th, table.compare td { padding: var(--step); border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  table.compare thead th { color: var(--text); font-weight: 600; }
+  table.compare thead th:nth-child(2) { color: var(--iris); }
+  table.compare tbody th { width: 30%; font-weight: 600; }
+  table.compare td { color: var(--subtle); }
+  table.compare td.good { color: var(--foam); }
+  h3.sub { margin-top: calc(4 * var(--step)); }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--step); margin-bottom: calc(2 * var(--step)); }
+  .chart { margin: 0; }
+  .chart figcaption { margin-bottom: var(--step); font-weight: 600; }
+  .chart p { margin: var(--step) 0 0; font-size: 14px; color: var(--subtle); }
+  .bar { display: grid; grid-template-columns: 1fr auto; gap: 3px var(--step); margin-bottom: var(--step); font-size: 14px; }
+  .bar .who { color: var(--subtle); }
+  .bar .num { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+  .bar .track { grid-column: 1 / -1; grid-row: 2; height: 9px; border-radius: 6px; background: var(--overlay); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 6px; }
+  .bar i.ours { background: var(--iris); }
+  .bar i.theirs { background: var(--muted); }
+  a.mark { margin-left: 3px; color: var(--iris); font-weight: 600; }
+  p.note { max-width: 860px; margin: calc(2 * var(--step)) 0 0; padding: calc(2 * var(--step)); border: 1px solid var(--line); border-radius: 15px; background: var(--surface); color: var(--subtle); scroll-margin-top: calc(2 * var(--step)); }
+  p.note b { color: var(--iris); font-weight: 600; }
+  .faq { max-width: 760px; }
+  .faq details { border-bottom: 1px solid var(--line); padding: var(--step) 0; }
+  .faq summary { cursor: pointer; font-weight: 600; }
+  .faq summary:hover, .faq summary:focus-visible { color: var(--iris); }
+  .faq p { margin: var(--step) 0 0; color: var(--subtle); }
   footer { padding: calc(4 * var(--step)) 0 calc(6 * var(--step)); border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
   footer p { margin: 0 0 var(--step); }
   @media (max-width: 760px) {
@@ -128,6 +226,9 @@
     </a>
     <nav>
       <a href="#features">Features</a>
+      <a href="#light">How light</a>
+      <a href="#compare">Compare</a>
+      <a href="#questions">Questions</a>
       <a href="#honest">What to know</a>
       <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour.md">Tour</a>
       <a href="https://github.com/IonRevy/Anchor-Watch">Source</a>
@@ -136,35 +237,61 @@
 
   <main>
     <div class="hero">
-      <h1>Talk to your friends.<br>No servers in between.</h1>
-      <p class="lead">Anchor Watch is a <b>decentralized, privacy-first social app</b>: private chat, group chat, voice calls, screen sharing, file sharing and live streaming. It is <b>peer-to-peer</b> and <b>end-to-end encrypted</b>, with <b>no servers and no account</b>. Free and open source, for Windows.</p>
+      <h1>Hang out with your friends.<br>Just you and them.</h1>
+      <p class="lead">Anchor Watch is a <b>decentralized, privacy-first social app</b>. Chat, hop in a voice call, share your screen, send files and go live, all straight from your PC to your friends'. It is <b>peer-to-peer</b> and <b>end-to-end encrypted</b>, with <b>no servers and no account</b>. Free and open source, for Windows.</p>
       <div class="actions">
         <a class="btn main" href="https://github.com/IonRevy/Anchor-Watch/releases">Download for Windows</a>
         <a class="btn" href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour.md">Take the tour</a>
         <a class="btn" href="https://github.com/IonRevy/Anchor-Watch">Source on GitHub</a>
       </div>
-      <p class="small">Version 1.0 · Windows 10 and 11 · one program, no installer · MIT license</p>
+      <p class="small">Version 1.0.1 · Windows 10 and 11 · one program, no installer · MIT license</p>
       <img class="shot" src="screenshots/start-main-window.png" width="1400" height="900" alt="The Anchor Watch window: groups on the left, channels, the chat, and who is here">
     </div>
 
     <section id="why">
-      <h2>Why it is different</h2>
+      <h2>What makes it different</h2>
       <div class="why">
-        <div class="card"><h3>No account</h3><p>No sign-up, no email, no phone number. You are a key your PC makes on first start, and a friend code you hand to the people you want to talk to.</p></div>
-        <div class="card"><h3>No server holds your data</h3><p>Messages, friends and files are stored only on the PCs of the people in the conversation, and travel straight between them.</p></div>
-        <div class="card"><h3>Sealed end to end</h3><p>Everything between friends is encrypted and signed, so only the people it is for can read it.</p></div>
-        <div class="card"><h3>Nothing is pushed at you</h3><p>Files, plugins and apps are only ever fetched by the person who wants them.</p></div>
-        <div class="card"><h3>Delete everything</h3><p>What the app keeps is in two folders on your PC. One button removes it.</p></div>
+        <div class="card"><h3>No sign-up</h3><p>No email, no phone number, no password. Open the app and you are in. Share a short friend code with the people you want to talk to.</p></div>
+        <div class="card"><h3>Your stuff stays yours</h3><p>Your messages, friends and files live on your PC and your friends' PCs, and nowhere else. There is no company server in the middle.</p></div>
+        <div class="card"><h3>Private by design</h3><p>Everything you send is end-to-end encrypted, so only the people you sent it to can read it.</p></div>
+        <div class="card"><h3>You are in control</h3><p>Nobody can push a file or an app onto your PC. You get something only when you ask for it.</p></div>
+        <div class="card"><h3>Leave no trace</h3><p>Chats disappear when you close the app unless you choose to keep them, and one button wipes everything.</p></div>
       </div>
     </section>
 
+    <section id="light">
+      <h2>How light it is</h2>
+      <p class="intro">Measured side by side with a widely used chat and voice app, on the same PC, both sitting idle.</p>
+      <div class="charts">
+        <figure class="card chart" role="img" aria-label="Memory while idle: Anchor Watch 120 MB, a comparable app 480 MB">
+          <figcaption>Memory while idle</figcaption>
+          <div class="bar"><span class="who">Anchor Watch</span><span class="track"><i class="ours" style="width:25.0%"></i></span><span class="num">120 MB</span></div>
+          <div class="bar"><span class="who">A comparable app</span><span class="track"><i class="theirs" style="width:100.0%"></i></span><span class="num">480 MB</span></div>
+          <p>About a quarter. Every process of each app is counted, including the ones that draw the window.</p>
+        </figure>
+        <figure class="card chart" role="img" aria-label="Size on disk: Anchor Watch 52 MB, a comparable app 480 MB">
+          <figcaption>Size on disk</figcaption>
+          <div class="bar"><span class="who">Anchor Watch</span><span class="track"><i class="ours" style="width:10.8%"></i></span><span class="num">52 MB</span></div>
+          <div class="bar"><span class="who">A comparable app</span><span class="track"><i class="theirs" style="width:100.0%"></i></span><span class="num">480 MB</span></div>
+          <p>One program, no installer. It uses the web view built into Windows 11 (a separate, free install on Windows 10).</p>
+        </figure>
+        <figure class="card chart" role="img" aria-label="Processor while idle: Anchor Watch 0.9 %, a comparable app 1.2 % at its quietest">
+          <figcaption>Processor while idle</figcaption>
+          <div class="bar"><span class="who">Anchor Watch</span><span class="track"><i class="ours" style="width:75.0%"></i></span><span class="num">0.9 %</span></div>
+          <div class="bar"><span class="who">A comparable app</span><span class="track"><i class="theirs" style="width:100.0%"></i></span><span class="num">1.2 %</span></div>
+          <p>Share of one processor core. The comparable app is shown at its quietest: it read between 1.2% and 17% depending on what else was open. Anchor Watch stayed between 0.6% and 1.1%.</p>
+        </figure>
+      </div>
+      <p class="small">Measured on 12 December 2026 on one Windows 10 PC (12 processor threads), version 1.0.1. Both apps were signed in with their main window open and not in a call, and were read side by side in one-minute readings, eight in all. Memory is the average, as Task Manager shows it (the private working set), added up over every process the app runs: for Anchor Watch that is the program itself, about 10 MB, and the web view processes that draw its window. Your numbers will differ with your PC and what you have open.</p>
+    </section>
+
     <section id="features">
-      <h2>What is in it</h2>
+      <h2>Everything you need to hang out</h2>
 
       <div class="feature">
         <div class="words">
           <h3>Friends and groups</h3>
-          <p>Add a friend with a twelve-character code or a link. Make groups with text and voice channels. Nobody owns a group: every member holds a copy of it.</p>
+          <p>Add a friend with a short code or a link, and you are talking in seconds. Make a group for your crew with text and voice channels. Nobody owns it: the group belongs to everyone in it.</p>
         </div>
         <img class="shot" loading="lazy" src="screenshots/friends-profile-panel.png" width="1400" height="900" alt="Your panel: friends, a waiting friend request, and the code and link buttons">
       </div>
@@ -172,8 +299,8 @@
       <div class="feature">
         <div class="words">
           <h3>Chat and files</h3>
-          <p>Text, pictures, polls, stickers and voice messages, in groups and in private.</p>
-          <p>Files of any kind come in checked pieces from every member who has them. A download can be paused, resumed or canceled, and carries on where it stopped.</p>
+          <p>Send messages, pictures, polls, stickers and voice messages, in a group or one to one.</p>
+          <p>Share files of any size. They come from everyone in the group who has them, so downloads are quick, and you can pause one and pick it up later.</p>
         </div>
         <img class="shot" loading="lazy" src="screenshots/chat-file-progress.png" width="1400" height="900" alt="A file downloading with Pause and Cancel, and a row for each person downloading your file">
       </div>
@@ -181,8 +308,8 @@
       <div class="feature">
         <div class="words">
           <h3>Voice, screens and clips</h3>
-          <p>Voice channels even out everyone's loudness by themselves, with a sound board and your own join sound.</p>
-          <p>Share a screen, a window or a camera, watch your friends', and clip the last moments straight into the chat.</p>
+          <p>Jump into a voice channel and talk. The app keeps everyone at a comfortable volume, and there is a sound board for the fun parts.</p>
+          <p>Share your screen, a window or your camera, watch your friends', and clip the moment that just happened straight into the chat.</p>
         </div>
         <img class="shot" loading="lazy" src="screenshots/share-watching.png" width="1400" height="900" alt="Watching a friend's shared screen in a voice call">
       </div>
@@ -190,8 +317,8 @@
       <div class="feature">
         <div class="words">
           <h3>Playing together</h3>
-          <p>Share a game so friends can play it with you from their PCs, with their own controllers.</p>
-          <p>Or let them into a game server on your PC through a tunnel, with no port forwarding.</p>
+          <p>Share a game and your friends can play it with you from their own PCs, with their own controllers.</p>
+          <p>Running a game server? Let your friends in through a tunnel. No router settings to touch.</p>
         </div>
         <img class="shot" loading="lazy" src="screenshots/gameshare-picker.png" width="1400" height="900" alt="Choosing a game to share, with its quality and controls">
       </div>
@@ -199,7 +326,7 @@
       <div class="feature">
         <div class="words">
           <h3>A streaming studio</h3>
-          <p>Scenes, sources, effects, an audio mixer, recording and a clip buffer, built in.</p>
+          <p>Ready to stream? A full studio is built in: scenes, sources, effects, an audio mixer and recording.</p>
           <p>Go live to Twitch, YouTube, Kick or your own server over WHIP, RTMP or SRT.</p>
         </div>
         <img class="shot" loading="lazy" src="screenshots/studio-overview.png" width="1400" height="900" alt="The Studio with scenes, sources and live chat">
@@ -208,20 +335,79 @@
       <div class="feature">
         <div class="words">
           <h3>Plugins, themes and patterns</h3>
-          <p>Plugins add games to play in a call, widgets, encoders, a music player and more.</p>
-          <p>Theme every color, font and corner, with a pattern or gradient behind the app. Write your own with the <a href="https://ionrevy.github.io/AW-Pattern-Tool/">pattern tool</a>.</p>
+          <p>Add plugins for games to play in a call, widgets, a music player and more.</p>
+          <p>Make it look the way you like: change every color and font, and put a pattern or gradient behind the app. You can even make your own with the <a href="https://ionrevy.github.io/AW-Pattern-Tool/">pattern tool</a>.</p>
         </div>
         <img class="shot" loading="lazy" src="screenshots/pattern-fluted-glass.png" width="1400" height="900" alt="The app with a theme and a fluted glass pattern behind it">
       </div>
     </section>
 
+    <section id="compare">
+      <h2>How it compares</h2>
+      <p class="intro">Most chat apps work the same way: everything you send goes to a company's servers first, and from there to your friends. Anchor Watch takes the servers out.</p>
+      <div class="paths">
+        <figure class="card">
+          <svg viewBox="0 0 460 200" role="img" aria-label="Most chat apps: your message goes to a company's servers, which keep a copy, and then to your friend">
+            <rect x="10" y="70" width="110" height="70" rx="9" fill="var(--overlay)" stroke="var(--line)"/><rect x="45" y="146" width="40" height="6" rx="3" fill="var(--line)"/><text x="65" y="110" text-anchor="middle" fill="var(--text)" font-size="15">You</text><rect x="340" y="70" width="110" height="70" rx="9" fill="var(--overlay)" stroke="var(--line)"/><rect x="375" y="146" width="40" height="6" rx="3" fill="var(--line)"/><text x="395" y="110" text-anchor="middle" fill="var(--text)" font-size="15">Friend</text>
+            <rect x="170" y="40" width="120" height="130" rx="9" fill="var(--overlay)" stroke="var(--love)"/>
+            <rect x="185" y="58" width="90" height="16" rx="4" fill="var(--line)"/><rect x="185" y="82" width="90" height="16" rx="4" fill="var(--line)"/><rect x="185" y="106" width="90" height="16" rx="4" fill="var(--line)"/>
+            <text x="230" y="148" text-anchor="middle" fill="var(--love)" font-size="13">Company servers</text>
+            <path d="M124 105H164M296 105H336" stroke="var(--subtle)" stroke-width="2" fill="none"/><path d="M158 99l8 6-8 6M330 99l8 6-8 6" stroke="var(--subtle)" stroke-width="2" fill="none"/>
+            <text x="230" y="190" text-anchor="middle" fill="var(--muted)" font-size="12">account, messages and files kept here</text>
+          </svg>
+          <figcaption>Most chat apps</figcaption>
+        </figure>
+        <figure class="card">
+          <svg viewBox="0 0 460 200" role="img" aria-label="Anchor Watch: your message goes straight from your PC to your friend's PC, encrypted, with nothing in between">
+            <rect x="10" y="70" width="110" height="70" rx="9" fill="var(--overlay)" stroke="var(--line)"/><rect x="45" y="146" width="40" height="6" rx="3" fill="var(--line)"/><text x="65" y="110" text-anchor="middle" fill="var(--text)" font-size="15">You</text><rect x="340" y="70" width="110" height="70" rx="9" fill="var(--overlay)" stroke="var(--line)"/><rect x="375" y="146" width="40" height="6" rx="3" fill="var(--line)"/><text x="395" y="110" text-anchor="middle" fill="var(--text)" font-size="15">Friend</text>
+            <path d="M130 105H330" stroke="var(--foam)" stroke-width="2" fill="none"/><path d="M324 99l8 6-8 6M136 99l-8 6 8 6" stroke="var(--foam)" stroke-width="2" fill="none"/>
+            <rect x="214" y="92" width="32" height="26" rx="5" fill="var(--surface)" stroke="var(--foam)"/><path d="M222 92v-7a8 8 0 0 1 16 0v7" stroke="var(--foam)" stroke-width="2" fill="none"/>
+            <text x="230" y="148" text-anchor="middle" fill="var(--foam)" font-size="13">Straight across, encrypted</text>
+            <text x="230" y="190" text-anchor="middle" fill="var(--muted)" font-size="12">nothing in between, nothing kept elsewhere</text>
+          </svg>
+          <figcaption>Anchor Watch</figcaption>
+        </figure>
+      </div>
+      <div class="scroll">
+      <table class="compare">
+        <thead><tr><th></th><th>Anchor Watch</th><th>Most chat apps</th></tr></thead>
+        <tbody>
+          <tr><th>Signing up</th><td class="good">Nothing to sign up for</td><td>An account, with an email or phone number</td></tr>
+          <tr><th>Where your messages live</th><td class="good">On your PC and your friends' PCs</td><td>On the company's servers</td></tr>
+          <tr><th>Who can read them</th><td class="good">Only the people in the conversation</td><td>Depends on the service; often the service can too</td></tr>
+          <tr><th>If the company has an outage or shuts down</th><td class="good">Nothing changes: there is no company in the middle</td><td>The app stops working</td></tr>
+          <tr><th>What it knows about you</th><td class="good">Nothing is collected or sent to anyone</td><td>Usually activity and contact data</td></tr>
+          <tr><th>Cost</th><td class="good">Free and open source, no paid tier</td><td>Often free with paid extras</td></tr>
+          <tr><th>Messages while a friend is offline</th><td>Wait on your PC until you are both online<a class="mark" href="#server-note" aria-label="See the note on the group server">*</a></td><td class="good">Delivered later by the server</td></tr>
+          <tr><th>Moving to a new device</th><td>Your identity stays on the PC that made it<a class="mark" href="#server-note" aria-label="See the note on the group server">*</a></td><td class="good">Sign in anywhere</td></tr>
+          <tr><th>Very large communities</th><td>Made for friends and small groups<a class="mark" href="#server-note" aria-label="See the note on the group server">*</a></td><td class="good">Thousands of members in one place</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="small">A general comparison with typical hosted chat and voice apps. Individual apps differ.</p>
+      <p class="note" id="server-note"><b>* In development: the Anchor Watch group server.</b> An optional program that one member of a group runs on their own hardware, such as a home server or a NAS. It keeps the group's messages, members and files, so the history is there whoever is online and whichever device you join from, and it carries voice and streams, so larger groups work as well as small ones. It stays yours: there is still no company in the middle, and groups without a server work exactly as they do today.</p>
+    </section>
+
+    <section id="questions">
+      <h2>Questions people ask</h2>
+      <div class="faq">
+        <details><summary>Is there a private chat app with no servers?</summary><p>Yes, that is what Anchor Watch is. Your PC talks straight to your friends' PCs. No company server stores or passes along your messages.</p></details>
+        <details><summary>Do I need an account, an email or a phone number?</summary><p>No. The app makes your identity on your own PC the first time it starts. You add friends by sharing a short code.</p></details>
+        <details><summary>Is it end-to-end encrypted?</summary><p>Yes. Messages, calls, files and screen shares between friends are encrypted so that only the people in the conversation can read them.</p></details>
+        <details><summary>Can I use it for group voice chat and screen sharing?</summary><p>Yes. Groups have text and voice channels, and anyone in a call can share a screen, a window or a camera.</p></details>
+        <details><summary>Is it free and open source?</summary><p>Yes. It is free, and the source is on GitHub under the MIT license.</p></details>
+        <details><summary>Does it work on Mac, Linux or phones?</summary><p>Not yet. It runs on Windows 10 and 11 today, and other systems are planned.</p></details>
+        <details><summary>What happens if my friend is offline?</summary><p>Your message waits on your PC and is sent as soon as you are both online.</p></details>
+      </div>
+    </section>
+
     <section id="honest">
-      <h2>What to know before you try it</h2>
+      <h2>Good to know before you jump in</h2>
       <ul class="honest">
-        <li><b>Both of you have to be online.</b> With no server, a message reaches a friend when your two PCs can reach each other. Messages wait until then.</li>
-        <li><b>There is no backup but your own.</b> Your identity and your chats are on your PC only.</li>
-        <li><b>Windows only, for now.</b> Other systems are planned.</li>
-        <li><b>It is new.</b> It works, and parts of it have only been tried between a few PCs. Some pairs of home routers still connect a stream one way only.</li>
+        <li><b>You both need to be online.</b> There is no server holding your messages, so one reaches your friend when both of your PCs are on. Until then it waits safely on yours.</li>
+        <li><b>Your PC is the only copy.</b> Nobody else has your identity or your chats, so there is no one to restore them if you lose them.</li>
+        <li><b>Windows only, for now.</b> More systems are on the way.</li>
+        <li><b>It is brand new.</b> It works, but it has only been tried by a small group so far, and some home routers still get in the way of screen sharing.</li>
       </ul>
       <p><a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour.md#15-drawbacks">The drawbacks, in full</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/reference.md#threat-model">The threat model</a> · <a href="https://github.com/IonRevy/Anchor-Watch#status">What still needs work, and what is planned</a></p>
     </section>
@@ -229,7 +415,7 @@
 
   <footer>
     <p>Designed and built by Christopher Ionescu. Icons by <a href="https://lucide.dev/">Lucide</a>.</p>
-    <p><a href="https://github.com/IonRevy/Anchor-Watch">Source</a> · <a href="https://github.com/IonRevy/Anchor-Watch/releases">Releases</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour-plugins.md">Plugins tour</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/README.md">How it works inside</a></p>
+    <p><a href="https://github.com/IonRevy/Anchor-Watch">Source</a> · <a href="https://github.com/IonRevy/Anchor-Watch/releases">Releases</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/LICENSE">MIT license</a> · <a href="details.html">How it works, in detail</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/tour-plugins.md">Plugins tour</a> · <a href="https://github.com/IonRevy/Anchor-Watch/blob/main/docs/README.md">How it works inside</a></p>
     <p>This page loads nothing from anywhere else: no trackers, no fonts, no scripts.</p>
   </footer>
 </div>

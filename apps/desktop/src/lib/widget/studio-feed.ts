@@ -1,4 +1,5 @@
-// Widgets as layers of the Studio's scene: while a scene has a widget layer, its share runs
+// Widgets as layers of the Studio's scene: while the Studio's program runs and a scene has
+// a widget layer, its share runs
 // here (for the Studio, with no call needed) and the widget is painted (`paint.ts`) and
 // handed to the back end (`widget_frame`), which every layer showing it draws from. It is
 // painted again when its state changes, and five times a second while a timeline moves.
@@ -64,7 +65,10 @@ function widthOnCanvas(part: string, ratio: number): number {
 }
 
 function tick() {
-  const parts = wanted();
+  // Only while the Studio's program runs (its view is open, or it streams or records with
+  // the view closed). Otherwise no share runs for it and nothing is painted: a picture
+  // five times a second is megabytes handed to the back end that nothing would draw.
+  const parts = studio.program?.channel != null ? wanted() : [];
   shares.studio(parts);
   for (const key of [...fed.keys()]) if (!parts.includes(key)) fed.delete(key);
   for (const part of parts) {
